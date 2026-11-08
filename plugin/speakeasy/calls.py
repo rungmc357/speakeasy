@@ -4072,7 +4072,7 @@ class SidebandWorker:
             return
         if not marked and router.is_reaction(last_request) and offered:
             # "Yeah" to "Want me to look up what they charge?": the yes carries the offer with it.
-            last_request = f"{last_request.rstrip('.!')}: {offer.strip()}"
+            last_request = f"{last_request.rstrip('.!')}: {router.offer_question(offer)}"
         if self._already_absorbed(last_request):
             logger.info("speakeasy: handoff already folded into the task before it; not started twice")
             await self._drop(delegation_id, revision, "Added to the previous request", None)

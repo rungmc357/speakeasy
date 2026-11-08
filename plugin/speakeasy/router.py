@@ -2196,6 +2196,23 @@ def is_reaction(request: str) -> bool:
     return bool(_REACTION.match(" ".join((request or "").split())))
 
 
+def offer_question(offer: str) -> str:
+    """The offer a bare "Yes" accepts: the voice's closing question, not its whole turn. A turn like
+    "I've updated the build 9 card. Want me to do the older ones too, like 6 through 8?" makes a task
+    about 6-8; carrying the report of finished work along put build 9 in the task's request (and
+    pushed the real numbers past the stored request's length). A short question that leans on what
+    came before ("Want me to book one?") keeps the sentence before it."""
+    text = " ".join((offer or "").split())
+    parts = [p for p in re.split(r"(?<=[.!?])\s+", text) if p]
+    asked = [i for i, p in enumerate(parts) if p.endswith("?")]
+    if not asked:
+        return text
+    i = asked[-1]
+    if len(parts[i].split()) < 6 and i > 0:
+        return f"{parts[i - 1]} {parts[i]}"
+    return parts[i]
+
+
 # Setting a waiting question aside: "it's already handled", "never mind that one", "skip it". Strong
 # phrases say it's handled or name the question; weak ones ("never mind", "forget it") also mean
 # "stop the thing I just asked", so the call only takes them for a question that is the newest thing.
