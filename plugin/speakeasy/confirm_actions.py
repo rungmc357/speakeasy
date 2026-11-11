@@ -74,6 +74,10 @@ def decide(service: Any, run_id: str, index: int, expected: str, action: str, *,
         # "walkie" (walkie.py): a spoken yes to the exact preview that route just read out to this
         # device, checked there against the offered digest and its age before it gets here.
         key, view, dispatch = C.claim(service.store, run_id, index, expected, action, source=source)
+    if view["state"] == "cancelled":
+        # SPK-357: whoever cancelled was looking at the card and nothing more will arrive, so Home doesn't
+        # bring the job back as a new result.
+        service.store.mark_seen(key)
     service.publish_all(key)
     if not dispatch:
         return {"ok": True, "message": "Cancelled. The cart was left unchanged." if view["state"] == "cancelled" and view["type"] == "checkout"
