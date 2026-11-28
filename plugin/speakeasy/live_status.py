@@ -441,5 +441,25 @@ def home_steps(activity: list[dict[str, Any]] | None, limit: int = HOME_STEPS) -
             step["at"] = float(at)
         if item.get("status") == "running":
             step["running"] = True
+        detail = _step_detail(item, step["text"])
+        if detail:
+            step["detail"] = detail
         out.append(step)
     return out
+
+
+HOME_DETAIL_CHARS = 100
+
+
+def _step_detail(item: dict[str, Any], text: str) -> str | None:
+    """A step's longer words for Home (SPK-408): what a progress note found so far (its DETAIL line)
+    or what a helper was handed. Never a command's own text: Home shows plain words, not the shell
+    line behind "Ran the tests". None when it only says the step again."""
+    if not (item.get("kind") == "message" or item.get("tool") == "delegate_task"):
+        return None
+    detail = _clean(item.get("detail"), HOME_DETAIL_CHARS)
+    if not detail:
+        return None
+    if detail.casefold().strip(" .\u2026") == text.casefold().strip(" .\u2026"):
+        return None
+    return detail

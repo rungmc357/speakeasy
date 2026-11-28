@@ -182,15 +182,20 @@ public struct NowStep: Equatable, Sendable, Hashable {
     public var kind: String
     public var at: Date?
     public var running: Bool
-    public init(text: String, kind: String, at: Date? = nil, running: Bool = false) {
-        self.text = text; self.kind = kind; self.at = at; self.running = running
+    /// SPK-408: the step's longer words when it has some (a progress note's "found so far", what a
+    /// helper was handed; plugin `steps[].detail`). nil from an older plugin or a plain step.
+    public var detail: String?
+    public init(text: String, kind: String, at: Date? = nil, running: Bool = false, detail: String? = nil) {
+        self.text = text; self.kind = kind; self.at = at; self.running = running; self.detail = detail
     }
     public init?(json: Any?) {
         guard let o = json as? [String: Any], let text = o["text"] as? String,
               case let t = text.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
         self.init(text: String(t.prefix(120)), kind: (o["kind"] as? String) ?? "tool",
                   at: (o["at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) },
-                  running: o["running"] as? Bool ?? false)
+                  running: o["running"] as? Bool ?? false,
+                  detail: (o["detail"] as? String).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                      .flatMap { $0.isEmpty ? nil : String($0.prefix(200)) })
     }
 }
 

@@ -182,5 +182,28 @@ def test_home_steps_are_the_newest_plain_words_oldest_first_without_arguments():
     steps = L.home_steps(acts)
     assert len(steps) == L.HOME_STEPS and steps[0]["text"] == "Read file4.md" and steps[-1]["text"] == "Read file11.md"
     assert steps[-1] == {"text": "Read file11.md", "kind": "doc", "at": 111.5, "running": True}
-    assert all(set(s) <= {"text", "kind", "at", "running"} for s in steps)
+    assert all(set(s) <= {"text", "kind", "at", "running", "detail"} for s in steps)
+    assert all("detail" not in s for s in steps), "a file read carries no detail"
     assert L.home_steps(None) == [] and L.home_steps([{"kind": "read"}]) == []
+
+
+def test_home_steps_carry_a_progress_notes_detail_but_never_a_commands_text():
+    # SPK-408: what a job found so far reaches Home's opened capsule, under its step.
+    acts = [
+        {"text": "Ran the tests", "kind": "run", "tool": "terminal", "detail": "pytest -q tests/test_invented.py",
+         "status": "done", "at": 100.0},
+        {"text": "Handed part of the work to a helper", "kind": "tool", "tool": "delegate_task",
+         "detail": "Compare the two invented desk quotes", "status": "done", "at": 101.0},
+        {"text": "Checking the invented tracker", "kind": "message", "detail": "Checking the invented tracker",
+         "status": "done", "at": 102.0},
+        {"text": "Looking for an existing spacing ticket", "kind": "message",
+         "detail": "Found the review runner;   no spacing ticket yet", "status": "running", "at": 103.0},
+    ]
+    steps = L.home_steps(acts)
+    assert "detail" not in steps[0], "a command's own text never reaches Home"
+    assert steps[1]["detail"] == "Compare the two invented desk quotes"
+    assert "detail" not in steps[2], "a detail that only repeats its step is dropped"
+    assert steps[3] == {"text": "Looking for an existing spacing ticket", "kind": "message", "at": 103.0,
+                        "running": True, "detail": "Found the review runner; no spacing ticket yet"}
+    long = L.home_steps([{"text": "Reading", "kind": "message", "detail": "word " * 60, "status": "running"}])
+    assert len(long[0]["detail"]) <= L.HOME_DETAIL_CHARS and long[0]["detail"].endswith("\u2026")
