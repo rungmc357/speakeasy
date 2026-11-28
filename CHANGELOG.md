@@ -2,6 +2,14 @@
 
 Speakeasy has two parts that update separately: the **Mac app** (updates through Check for Updates) and the **Hermes plugin** (updates when you run `hermes plugins update speakeasy`; the running plugin then loads the new version without a gateway restart). Each entry says which one it came with.
 
+## Plugin 0.3.63 · Mac app 0.3.26 · iPhone build 98: steps you can read, a message box that fits
+
+- **The opened status pill tells you more.** Opening a running job's status on Home names the job instead of repeating the line you just tapped, and shows the newest step's note under the current step. *(plugin 0.3.63, iPhone build 98 and Mac app 0.3.26)*
+- **Calls show what each job is doing.** On a call, every running job in the strip shows its current step under its title, in the same words as the Work page, on one line. *(iPhone build 98)*
+- **The message box keeps + and Send inside at the largest text.** With a draft three lines long, the box's outline grows with it, so + and Send stay inside and stay tappable. *(iPhone build 98)*
+- **Attach choices fit on a small iPhone.** At the largest text on an iPhone SE, the attach pop-up fits whole on Home, in an opened chat and on a call. *(iPhone build 98)*
+- **A smaller chevron beside the Home title.** It sits one text size below the title, still centred on it. *(iPhone build 98)*
+
 ## Mac app 0.3.25 · iPhone build 96: readable "As of" times, steadier Home widgets
 
 - **"As of" times read like times.** Chart, quote and number cards show "As of 3:42 PM" (or the date, when it isn't today) instead of a long raw number. *(Mac app 0.3.25 and iPhone build 96)*
