@@ -4,7 +4,8 @@ capability ``schedules``).
 Everything goes through Hermes' own cron API, scoped to this profile's HERMES_HOME:
 
 * reads: ``cron.jobs.list_jobs`` / ``get_job`` (the job store), ``cron.executions.list_executions``
-  (one ledger row per fire), ``SessionDB.list_cron_job_runs`` (each run's session, so a run opens in
+  (one ledger row per fire), each run's session (the storage interface's ``list_cron_job_runs`` on
+  Hermes 0.23+, ``SessionDB.list_cron_job_runs`` before it; so a run opens in
   its session page) and the run's output document (``cron/output/<job>/<time>.md``) for its result;
 * writes: ``tools.cronjob_tools.cronjob`` (the same entry point ``hermes cron`` and the agent's
   cron tool use: prompt safety scan, schedule parsing, provider notification) for create, update,
@@ -759,6 +760,22 @@ class Schedules:
     def _sessions(self, job_id: str) -> list[dict[str, Any]]:
         if not self.state_db.exists():
             return []
+        # Hermes 0.23+: the storage interface. Its hermes_state.SessionDB stand-in carries only the
+        # plugin guide's methods (no list_cron_job_runs, so every run lost its session link) and
+        # goes away in 0.27. Older Hermes has no persistence_assembly: fall through to SessionDB.
+        try:
+            from persistence.conversation.sessions import SessionWindow  # type: ignore[import-not-found]
+            from persistence_assembly import open_persistence_reader  # type: ignore[import-not-found]
+        except ImportError:
+            pass
+        else:
+            try:
+                with open_persistence_reader(self.state_db) as reader:
+                    return [run.as_cron_row() for run in
+                            reader.sessions.list_cron_job_runs(job_id, SessionWindow(limit=RUNS * 2))]
+            except Exception:
+                logger.debug("speakeasy: cron run sessions unreadable", exc_info=True)
+                return []
         try:
             from hermes_state import SessionDB
             db = SessionDB(db_path=self.state_db, read_only=True)
