@@ -581,6 +581,19 @@ def _open(state_db: Path) -> sqlite3.Connection | None:
     return sqlbudget.guard(db)   # bounded while Home builds (SPK-465)
 
 
+def _busy(exc: BaseException) -> bool:
+    """SQLite busy or locked for a moment (worth a retry), not a query a budget stopped."""
+    text = str(exc).lower()
+    return isinstance(exc, sqlite3.OperationalError) and ("locked" in text or "busy" in text)
+
+
+def _sqlite_why(exc: BaseException) -> str:
+    """The error's kind and SQLite's own words for the log ("OperationalError: database is locked";
+    "interrupted" means Home's time budget stopped the query). SQLite's messages carry no values."""
+    text = " ".join(str(exc).split())[:80]
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
 def _columns(db: sqlite3.Connection, table: str) -> set[str]:
     try:
         return {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
@@ -1146,7 +1159,24 @@ def parse_cursor(cursor: str | None) -> tuple[float, str] | None:
         raise HistoryError(400, "cursor is not one this server gave out") from None
 
 
-def list_sessions(state_db: Path, *, cursor: str | None = None, q: str = "", source: str = "",
+class _Busy(Exception):
+    """history's read hit SQLite busy/locked: worth one more try (SPK-526)."""
+
+
+LIST_RETRY_PAUSE_S = 0.15
+
+
+def list_sessions(state_db: Path, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    """``GET /voice/history`` (see :func:`_list_sessions`). SPK-526: when state.db is busy for a moment
+    (a busy Mac, Hermes writing), the read is tried once more before it fails."""
+    try:
+        return _list_sessions(state_db, *args, _retry=True, **kwargs)
+    except _Busy:
+        time.sleep(LIST_RETRY_PAUSE_S)
+        return _list_sessions(state_db, *args, _retry=False, **kwargs)
+
+
+def _list_sessions(state_db: Path, *, _retry: bool = False, cursor: str | None = None, q: str = "", source: str = "",
                   limit: int = PAGE, linked: Callable[[str], Linked | None] = lambda sid: None,
                   speakeasy_ids: Callable[[], set[str]] = set, live: Callable[[str], bool] = lambda sid: False,
                   folded: Callable[[], dict[str, str]] = dict,
@@ -1370,7 +1400,9 @@ def list_sessions(state_db: Path, *, cursor: str | None = None, q: str = "", sou
                 "automated": auto, "search": search_kind,
                 **({"kinds": _kind_list(kind_counts, kinds)} if kinds is not None else {})}
     except sqlite3.Error as exc:
-        logger.warning("speakeasy: history list failed (%s)", type(exc).__name__)
+        if _retry and _busy(exc):
+            raise _Busy() from exc
+        logger.warning("speakeasy: history list failed (%s)", _sqlite_why(exc))
         raise HistoryError(502, "I couldn't read the Hermes history.") from None
     finally:
         db.close()

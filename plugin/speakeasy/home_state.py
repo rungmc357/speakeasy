@@ -356,8 +356,13 @@ class HomeState:
                             (c["id"], c["kind"], c["run_id"], c["item_id"], c["card_id"], c["title"], c["line"],
                              json.dumps(c["source"]), result_id, follows, now, c["at"], OPEN))
                 elif row["state"] == OPEN:
-                    self._set(c["id"], item_id=c["item_id"], title=c["title"], line=c["line"],
-                              result_id=result_id or row["result_id"], at=c["at"])
+                    fresh = {"item_id": c["item_id"], "title": c["title"], "line": c["line"],
+                             "result_id": result_id or row["result_id"], "at": c["at"]}
+                    # SPK-526: write only what changed. Rewriting every open row on every Home build
+                    # moved the store's revision each time, so Home's cached read of Hermes' history
+                    # never hit and every build re-read state.db (most of Home's time on a busy Mac).
+                    if any(row.get(k) != v for k, v in fresh.items()):
+                        self._set(c["id"], **fresh)
 
     def _still_open(self, run: dict[str, Any], now: float) -> bool:
         try:

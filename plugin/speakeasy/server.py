@@ -19,6 +19,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import __version__
 from . import attachments as A
+from . import timing
 from . import transcribe as T
 from .profiles import home_id, profile_name
 from .service import VoiceService
@@ -177,6 +178,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args: Any) -> None:  # never log tokens or bodies
         logger.debug("speakeasy http: " + fmt, *args)
+
+    # SPK-526: the reads a person waits on (Home, an opened item) carry their server time, so a slow
+    # open splits into server time and network time; the log keeps per-route summaries.
+    def send_response(self, code: int, message: str | None = None) -> None:  # type: ignore[override]
+        self._status = code
+        super().send_response(code, message)
+
+    def end_headers(self) -> None:
+        try:
+            key = timing.route_key(str(self.command or ""), self.route)
+        except Exception:  # noqa: BLE001 - timing never breaks a reply
+            key = None
+        if key is not None and getattr(self, "_started_at", None) is not None:
+            ms = (time.monotonic() - self._started_at) * 1000.0
+            self.send_header("Server-Timing", f"app;dur={ms:.1f}")
+            try:
+                timing.ROUTE_TIMES.record(key, ms, getattr(self, "_status", None))
+            except Exception:  # noqa: BLE001
+                logger.debug("speakeasy: timing record failed", exc_info=True)
+        super().end_headers()
 
     # -- plumbing ---------------------------------------------------------------------------
     def _reply(self, status: int, body: dict[str, Any], *, check_peer: bool = False) -> bool:
