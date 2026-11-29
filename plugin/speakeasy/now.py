@@ -16,6 +16,7 @@ Everything here is read from the store and the Hermes state DB; nothing is inven
 """
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -49,6 +50,11 @@ BACKGROUND_ITEMS = 5
 LIVE_LINES = 8                  # Hermes conversations (not Speakeasy tasks) given a live line per build
 LINE_CHARS = 90
 TITLE_CHARS = 80
+# SPK-526: under load (a busy Mac serving Speakeasy) a read of Hermes' history or Home's stack can
+# fail for a moment. Home then serves the last good one instead of none, for at most this long.
+LAST_GOOD_STACK_S = 15 * 60
+LAST_GOOD_HISTORY_S = 5 * 60
+RETRY_PAUSE_S = 0.05
 # Names that say nothing about the job (store.PLACEHOLDER_TITLES and the old fallback): a finished
 # job with one of these is named from its result's headline instead.
 _PLACEHOLDER_NAMES = frozenset({"Voice task", "Quick answer", "A quick choice", "New task", "A task"})
@@ -195,6 +201,23 @@ def seen_stays(finished: float, opened: float | None, edge: float) -> bool:
 
 
 # -- the build -----------------------------------------------------------------------------------
+
+
+def _why(exc: BaseException) -> str:
+    """A failure's kind and SQLite's own words ("OperationalError: database is locked") for the log:
+    never values (SQLite's messages carry none)."""
+    text = " ".join(str(exc).split())[:80]
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+def _transient(exc: BaseException) -> bool:
+    """A failure worth one quick retry: SQLite busy or locked for a moment. Not a query the build's
+    budget stopped (that one would be stopped again)."""
+    import sqlite3
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
 
 class NowModel:
     """Builds ``/voice/now`` from a VoiceService (store, sessions, live calls). ``rev`` moves only
@@ -752,10 +775,7 @@ class NowModel:
         live_states = {str(getattr(x, "value", x)) for x in (*RS.UNDER_WAY, *RS.ASKING)}
         mine |= {r["linked_source"] for r in rows if r.get("linked_source") and str(r.get("status")) in live_states}
         spawned = {i["session_id"]: i for i in items if i.get("session_id") and i.get("run_id")}
-        try:
-            page = svc.history({"kinds": "conversations,scheduled,kanban", "limit": "40"}, for_now=True)
-        except Exception:
-            page = {"sessions": []}
+        page = self._home_history(svc, now)
         lines_left = LIVE_LINES
         for s in page.get("sessions") or []:
             sid = s["id"]
@@ -856,6 +876,24 @@ class NowModel:
         self._last_sessions = {i["session_id"] for i in items if i.get("session_id")}
         return body
 
+    def _home_history(self, svc: Any, now: float) -> dict[str, Any]:
+        """Hermes' conversations for Home. SPK-526: a read that fails (the history read raises when
+        SQLite is busy or a query is stopped) serves the last good page, so running conversations
+        and unread replies don't drop off Home for one build and come back on the next."""
+        try:
+            page = svc.history({"kinds": "conversations,scheduled,kanban", "limit": "40"}, for_now=True)
+        except Exception as exc:  # noqa: BLE001 - Home always answers
+            last = self.__dict__.get("_last_history_page")
+            if last is not None and now - last[0] <= LAST_GOOD_HISTORY_S:
+                logging.getLogger(__name__).warning(
+                    "speakeasy: Home's history read failed (%s); using the last good one from %.0f s ago",
+                    _why(exc), max(0.0, now - last[0]))
+                return copy.deepcopy(last[1])
+            logging.getLogger(__name__).warning("speakeasy: Home's history read failed (%s)", _why(exc))
+            return {"sessions": []}
+        self._last_history_page = (now, page)
+        return page
+
     def _home_state(self, items: list[dict[str, Any]], stream: dict[str, Any], now: float,
                     peek: bool) -> dict[str, Any] | None:
         """b73 (home_state.py): mark the current exchange in ``stream`` and feed the widget stack from
@@ -874,14 +912,33 @@ class NowModel:
         state = getattr(self.svc, "home_state", None)
         if state is None:
             return None
-        try:
-            if not peek:
-                state.feed(items, entries, now, getattr(self, "_call_since", None))
-            return {"stack": state.stack(set(stream["current"]["run_ids"])),
-                    "recommendations": state.recommendations(now)}
-        except Exception:
-            logging.getLogger(__name__).warning("speakeasy: Home's stack failed", exc_info=True)
+        current = set(stream["current"]["run_ids"])
+        for attempt in (1, 2):
+            try:
+                if not peek:
+                    state.feed(items, entries, now, getattr(self, "_call_since", None))
+                got = {"stack": state.stack(current), "recommendations": state.recommendations(now)}
+                self._last_home_state = (now, copy.deepcopy(got))
+                return got
+            except Exception as exc:  # noqa: BLE001 - Home always answers
+                if attempt == 1 and _transient(exc):
+                    time.sleep(RETRY_PAUSE_S)   # SQLite busy for a moment: one more try
+                    continue
+                return self._last_good_home_state(now, exc)
+        return None  # pragma: no cover - the loop always returns
+
+    def _last_good_home_state(self, now: float, exc: BaseException) -> dict[str, Any] | None:
+        """SPK-526: a read that failed under load serves the last good stack, never none (with no
+        stack the app falls back to working one out from the items, and the stack jumps)."""
+        last = self.__dict__.get("_last_home_state")
+        log = logging.getLogger(__name__)
+        if last is None or now - last[0] > LAST_GOOD_STACK_S:
+            log.warning("speakeasy: Home's stack failed (%s) and there was no recent good one to serve",
+                        _why(exc), exc_info=True)
             return None
+        log.warning("speakeasy: Home's stack failed (%s); serving the last good one from %.0f s ago",
+                    _why(exc), max(0.0, now - last[0]))
+        return copy.deepcopy(last[1])
 
     def _stream(self, items: list[dict[str, Any]], answered: set[str], now: float, zone_: dt.tzinfo) -> dict[str, Any]:
         """The same cards as one thread: each ask, then its card, in time order (stream.py)."""

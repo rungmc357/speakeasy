@@ -5390,7 +5390,10 @@ class VoiceService(SecureInputMixin):
 
     def home_stack(self, query: dict[str, str]) -> dict[str, Any]:
         """``GET /voice/home/stack?tz=``: Home's widget stack and Work's list of items dismissed on Home."""
-        return self.now(query)["stack"]
+        stack = self.now(query).get("stack")
+        if stack is None:  # SPK-526: never a 500 and never an empty stack; the app keeps what it has
+            raise ServiceError(503, "Home took too long to put together. Try again in a moment.")
+        return stack
 
     def home_stack_dismiss(self, stack_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """``POST /voice/home/stack/{id}/dismiss {from?: home|work}``: Home (default) takes it off the
@@ -5409,7 +5412,10 @@ class VoiceService(SecureInputMixin):
 
     def home_recommendations(self, query: dict[str, str]) -> dict[str, Any]:
         """``GET /voice/home/recommendations?tz=``: the saved list (recomputed only when it must be)."""
-        return self.now(query, delivered=False)["recommendations"]
+        recs = self.now(query, delivered=False).get("recommendations")
+        if recs is None:
+            raise ServiceError(503, "Home took too long to put together. Try again in a moment.")
+        return recs
 
     def home_recommendation_dismiss(self, rec_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """``POST /voice/home/recommendations/{id}/dismiss``: it never comes back. Idempotent."""
