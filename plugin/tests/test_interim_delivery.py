@@ -10,6 +10,7 @@ import json
 
 from fakes import wait_for
 from speakeasy import history as H
+from speakeasy import store as store_mod
 from speakeasy import threads
 from speakeasy.text import interim_progress
 from test_history import add_msg, add_session, make_db
@@ -36,15 +37,35 @@ def _transcript_writer(service, hermes, text=PAIR):
     return db
 
 
-def test_a_status_pair_in_the_transcript_becomes_the_tasks_own_live_line(server, service, hermes):
+def test_a_status_pair_in_the_transcript_becomes_the_tasks_own_live_line(server, service, hermes, monkeypatch):
+    # A tool event may replace an authored line once it is older than AUTHORED_PRECEDENCE_S (the
+    # store's rule, so a long task shows what it is doing). Pin the window wide: a loaded machine
+    # must not let it lapse mid-test (SPK-529).
+    monkeypatch.setattr(store_mod, "AUTHORED_PRECEDENCE_S", 3600.0)
     _transcript_writer(service, hermes)
     hermes.hold = True  # still running: the tool start below streams while the run works
     hermes.live_events = [{"event": "tool.started", "tool": "web_search", "preview": "home layout"}]
+    tool_writes = []
+    real_tool_progress = service.store.tool_progress
+    service.store.tool_progress = lambda key, status, detail: (
+        lambda wrote: (tool_writes.append(wrote), wrote)[1])(real_tool_progress(key, status, detail))
     _, worker = start_call(server, service)
     task = one_task(server, worker, "Add the composer to the Home page")
-    work = wait_for(lambda: (lambda w: w if w and w.get("short_status") == "Adding the composer to Home" else None)(
-        service.store.work(idem_key=service.store.key_for_run(task["run_id"]))))
-    assert work["status_source"] == "authored"
+    key = service.store.key_for_run(task["run_id"])
+
+    def authored():
+        # Both fields in one read: between the activity feed taking the interim line and the
+        # authored write, a read can already show these words as the step summary (source "tool").
+        w = service.store.work(idem_key=key)
+        return w if w and w.get("status_source") == "authored" and w.get(
+            "short_status") == "Adding the composer to Home" else None
+    work = wait_for(authored)
+    assert work["detail"] == "Found the Home layout; the composer goes under the header"
+    # The tool event lands right after the commentary: a fresh authored line survives it.
+    wait_for(lambda: tool_writes or None)
+    assert tool_writes == [False]
+    work = service.store.work(idem_key=key)
+    assert (work["short_status"], work["status_source"]) == ("Adding the composer to Home", "authored")
     assert work["detail"] == "Found the Home layout; the composer goes under the header"
 
 
