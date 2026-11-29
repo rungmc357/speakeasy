@@ -271,3 +271,33 @@ def test_an_unchanged_home_build_writes_nothing_and_reuses_the_history_read(serv
         assert _stack_ids(service.now(TZ))
     assert service.store.revision == before, "an unchanged Home build rewrote the stack"
     assert reads["n"] == 0, "Home re-read Hermes' history although nothing changed"
+
+
+# -- 6. a slow history read never holds Home's first content ---------------------------------------
+
+def test_a_slow_history_read_answers_with_the_last_good_list_and_finishes_for_the_next_build(service, monkeypatch):
+    import threading
+    now = time.time()
+    first_page = {"sessions": [{"id": "sess_garden", "title": "Plan the tomato beds", "source": "discord",
+                                "source_label": "Discord", "state": "running", "last_activity": now - 5}]}
+    newer_page = {"sessions": [{"id": "sess_fence", "title": "Price the fence posts", "source": "telegram",
+                                "source_label": "Telegram", "state": "running", "last_activity": now - 2}]}
+    monkeypatch.setattr(service, "history", lambda *a, **k: first_page)
+    assert any(i.get("session_id") == "sess_garden" for i in service.now(TZ)["items"])
+    gate, calls = threading.Event(), {"n": 0}
+
+    def slow(*_a, **_k):
+        calls["n"] += 1
+        gate.wait(10)
+        return newer_page
+
+    monkeypatch.setattr(service, "history", slow)
+    started = time.monotonic()
+    body = service.now(TZ)
+    assert time.monotonic() - started < 2.0
+    assert any(i.get("session_id") == "sess_garden" for i in body["items"])   # last good, not empty
+    service.now(TZ)                       # a second build while the read is still out shares it
+    assert calls["n"] == 1
+    gate.set()
+    service.now_model._history_inflight["done"].wait(5)
+    assert any(i.get("session_id") == "sess_fence" for i in service.now(TZ)["items"])

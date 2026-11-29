@@ -55,6 +55,12 @@ TITLE_CHARS = 80
 LAST_GOOD_STACK_S = 15 * 60
 LAST_GOOD_HISTORY_S = 5 * 60
 RETRY_PAUSE_S = 0.05
+# How long one Home build waits for Hermes' conversation list when it has a recent good one to fall
+# back on. The list read is most of a Home build's time when state.db moved (a reply landing, a
+# running job) and it queues behind everything else on a busy Mac; past this wait Home answers with
+# the last good list and the read finishes in the background for the next build.
+HOME_HISTORY_WAIT_S = 0.15
+HOME_HISTORY_MAX_WAIT_S = 20.0
 # Names that say nothing about the job (store.PLACEHOLDER_TITLES and the old fallback): a finished
 # job with one of these is named from its result's headline instead.
 _PLACEHOLDER_NAMES = frozenset({"Voice task", "Quick answer", "A quick choice", "New task", "A task"})
@@ -877,22 +883,63 @@ class NowModel:
         return body
 
     def _home_history(self, svc: Any, now: float) -> dict[str, Any]:
-        """Hermes' conversations for Home. SPK-526: a read that fails (the history read raises when
-        SQLite is busy or a query is stopped) serves the last good page, so running conversations
-        and unread replies don't drop off Home for one build and come back on the next."""
-        try:
-            page = svc.history({"kinds": "conversations,scheduled,kanban", "limit": "40"}, for_now=True)
-        except Exception as exc:  # noqa: BLE001 - Home always answers
-            last = self.__dict__.get("_last_history_page")
-            if last is not None and now - last[0] <= LAST_GOOD_HISTORY_S:
-                logging.getLogger(__name__).warning(
-                    "speakeasy: Home's history read failed (%s); using the last good one from %.0f s ago",
-                    _why(exc), max(0.0, now - last[0]))
+        """Hermes' conversations for Home (SPK-526).
+
+        One read runs at a time, on its own thread under its own time budget; a build that has a
+        recent good list waits at most ``HOME_HISTORY_WAIT_S`` for it and otherwise answers with the
+        last good list, so Home's first content never queues behind a slow read on a busy Mac. A read
+        that fails also serves the last good list, so running conversations and unread replies don't
+        drop off Home for one build and come back on the next."""
+        log = logging.getLogger(__name__)
+        last = self.__dict__.get("_last_history_page")
+        usable = last is not None and now - last[0] <= LAST_GOOD_HISTORY_S
+        read = self._history_read(svc, now)
+        if not read["done"].wait(HOME_HISTORY_WAIT_S if usable else HOME_HISTORY_MAX_WAIT_S):
+            if usable:
+                log.info("speakeasy: Home's history read is slow; using the last good one from %.0f s ago",
+                         max(0.0, now - last[0]))
                 return copy.deepcopy(last[1])
-            logging.getLogger(__name__).warning("speakeasy: Home's history read failed (%s)", _why(exc))
+            log.warning("speakeasy: Home's history read took over %.0f s", HOME_HISTORY_MAX_WAIT_S)
             return {"sessions": []}
-        self._last_history_page = (now, page)
-        return page
+        if read.get("error") is not None:
+            exc = read["error"]
+            if usable:
+                log.warning("speakeasy: Home's history read failed (%s); using the last good one from %.0f s ago",
+                            _why(exc), max(0.0, now - last[0]))
+                return copy.deepcopy(last[1])
+            log.warning("speakeasy: Home's history read failed (%s)", _why(exc))
+            return {"sessions": []}
+        return copy.deepcopy(read["page"])
+
+    def _history_read(self, svc: Any, now: float) -> dict[str, Any]:
+        """The read in flight, or a new one (single flight: concurrent builds share it)."""
+        lock = self.__dict__.setdefault("_history_read_lock", threading.Lock())
+        with lock:
+            read = self.__dict__.get("_history_inflight")
+            if read is not None and not read["done"].is_set():
+                return read
+            read = {"done": threading.Event(), "page": None, "error": None}
+            self._history_inflight = read
+        query = {"kinds": "conversations,scheduled,kanban", "limit": "40"}
+        store = getattr(svc, "store", None)
+
+        def run() -> None:
+            try:
+                budget = store.statement_budget("Home's history read") if store is not None else None
+                if budget is None:
+                    page = svc.history(query, for_now=True)
+                else:
+                    with budget:
+                        page = svc.history(query, for_now=True)
+                read["page"] = page
+                self._last_history_page = (now, page)
+            except BaseException as exc:  # noqa: BLE001 - reported to the waiting build
+                read["error"] = exc
+            finally:
+                read["done"].set()
+
+        threading.Thread(target=run, name="speakeasy-home-history", daemon=True).start()
+        return read
 
     def _home_state(self, items: list[dict[str, Any]], stream: dict[str, Any], now: float,
                     peek: bool) -> dict[str, Any] | None:
