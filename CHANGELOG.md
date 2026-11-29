@@ -2,6 +2,15 @@
 
 Speakeasy has two parts that update separately: the **Mac app** (updates through Check for Updates) and the **Hermes plugin** (updates when you run `hermes plugins update speakeasy`; the running plugin then loads the new version without a gateway restart). Each entry says which one it came with.
 
+## Plugin 0.3.64 · iPhone build 99: drafts that stay put, Undo you can reach
+
+- **Unsent words stay in the box.** What you've typed in Home's box, any chat's box, New chat's box or the call's box is still there after you close the app, it's quit, or it updates; it clears when you send. *(iPhone build 99)*
+- **Saved calls open on older plugins.** With plugin 0.3.46 or earlier, opening a saved call shows that call's conversation instead of saying it's no longer saved; when a call really can't load, it says "Couldn't load this call. Try again." *(iPhone build 99)*
+- **Undo you can reach.** Each pending Delete or Approve keeps its own full-size Undo that VoiceOver can reach; a second one no longer takes away the first one's Undo; a pending action still goes through if you leave the app; anything that spends money asks first. *(iPhone build 99)*
+- **Checks for the largest text on a small iPhone** now scroll a card's buttons clear of the message box before tapping them (no change to what you see). *(iPhone build 99)*
+- **Scheduled jobs keep their conversations after a Hermes update.** Scheduled-job runs stay linked to their conversation on Hermes 0.23.5. *(plugin 0.3.64)*
+- **Home stays quick when your computer is busy.** A Home refresh with nothing new writes nothing, and Home answers with what it last had instead of stalling while the computer is under load. *(plugin 0.3.64)*
+
 ## Plugin 0.3.63 · Mac app 0.3.26 · iPhone build 98: steps you can read, a message box that fits
 
 - **The opened status pill tells you more.** Opening a running job's status on Home names the job instead of repeating the line you just tapped, and shows the newest step's note under the current step. *(plugin 0.3.63, iPhone build 98 and Mac app 0.3.26)*
