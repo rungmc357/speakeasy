@@ -248,3 +248,26 @@ def test_home_and_item_replies_carry_server_timing(service, server, monkeypatch)
         assert r.headers.get("Server-Timing") is None   # only the reads a person waits on
     got = times.snapshot()
     assert set(got) == {"/voice/now"} and got["/voice/now"]["n"] == 1
+
+
+# -- 5. an unchanged Home build writes nothing, so its history read stays cached -------------------
+
+def test_an_unchanged_home_build_writes_nothing_and_reuses_the_history_read(service, state, monkeypatch):  # noqa: F811
+    _with_result(service)
+    task(service.store, "deck", "completed", session="s_deck", request="Price the deck boards",
+         result={"headline": "Boards are $1,150"}, settled=time.time() - 30, created=time.time() - 300)
+    service.now(TZ)
+    service.now(TZ)   # settles Home's own once-a-minute bookkeeping
+    reads = {"n": 0}
+    real = H.list_sessions
+
+    def counted(*a, **k):
+        reads["n"] += 1
+        return real(*a, **k)
+
+    monkeypatch.setattr(H, "list_sessions", counted)
+    before = service.store.revision
+    for _ in range(3):
+        assert _stack_ids(service.now(TZ))
+    assert service.store.revision == before, "an unchanged Home build rewrote the stack"
+    assert reads["n"] == 0, "Home re-read Hermes' history although nothing changed"
