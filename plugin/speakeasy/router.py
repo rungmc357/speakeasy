@@ -1183,22 +1183,37 @@ _SHAPE_PROMPT = (
     "sections: the report's main parts in order, each {\"title\": 1-4 words, \"points\": [up to 4 points, each "
     "under 16 words]}; at most 5. For research and ideas, each option or finding is a section. "
     "undo: true only if the report says the change can be rolled back. "
-    "visual: the one picture that best shows the report's key data at a glance on a small screen, drawn only from "
-    "numbers and names in the report, or null when nothing is worth drawing (plain prose, advice, a single fact). "
-    "Pick the kind that fits what the report contains, never a format tied to a topic: "
-    "two sides with scores or points (any matchup, game, race, projection) -> {\"kind\": \"game\", \"league\": short "
-    "context, \"status\": \"live\"|\"final\"|\"projected\", \"detail\": one short line, \"teams\": [{\"name\", "
-    "\"score\": as text, \"winner\": true/false, \"record\": optional}]}; "
-    "two to four things compared on the same attributes -> {\"kind\": \"comparison\", \"title\", \"columns\": [names], "
-    "\"rows\": [{\"label\", \"values\": [...]}], \"winner\": name}; "
-    "a few headline numbers -> {\"kind\": \"stats\", \"title\", \"items\": [{\"label\", \"value\", \"delta\", "
-    "\"good\": true/false}]} (at most 6); "
-    "a trend over time or a ranking with numbers -> {\"kind\": \"chart\", \"title\", \"style\": \"bar\"|\"line\", "
-    "\"unit\", \"labels\": [...], \"series\": [{\"name\", \"values\": [numbers]}], \"metric\", "
+    "card: the one card shown with the answer, picked now that the work is done. Its goal: the user can decide, or "
+    "has what they asked for, WITHOUT opening it. Lead with the answer itself, then the key date, place, price or "
+    "number, and put every link the user must tap (approve, pay, open the cart, track, tickets) in links. No filler, "
+    "no blank fields, never cut the thing that matters, never a number about the work done (\"PRs checked 23\"). "
+    "Only names, numbers and links from the report, copied exactly. card is null for advice, how-to, chat, a single "
+    "fact or setting, or anything under two facts: plain text is better there. Pick the family that fits what the "
+    "report contains, never a format tied to a topic: "
+    "verdict (a yes/no or why answer) -> {\"family\": \"verdict\", \"answer\": the answer in under 12 words, "
+    "\"reasons\": [{\"label\": 1-4 words, \"value\": what it says}] 1-4, \"detail\": optional one line}; "
+    "number (the answer is figures) -> {\"family\": \"number\", \"title\", \"items\": [{\"label\": what it counts, "
+    "\"value\", \"delta\", \"good\": true/false}] 2-6}, or for a trend or ranking {\"family\": \"number\", \"title\", "
+    "\"style\": \"bar\"|\"line\", \"unit\", \"labels\": [...], \"series\": [{\"name\", \"values\": [numbers]}], \"metric\", "
     "\"sort\": \"high_first\"|\"low_first\"|\"as_listed\"}; "
-    "a short set of picks or to-dos -> {\"kind\": \"list\", \"title\", \"items\": [{\"text\", \"detail\"}]} (at most 8). "
+    "event (tickets, a booking, a reservation, an appointment) -> {\"family\": \"event\", \"what\", \"when\": day and "
+    "time, \"where\": venue, \"facts\": [{\"label\": \"Seats\"|\"Price\"|\"Confirmation\"..., \"value\"}], \"url\"}; "
+    "flight -> {\"family\": \"flight\", \"number\", \"airline\", \"origin\", \"destination\", \"departs\", \"arrives\", "
+    "\"status\", \"gate\", \"terminal\"}; a package -> {\"family\": \"flight\", \"carrier\", \"item\", \"status\", \"eta\", \"url\"}; "
+    "schedule (2+ dated or timed items) -> {\"family\": \"schedule\", \"title\", \"items\": [{\"day\", \"when\", \"what\", "
+    "\"where\"}] every item the report dates}; "
+    "table (2-4 things on the same attributes) -> {\"family\": \"table\", \"title\", \"columns\": [names], \"rows\": "
+    "[{\"label\", \"values\": [...]}] every row the report compares, \"winner\": name if it names one}; "
+    "list (things to act on or pick from) -> {\"family\": \"list\", \"title\", \"items\": [{\"text\": the thing, "
+    "\"detail\": what the user needs to pick or act on (price, size, why, state), \"url\"}] every item the report counts}; "
+    "place -> {\"family\": \"place\", \"title\", \"items\": [{\"name\", \"category\", \"area\" or \"address\", \"rating\", "
+    "\"price\", \"url\"}]}; "
+    "action (the user must tap to finish) -> {\"family\": \"action\", \"what\": the thing to do with its amount and "
+    "deadline, \"facts\": [{\"label\", \"value\"}], \"links\": [{\"label\": 1-3 words, \"url\"}]}; "
+    "document (one thing to open) -> {\"family\": \"document\", \"title\", \"summary\": one line, \"url\"}. "
+    "Any card may carry \"links\": [{\"label\", \"url\"}] for links from the report the user must tap. "
     "Leave a field empty when the report has nothing for it. Reply with JSON only: {\"type\": ..., \"headline\": ..., "
-    "\"checks\": [], \"shipped\": [], \"open\": [], \"sections\": [], \"undo\": false, \"visual\": null}"
+    "\"checks\": [], \"shipped\": [], \"open\": [], \"sections\": [], \"undo\": false, \"card\": null}"
 )
 VISUAL_KINDS = ("game", "comparison", "stats", "chart", "list")
 
@@ -1242,7 +1257,16 @@ def clean_shape(raw: str | None) -> dict[str, Any] | None:
     visual = clean_visual(data.get("visual"))
     if visual:
         shape["_visual"] = visual  # moved into the result's views by the caller, never stored on the shape
-    return shape if any(shape[k] for k in ("checks", "shipped", "open", "sections")) or visual else None
+    # SPK-646: the card picked after the answer, from the content families, with its required fields;
+    # None (plain text) when it misses any. Moved into the result's views by the caller.
+    from .cardpick import from_pick
+    card = from_pick(data.get("card"))
+    if card:
+        shape["_card"] = card
+    elif isinstance(data.get("card"), dict):
+        shape["_card_refused"] = str(data["card"].get("family") or "?")[:20]
+    return shape if any(shape[k] for k in ("checks", "shipped", "open", "sections")) or visual or card \
+        or "card" in data else None
 
 
 def clean_visual(raw: Any) -> dict[str, Any] | None:
@@ -1259,11 +1283,16 @@ def clean_visual(raw: Any) -> dict[str, Any] | None:
     return view if view and len(view) > 1 else None
 
 
+SHAPE_MIN_CHARS = 400   # a report this long gets its parts sorted
+CARD_MIN_CHARS = 120    # SPK-646: shorter answers still get a card picked when they carry data
+
+
 def result_shape(request: str, report: str, timeout: float = 12.0) -> dict[str, Any] | None:
-    """The structure of a long finished report (type, checks, shipped, open, sections) for spatial and
-    card layouts. Same model as Hermes' session titles. None when unavailable or unusable."""
+    """The structure of a finished report (type, checks, shipped, open, sections) for spatial and card
+    layouts, and the card picked for it now that the work is done (``_card``). Same model as Hermes'
+    session titles. None when unavailable or unusable."""
     text = str(report or "").strip()
-    if len(text) < 400:
+    if len(text) < CARD_MIN_CHARS:
         return None
     try:
         call_llm, _ = host_mod.aux_client()

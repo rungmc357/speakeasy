@@ -458,3 +458,21 @@ def test_a_task_revision_claiming_edited_cannot_ride_an_old_card_hash(server, se
     status, _ = http(server.base_url, "POST", f"/voice/work/{run}/card-action", {"view": 0, "action": "edit", "value": {
         "sha256": draft["sha256"], "after": "send", "body": "Mine"}}, server.token)
     assert status == 409 and len(hermes.calls) == before
+
+
+def test_email_card_not_now_keeps_the_draft_and_sends_nothing(server, service, hermes):
+    """SPK-678: "Not now" on the card leaves the draft pending (still Send-able) but it stops
+    needing you; Hermes hears nothing, and a stale hash is refused like every other button."""
+    task = _call_with_rich_draft(server, service, hermes)
+    run, draft = task["run_id"], task["email_drafts"][0]
+    url = f"/voice/work/{run}/card-action"
+    before = len(hermes.calls)
+    assert http(server.base_url, "POST", url, {"view": 0, "action": "later", "value": "0" * 64},
+                server.token)[0] == 409
+    status, out = http(server.base_url, "POST", url, {"view": 0, "action": "later", "value": draft["sha256"]},
+                       server.token)
+    assert status == 200 and out["draft"]["status"] == "pending" and out["message"] == "It'll wait on its job."
+    assert len(hermes.calls) == before
+    assert service.store.draft(draft["draft_id"])["status"] == "pending"
+    work = http(server.base_url, "GET", f"/voice/work/{run}", token=server.token)[1]["work"]
+    assert work.get("drafts_waiting") is False

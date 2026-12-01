@@ -160,11 +160,34 @@ public final class VoicePanelModel: ObservableObject {
         let key = "\(taskID)|\(card.viewIndex)|\(action.id)"
         guard !cardActionBusy.contains(key) else { done?(false); return }
         cardActionBusy.insert(key)
+        let follows = Self.followsPress(card, action)
         onCardAction(taskID, card, action) { [weak self] ok, message in
             self?.cardActionBusy.remove(key)
-            self?.showToast(message, ok: ok)
+            if follows {
+                // SPK-686: the button itself says Sent / Started / Didn't go through: no toast.
+                if !ok { self?.cardPresses[key] = CardPress(state: .failed, label: message) }
+            } else {
+                self?.showToast(message, ok: ok)
+            }
             done?(ok)
         }
+    }
+    /// SPK-686: presses this device made, until the card the server sends carries them (task|view|action).
+    @Published public var cardPresses: [String: CardPress] = [:]
+    /// A button whose press the card follows to the end (a step the agent offered, a PR's Fix).
+    public static func followsPress(_ card: ViewCard, _ action: CardAction) -> Bool {
+        action.id.hasPrefix("do_") || (card.kind == "pr" && action.id == "fix")
+    }
+    /// Where a pressed button stands: Sending… while its tap is on the way, then the newer of what
+    /// this device heard back and what the server's card says.
+    public func press(taskID: String, card: ViewCard, action: CardAction) -> CardPress? {
+        let key = "\(taskID)|\(card.viewIndex)|\(action.id)"
+        if cardActionBusy.contains(key), Self.followsPress(card, action) { return .sending }
+        return CardPress.newer(local: cardPresses[key], server: action.progress)
+    }
+    /// Opens the job a pressed button started (Fix started · Open, Done · See result).
+    public func openRun(_ runID: String) {
+        if let job = jobs.first(where: { $0.tasks.contains { $0.info.runID == runID } }) { onOpenJob(job.id) }
     }
     /// Job-view sections the user opened ("job|details", "job|steps").
     @Published public var openSections: Set<String> = []
@@ -709,7 +732,10 @@ public final class VoicePanelModel: ObservableObject {
     }
     /// The mic is open and hearing the user right now.
     public var userTalking: Bool { (presentation.mark == .listening || presentation.mark == .thinking) && orbLevel > 0.08 }
-    public var orbState: OrbState { OrbState.of(jobs: jobs, approvalPending: approvalPending, userTalking: userTalking) }
+    public var orbState: OrbState {
+        OrbState.of(jobs: jobs, approvalPending: approvalPending, userTalking: userTalking,
+                    seen: Set(seenAnswers).union(dismissedViewTasks), now: state.now)
+    }
     /// The call's approval, unless the user set its task aside (amber only while something still needs them).
     var approvalPending: Bool {
         guard let approval = state.approval else { return false }

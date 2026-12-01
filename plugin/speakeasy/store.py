@@ -307,6 +307,9 @@ class StateStore:
                 draft_json TEXT NOT NULL, sha256 TEXT NOT NULL, status TEXT NOT NULL,
                 created REAL NOT NULL, updated REAL NOT NULL, action_run_id TEXT, error TEXT)""")
             self._db.execute("CREATE INDEX IF NOT EXISTS email_drafts_key ON email_drafts(idem_key, created)")
+            draft_cols = {r[1] for r in self._db.execute("PRAGMA table_info(email_drafts)").fetchall()}
+            if "later_at" not in draft_cols:  # SPK-678: "Not now": kept and sendable, but no longer needs you
+                self._db.execute("ALTER TABLE email_drafts ADD COLUMN later_at REAL")
             # Images a finished task returned wait on a review card until dismissed (per run and card),
             # across hang-ups, like email drafts.
             self._db.execute("""CREATE TABLE IF NOT EXISTS review_dismissals (
@@ -401,6 +404,8 @@ class StateStore:
                 self._db.execute("ALTER TABLE runs ADD COLUMN set_aside REAL")
             if "seen" not in columns:  # nothing to read (a finished home command): never a new answer
                 self._db.execute("ALTER TABLE runs ADD COLUMN seen INTEGER")
+            if "seen_at" not in columns:  # SPK-678: when it was last opened (a draft written later still needs you)
+                self._db.execute("ALTER TABLE runs ADD COLUMN seen_at REAL")
             if "parent" not in columns:  # the task this one answers or joins (its idem key): what names a follow-up
                 self._db.execute("ALTER TABLE runs ADD COLUMN parent TEXT")
             if "model" not in columns:  # the model/reasoning it was started with and what Hermes served (models.py)
@@ -883,9 +888,9 @@ class StateStore:
         that ran in it and the ones that continued it, settled up to *at* (default: all of them)."""
         with self._lock, self._db:
             cur = self._db.execute(
-                "UPDATE runs SET seen=1 WHERE coalesce(seen,0)=0 AND settled_at IS NOT NULL AND (session_id=? OR "
+                "UPDATE runs SET seen=1, seen_at=? WHERE settled_at IS NOT NULL AND (session_id=? OR "
                 "idem_key IN (SELECT idem_key FROM history_links WHERE source_session=?)) AND settled_at <= ?",
-                (session_id, session_id, time.time() + 1 if at is None else at + 1))
+                (time.time(), session_id, session_id, time.time() + 1 if at is None else at + 1))
             return cur.rowcount
 
     def job_full_title(self, job_id: str) -> str | None:
@@ -1179,6 +1184,28 @@ class StateStore:
             self._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (json.dumps(result), key))
             return True
 
+    def set_views(self, key: str, views: list[dict[str, Any]], card_pick: dict[str, Any] | None = None) -> bool:
+        """Replace a stored result's cards with the ones picked after the answer (SPK-646). A question
+        card the user must answer is never dropped here; ``card_pick`` records the family and source."""
+        with self._lock, self._db:
+            row = self._db.execute("SELECT result_json FROM runs WHERE idem_key=?", (key,)).fetchone()
+            try:
+                result = json.loads(row[0]) if row and row[0] else None
+            except ValueError:
+                result = None
+            if not isinstance(result, dict):
+                return False
+            asked = [v for v in result.get("views") or [] if isinstance(v, dict) and v.get("kind") == "question"]
+            views = asked + [v for v in views if v.get("kind") != "question"]
+            if views:
+                result["views"] = views
+            else:
+                result.pop("views", None)
+            if card_pick:
+                result["card_pick"] = card_pick
+            self._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (json.dumps(result), key))
+            return True
+
     def set_plan(self, key: str, steps: list[str]) -> None:
         with self._lock, self._db:
             self._db.execute("UPDATE runs SET plan=? WHERE idem_key=?", (json.dumps(steps[:5]), key))
@@ -1461,11 +1488,17 @@ class StateStore:
         state = self.question_state(key)
         return state if state in {"dismissed", "moved_on", "expired", "superseded"} else None
 
-    def mark_seen(self, key: str) -> None:
+    def mark_seen(self, key: str, opened: bool = True) -> None:
         """Nothing in this task's answer the user needs to read (a home command that went through):
-        apps leave it out of New answers. Opening it still shows the answer."""
+        apps leave it out of New answers. Opening it still shows the answer.
+
+        ``opened=False`` (told on the call): read, but not looked at, so a draft it holds still
+        needs you (SPK-678: ``seen_at`` 0 means "never opened")."""
         with self._lock, self._db:
-            self._db.execute("UPDATE runs SET seen=1 WHERE idem_key=?", (key,))
+            if opened:
+                self._db.execute("UPDATE runs SET seen=1, seen_at=? WHERE idem_key=?", (time.time(), key))
+            else:
+                self._db.execute("UPDATE runs SET seen=1, seen_at=coalesce(seen_at, 0) WHERE idem_key=?", (key,))
 
     def is_seen(self, key: str) -> bool:
         with self._lock:
@@ -2204,6 +2237,24 @@ class StateStore:
             rows = self._db.execute(sql + " ORDER BY sent_at DESC LIMIT ?", (*args, limit)).fetchall()
         return [dict(zip(self._STEERED_COLS.split(","), r)) for r in reversed(rows)]
 
+    def steered_message(self, client_id: str) -> dict[str, Any] | None:
+        """One steered message by its client id (card_press: what became of a pressed button)."""
+        with self._lock:
+            row = self._db.execute(f"SELECT {self._STEERED_COLS} FROM steered_messages WHERE client_id=?",
+                                   (client_id,)).fetchone()
+        return dict(zip(self._STEERED_COLS.split(","), row)) if row else None
+
+    def status_of_run(self, run_id: str) -> str | None:
+        """A run's status by its run id (or an id it was handed out under), else None (card_press)."""
+        key = self.key_for_run(run_id)
+        return self.run_status(key) if key else None
+
+    def press_progress(self, result: Any) -> Any:
+        """A stored result with each card button the user pressed carrying its ``progress`` (SPK-686)."""
+        from .card_press import resolve, with_progress
+        return with_progress(result, lambda press: resolve(
+            press, queued=self.queued_message, steered=self.steered_message, run_status=self.status_of_run))
+
     def settle_steered(self, client_id: str, state: str, seen_at: float | None = None,
                        follow_up_run: str | None = None) -> bool:
         """sent -> seen | follow_up | unused, once."""
@@ -2348,6 +2399,18 @@ class StateStore:
                 self._db.execute("UPDATE runs SET question_state=NULL, question_state_at=NULL "
                                  "WHERE idem_key=? AND question_state='open'", (key,))
 
+    def run_result_by_key(self, key: str) -> dict[str, Any] | None:
+        """One task's stored result, server-side fields included; None if it has none."""
+        with self._lock:
+            row = self._db.execute("SELECT result_json FROM runs WHERE idem_key=?", (key,)).fetchone()
+        if row is None or not row[0]:
+            return None
+        try:
+            result = json.loads(row[0])
+        except ValueError:
+            return None
+        return result if isinstance(result, dict) else None
+
     def run_result(self, run_id: str) -> tuple[str, dict[str, Any]] | None:
         """(idem key, stored result) for one run, server-side fields included; None if unknown."""
         with self._lock:
@@ -2427,12 +2490,17 @@ class StateStore:
 
     def carried_draft_tasks(self, exclude: set[str]) -> list[dict[str, Any]]:
         """Earlier calls' tasks that still hold something waiting for the user: an email draft
-        (Send / Deny / Revise) or finished images on a review card (until dismissed)."""
+        (Send / Deny / Revise) or finished images on a review card (until dismissed).
+
+        SPK-678: a draft carries only while it genuinely needs you (``home_state.waiting_drafts``
+        with ``needs_you``: under two days old, newest on its thread, untouched, not opened since it
+        was written, not dismissed or expired on Home, no "Not now"). A draft being revised carries
+        while that is fresh. Anything else stays on its job page and in Work, quietly."""
         with self._lock:
             ids = dict(self._db.execute("SELECT idem_key, delegation_id FROM runs").fetchall())
         out = []
         seen: set[str] = set()
-        for key in self.keys_with_pending_drafts() + self.keys_with_pending_reviews():
+        for key in self.keys_needing_drafts() + self.keys_with_pending_reviews():
             task_id = ids.get(key) or key
             if key in exclude or task_id in exclude or key in seen:
                 continue
@@ -2769,10 +2837,14 @@ class StateStore:
             "events": [{"kind": kind, "text": text, "at": created} for kind, text, created in reversed(events)],
             "short_status": display_status, "detail": display_detail,
             "source_run_id": actual_run_id, "updated_at": display_updated,
-            "status_source": source, "result": stamp_as_of(_current_steps(public_result(result), status),
+            "status_source": source, "result": stamp_as_of(_current_steps(public_result(self.press_progress(result)), status),
                                                            settled_at or updated),
             "title": title, "summary": summary, "dismissed": bool(dismissed),
             "email_drafts": drafts,
+            # SPK-678: whether a pending draft here needs you now (fresh, unopened since written, not
+            # put off). Apps colour the orb and fill "Needs you" from this, not from "has a draft".
+            **({"drafts_waiting": self.drafts_need_you(key)}
+               if any(d.get("status") in {"pending", "revising"} for d in drafts) else {}),
             "plan": concrete_plan(self.plan(key), next((t for k, t, _ in reversed(events) if k == "request"), None),
                                   title),
             "job": self.job(key, session_id, continued),
@@ -2984,7 +3056,8 @@ class StateStore:
         self._db.execute(
             "UPDATE email_drafts SET status='superseded', updated=? WHERE status IN ('pending','revising') "
             "AND (idem_key=? OR (? IS NOT NULL AND session_id=?))", (now, key, session_id, session_id))
-        self._db.execute("INSERT INTO email_drafts VALUES (?,?,?,?,?,?,?,?,?,?)",
+        self._db.execute("INSERT INTO email_drafts (draft_id,idem_key,session_id,draft_json,sha256,status,created,"
+                         "updated,action_run_id,error) VALUES (?,?,?,?,?,?,?,?,?,?)",
                          (draft_id, key, session_id, body, digest, "pending", now, now, None, None))
         return draft_id
 
@@ -3014,6 +3087,35 @@ class StateStore:
                 """SELECT idem_key, MIN(created) FROM email_drafts WHERE status IN ('pending','revising')
                    AND created >= ? GROUP BY idem_key ORDER BY MIN(created)""", (cutoff,)).fetchall()
         return [r[0] for r in rows]
+
+    def keys_needing_drafts(self, now: float | None = None) -> list[str]:
+        """Tasks whose email draft needs you now (SPK-678), oldest first: a pending draft that passes
+        ``home_state.waiting_drafts(needs_you=True)``, or one being revised in the last two days."""
+        from .home_state import DRAFT_FRESH_S, waiting_drafts
+        now = time.time() if now is None else now
+        waiting = waiting_drafts(self, now, needs_you=True)
+        with self._lock:
+            revising = self._db.execute(
+                "SELECT idem_key, MIN(created) FROM email_drafts WHERE status='revising' AND updated >= ? "
+                "GROUP BY idem_key", (now - DRAFT_FRESH_S,)).fetchall()
+        first: dict[str, float] = {}
+        for d in waiting:
+            first[d["key"]] = min(first.get(d["key"], d["at"]), d["at"])
+        for key, created in revising:
+            first[key] = min(first.get(key, float(created or 0)), float(created or 0))
+        return [k for k, _ in sorted(first.items(), key=lambda kv: kv[1])]
+
+    def drafts_need_you(self, key: str, now: float | None = None) -> bool:
+        """Whether this task has a draft that needs you now (``keys_needing_drafts``)."""
+        return key in self.keys_needing_drafts(now)
+
+    def later_draft(self, draft_id: str) -> bool:
+        """"Not now" on a pending draft: it stays pending and sendable from its job, but stops
+        needing you (orb, Lock Screen, widget, call board, Home's recommendation). Idempotent."""
+        with self._lock, self._db:
+            cur = self._db.execute("UPDATE email_drafts SET later_at=coalesce(later_at, ?) WHERE draft_id=? "
+                                   "AND status='pending'", (time.time(), draft_id))
+            return cur.rowcount > 0
 
     def drafts_for(self, key: str) -> list[dict[str, Any]]:
         with self._lock:

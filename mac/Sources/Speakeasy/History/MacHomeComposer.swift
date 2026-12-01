@@ -13,7 +13,16 @@ import UniformTypeIdentifiers
 final class MacHomeComposerModel: ObservableObject {
     static let shared = MacHomeComposerModel(now: .shared)
 
-    @Published var draft = ""
+    /// The words (Geo 11-30, latency): typing changes only this box, which the composer bar alone
+    /// observes, so Home's thread and widgets don't redraw per keystroke.
+    let words = ComposerText()
+    var draft: String {
+        get { words.text }
+        set { if words.text != newValue { words.text = newValue } }
+    }
+    private func wireWords() {
+        words.changed = { [weak self] text in if self?.keeps == true { Kept.saveDraft(text) } }
+    }
     /// Bumped to put the cursor in the field (a "Try asking" chip filled it).
     @Published private(set) var focusToken = 0
     @Published private(set) var sending = false
@@ -22,6 +31,8 @@ final class MacHomeComposerModel: ObservableObject {
     /// Why the last send didn't go (the words are back in the field; a voice message can be retried).
     @Published var notice: String?
     @Published private(set) var failedClip: Clip?
+    /// `failedClip` was never sent: the window closed or the app quit while it was recording (SPK-670).
+    @Published private(set) var clipHeld = false
     /// Recording a voice message: when it started (nil = not recording). `asking` = waiting on the mic prompt.
     @Published private(set) var recordingSince: Date?
     @Published private(set) var asking = false
@@ -33,11 +44,13 @@ final class MacHomeComposerModel: ObservableObject {
     /// Home's model menu (plugins with `work` in `/voice/home/model`): the model jobs from Home run
     /// on, and the chat's own model as a secondary choice.
     @Published var homeModel: HomeModelStatus?
-    /// The window's projects (set by the app; the chip hides without them).
-    var projects: ProjectsModel?
+
+    /// The profile Home's title line names (the iPhone's top line); "Hermes" until the server says.
+    @Published var profileName = "Hermes"
 
     func loadHomeModel() async {
         guard let api = api() else { return }   // older plugins: no route, no menu
+        if let roster = try? await api.profiles(), let own = roster.own, !own.name.isEmpty { profileName = own.name }
         if let status = try? await api.homeModel() { homeModel = status }
     }
 
@@ -153,7 +166,7 @@ final class MacHomeComposerModel: ObservableObject {
     /// Screenshots: nothing leaves the Mac; sending only adds the working card.
     var demo = false
 
-    init(now: MacNowModel) { self.now = now }
+    init(now: MacNowModel) { self.now = now; wireWords() }
     convenience init() { self.init(now: .shared) }
 
     var recording: Bool { recordingSince != nil || asking }
@@ -161,7 +174,7 @@ final class MacHomeComposerModel: ObservableObject {
     /// A "Try asking" chip: the words go in the field; nothing is sent until Send.
     func fill(_ text: String) {
         draft = text
-        notice = nil
+        if !clipHeld { notice = nil }   // SPK-670: a kept voice message stays offered
         focusToken += 1
     }
 
@@ -173,7 +186,7 @@ final class MacHomeComposerModel: ObservableObject {
         sendID = clientID; lastSentText = clean
         let attachments = picks.compactMap(\.serverID)
         let title = String((clean.isEmpty ? "Review attached media" : clean).prefix(80))
-        notice = nil
+        if !clipHeld { notice = nil }   // SPK-670: a kept voice message stays offered
         draft = ""
         sentCount += 1
         if homeChat && !demo {
@@ -223,7 +236,7 @@ final class MacHomeComposerModel: ObservableObject {
 
     func tapMic() {
         guard voiceNotesSupported, !recording, !sending else { return }
-        notice = nil
+        if !clipHeld { notice = nil }   // SPK-670: a kept voice message stays offered
         asking = true
         recorder.authorizeMic { [weak self] granted in
             guard let self, self.asking else { return }
@@ -263,8 +276,12 @@ final class MacHomeComposerModel: ObservableObject {
 
     func sendVoiceNote(_ clip: Clip) {
         guard !sending else { return }
-        failedClip = nil
-        notice = nil
+        // A new recording sent while an older one is kept leaves the kept one offered (SPK-670).
+        if !clipHeld || failedClip?.id == clip.id {
+            failedClip = nil
+            notice = nil
+            if clipHeld { clipHeld = false; if keeps { Kept.saveClip(nil) } }
+        }
         VoiceClipStore.save(clip.id, audio: clip.audio,
                             meta: .init(duration: clip.duration, levels: VoiceClipStore.bars(clip.levels)))
         now.addPending(id: clip.id, title: "Voice message")
@@ -290,7 +307,65 @@ final class MacHomeComposerModel: ObservableObject {
     }
 
     func retryVoiceNote() { if let clip = failedClip { sendVoiceNote(clip) } }
-    func clearNotice() { notice = nil; failedClip = nil }
+    func clearNotice() {
+        notice = nil; failedClip = nil
+        if clipHeld { clipHeld = false; if keeps { Kept.saveClip(nil) } }
+    }
+
+    // MARK: Keeping what you haven't sent (SPK-670)
+
+    static let heldText = "Your voice message wasn't sent: the window closed while you were recording."
+
+    /// The window closed (⌘W, the red button) or the app quit while recording: stop the mic and keep
+    /// the clip, unsent, with Play, Send and ✕. Nothing is thrown away and nothing goes out unasked
+    /// (the iPhone keeps an unsent draft the same way). Typed words simply stay in the field.
+    func holdRecording() {
+        asking = false
+        guard recordingSince != nil else { return }
+        recordingSince = nil
+        level = 0
+        guard let clip = recorder.finishClip(), clip.duration >= 0.4 else { return }
+        hold(Clip(id: UUID().uuidString, audio: clip.audio, duration: clip.duration, levels: clip.levels))
+    }
+
+    private func hold(_ clip: Clip) {
+        VoiceClipStore.save(clip.id, audio: clip.audio,
+                            meta: .init(duration: clip.duration, levels: VoiceClipStore.bars(clip.levels)))
+        failedClip = clip
+        clipHeld = true
+        notice = Self.heldText
+        if keeps { Kept.saveClip(clip) }
+    }
+
+    /// The app's own composer remembers its draft and a held clip across quitting; screenshots and
+    /// smokes never touch this Mac's saved draft.
+    private(set) var keeps = false
+    func keepAcrossLaunches(_ defaults: UserDefaults = .standard) {
+        Kept.defaults = defaults
+        keeps = true
+        if draft.isEmpty, let saved = Kept.draft() { draft = saved }
+        if failedClip == nil, let clip = Kept.clip() { failedClip = clip; clipHeld = true; notice = Self.heldText }
+    }
+
+    enum Kept {
+        static var defaults = UserDefaults.standard
+        static let draftKey = "SpeakeasyHomeDraft"
+        static let clipKey = "SpeakeasyHomeHeldClip"
+        static func saveDraft(_ text: String) {
+            if text.isEmpty { defaults.removeObject(forKey: draftKey) } else { defaults.set(text, forKey: draftKey) }
+        }
+        static func draft() -> String? { defaults.string(forKey: draftKey).flatMap { $0.isEmpty ? nil : $0 } }
+        static func saveClip(_ clip: Clip?) {
+            guard let clip else { defaults.removeObject(forKey: clipKey); return }
+            defaults.set(["id": clip.id, "duration": clip.duration] as [String: Any], forKey: clipKey)
+        }
+        /// The held clip, if its recording is still on disk.
+        static func clip() -> Clip? {
+            guard let d = defaults.dictionary(forKey: clipKey), let id = d["id"] as? String,
+                  let duration = d["duration"] as? Double, let audio = VoiceClipStore.audio(id) else { return nil }
+            return Clip(id: id, audio: audio, duration: duration, levels: VoiceClipStore.meta(id)?.levels ?? [])
+        }
+    }
 
     #if DEBUG
     /// Screenshots: a voice message recording for `seconds`.
@@ -333,54 +408,18 @@ private struct MacHomeBottomBarLive: View {
     }
 }
 
-/// Home's model menu on the Mac: the model jobs from Home run on (default: the Hermes default), and
-/// below it, the chat's own model (Auto: a fast model you already have).
-struct MacHomeModelMenu: View {
-    let status: HomeModelStatus
-    let work: HomeModelStatus.Work
-    let choose: (_ work: Bool, _ id: String?) -> Void
-
-    var body: some View {
-        // SPK-508: models grouped by provider (one submenu each, named for what it is: "ChatGPT
-        // sign-in", "OpenRouter — pay per use"); the chosen model always names its provider.
-        Menu {
-            Section("Jobs from Home run on") {
-                ForEach(HomeModelStatus.groups(work.options + work.more)) { group in
-                    Menu(group.label) {
-                        ForEach(group.options) { option in
-                            let isDefault = option.id == work.defaultModel?.id
-                            Button((work.model?.id == option.id ? "✓ " : "") + option.name + (isDefault ? " · Default" : "")) {
-                                choose(true, isDefault ? nil : option.id)
-                            }
-                        }
-                    }
-                }
-            }
-            Menu("Chat replies: " + (status.chosen ? (status.model?.withProvider ?? "Auto") : status.autoLabel)) {
-                Button((status.chosen ? "" : "✓ ") + (status.autoLabel)) { choose(false, nil) }
-                ForEach(HomeModelStatus.groups(status.options)) { group in
-                    Section(group.label) {
-                        ForEach(group.options) { option in
-                            Button((status.chosen && status.model?.id == option.id ? "✓ " : "") + option.name) { choose(false, option.id) }
-                        }
-                    }
-                }
-            }
-        } label: {
-            Label(work.model?.withProvider ?? "Default model", systemImage: "sparkle").font(.system(size: 11.5, weight: .semibold))
-        }
-        .menuStyle(.borderlessButton).fixedSize()
-        .accessibilityLabel("Model for jobs, \(work.model?.withProvider ?? "default")")
-        .accessibilityIdentifier("mac-home-model")
-        .padding(.horizontal, 6)
-    }
-}
-
 /// The session page's composer look (rounded field, round buttons), plus the brass call button.
 struct MacHomeComposerBar: View {
     @ObservedObject var model: MacHomeComposerModel
     var onCall: (() -> Void)?
-    @FocusState private var focused: Bool
+    /// The words only (Geo 11-30, latency).
+    @ObservedObject private var words: ComposerText
+    @State private var focused = false
+
+    init(model: MacHomeComposerModel, onCall: (() -> Void)?) {
+        self.model = model; self.onCall = onCall
+        _words = ObservedObject(wrappedValue: model.words)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -389,9 +428,12 @@ struct MacHomeComposerBar: View {
                     Text(notice).font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.85))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    if model.failedClip != nil {
-                        Button("Retry") { model.retryVoiceNote() }
+                    if let clip = model.failedClip {
+                        // SPK-670: a clip kept unsent can be heard before it's sent.
+                        if model.clipHeld { MacHeldClipPlay(id: clip.id) }
+                        Button(model.clipHeld ? "Send" : "Retry") { model.retryVoiceNote() }
                             .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Live.brassText)
+                            .accessibilityIdentifier(model.clipHeld ? "mac-home-held-send" : "mac-home-retry")
                     }
                     Button { model.clearNotice() } label: { Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold)) }
                         .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
@@ -404,6 +446,9 @@ struct MacHomeComposerBar: View {
                     HStack(spacing: 8) {
                         if let data = pick.encoded?.videoPoster, let image = NSImage(data: data) {
                             Image(nsImage: image).resizable().scaledToFit().frame(width: 52, height: 36)
+                        } else if let image = NSImage(contentsOf: pick.url) {
+                            Image(nsImage: image).resizable().scaledToFill().frame(width: 52, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         } else { Image(systemName: "doc").frame(width: 52, height: 36) }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(pick.url.lastPathComponent).font(.caption).lineLimit(1)
@@ -425,50 +470,60 @@ struct MacHomeComposerBar: View {
                     .disabled(model.sending)
                 }
             }
-            HStack(spacing: 10) {
-                if let status = model.homeModel, let work = status.work {
-                    MacHomeModelMenu(status: status, work: work) { isWork, id in model.chooseHomeModel(work: isWork, id) }
-                }
-                // SPK-254: where Home's jobs go (house + Home by default).
-                if let projects = model.projects { MacProjectChip(projects: projects) }
-                Spacer(minLength: 0)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
+            // SPK-654: no chips over the field (the iPhone has none): the model is chosen from Home's
+            // title at the top.
+            // SPK-654: the iPhone's bar: one box ("Ask Hermes" with + and the mic inside), then ONE
+            // round brass slot: Call, which turns into Send while there's something to send.
+            HStack(alignment: .bottom, spacing: 10) {
                 if model.recording { recording } else { typing }
-                if let onCall { MacHomeCallButton(action: onCall) }
+                if !model.recording {
+                    if let onCall {
+                        MacHomeCallButton(action: onCall, sends: composing, sendEnabled: model.canSend) { model.send() }
+                    } else if composing {
+                        MacHomeCallButton(action: {}, sends: true, sendEnabled: model.canSend) { model.send() }
+                    }
+                }
             }
+            .animation(.easeInOut(duration: 0.18), value: composing)
         }
         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
         .task { await model.loadHomeModel() }
-        .onChange(of: model.focusToken) { _, _ in focused = true }
-        .dropDestination(for: URL.self) { urls, _ in model.addFiles(urls); return !urls.isEmpty }
+        .onChange(of: model.focusToken) { _, _ in focusToken += 1 }
+        .composerDrop(enabled: !model.sending) { model.addFiles($0) }
     }
+    @State private var focusToken = 0
+
+    /// Something to send: words or a picked file.
+    private var composing: Bool { !words.isBlank || !model.picks.isEmpty }
 
     private var typing: some View {
-        let empty = TaskMessageRequest.clean(model.draft) == nil && model.picks.isEmpty
-        return HStack(alignment: .bottom, spacing: 8) {
-            circle("plus", help: "Attach a clip, picture or document", fill: Color.primary.opacity(0.08), ink: .primary) { model.chooseFiles() }
+        HStack(alignment: .bottom, spacing: 4) {
+            inner("plus", help: "Attach a clip, picture or document") { model.chooseFiles() }
                 .disabled(model.sending).accessibilityIdentifier("mac-home-attach")
-            TextField(model.picks.isEmpty ? "Ask Hermes anything" : "Add a caption or ask about the clip", text: $model.draft, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 13.5)).lineLimit(1...6)
-                .focused($focused)
-                .onSubmit { model.send() }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .frame(minHeight: 40)
-                .background(RoundedRectangle(cornerRadius: 20, style: .circular).fill(HistoryLook.field))
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .circular)
-                    .strokeBorder(focused ? Live.brass.opacity(0.5) : Live.hairline, lineWidth: focused ? 1 : 0.5))
-                .accessibilityIdentifier("mac-home-composer")
-            if model.voiceNotesSupported && empty {
-                circle("mic.fill", help: "Record a voice message", fill: Color.primary.opacity(0.08), ink: .primary) { model.tapMic() }
+            MacComposerField(text: words, placeholder: model.picks.isEmpty ? "Ask Hermes" : "Add a caption or ask about the clip",
+                             font: .systemFont(ofSize: 14), maxLines: 6, enabled: true, focusToken: focusToken,
+                             identifier: "mac-home-composer", onSubmit: { model.send() },
+                             onFiles: { model.addFiles($0) }, onFocus: { focused = $0 })
+                .padding(.vertical, 13)
+                .frame(minHeight: 44)
+            if model.voiceNotesSupported && !composing {
+                inner("mic", help: "Record a voice message") { model.tapMic() }
                     .accessibilityIdentifier("mac-home-mic")
-            } else {
-                circle("arrow.up", help: "Send (↩)", fill: empty ? Color.primary.opacity(0.06) : Live.brass,
-                       ink: empty ? Color.secondary : JobLook.brassInk) { model.send() }
-                    .disabled(!model.canSend)
-                    .accessibilityIdentifier("mac-home-send")
             }
         }
+        .padding(.horizontal, 6)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(HistoryLook.field))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .strokeBorder(focused ? Live.brass.opacity(0.5) : Live.hairline, lineWidth: focused ? 1 : 0.5))
+    }
+
+    /// A glyph inside the box (+, mic): no circle of its own, like the iPhone's field.
+    private func inner(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
+                .frame(width: 32, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(help).accessibilityLabel(help)
     }
 
     private var recording: some View {
@@ -479,6 +534,7 @@ struct MacHomeComposerBar: View {
                     TimelineView(.periodic(from: since, by: 1)) { ctx in
                         Text(VoiceMessageFlow.clock(ctx.date.timeIntervalSince(since)))
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundStyle(Live.red)
+                            .lineLimit(1).fixedSize()
                     }
                 } else {
                     Text("Waiting").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
@@ -514,24 +570,34 @@ struct MacHomeComposerBar: View {
     }
 }
 
-/// Starts a call: a brass circle with the call's waveform, the brightest control on the bar.
+/// Starts a call: the iPhone's flat brass circle (one solid brass, no glow) with the call's waveform,
+/// the one coloured control on the bar. The same circle is Send while there's something to send.
 struct MacHomeCallButton: View {
     let action: () -> Void
+    var sends = false
+    var sendEnabled = true
+    var onSend: () -> Void = {}
+    static let size: CGFloat = 44
     @State private var hover = false
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "waveform")
-                .font(.system(size: 16, weight: .bold)).foregroundStyle(JobLook.brassInk)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(Live.brass.opacity(hover ? 1 : 0.94)))
-                .shadow(color: Live.brass.opacity(0.4), radius: 8, y: 2)
-                .contentShape(Circle())
+        Button(action: sends ? onSend : action) {
+            ZStack {
+                Image(systemName: "waveform").opacity(sends ? 0 : 1).scaleEffect(sends ? 0.5 : 1)
+                Image(systemName: "arrow.up").opacity(sends ? 1 : 0).scaleEffect(sends ? 1 : 0.5)
+            }
+            .font(.system(size: 17, weight: .bold)).foregroundStyle(JobLook.brassInk)
+            .frame(width: Self.size, height: Self.size)
+            .background(Circle().fill(HomeAccent.brass.opacity(hover ? 1 : 0.96)))
+            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            .contentShape(Circle())
+            .animation(.spring(response: 0.28, dampingFraction: 0.8), value: sends)
         }
         .buttonStyle(.plain)
+        .disabled(sends && !sendEnabled)
         .onHover { hover = $0 }
-        .help("Start a call")
-        .accessibilityLabel("Start a call")
-        .accessibilityIdentifier("mac-home-call")
+        .help(sends ? "Send (↩)" : "Start a call")
+        .accessibilityLabel(sends ? "Send" : "Start a call")
+        .accessibilityIdentifier(sends ? "mac-home-send" : "mac-home-call")
     }
 }
 
@@ -587,5 +653,21 @@ enum HomeSuggestions {
     static func today(_ date: Date = Date(), count: Int = 3) -> [String] {
         let day = Calendar.current.ordinality(of: .day, in: .era, for: date) ?? 0
         return (0..<count).map { all[(day * count + $0) % all.count] }
+    }
+}
+
+/// Play / stop for a voice message kept unsent (SPK-670).
+private struct MacHeldClipPlay: View {
+    let id: String
+    @ObservedObject private var player = VoiceClipPlayer.shared
+    var body: some View {
+        let playing = player.playing == id
+        Button { player.toggle(id) } label: {
+            Image(systemName: playing ? "stop.fill" : "play.fill").font(.system(size: 10, weight: .bold))
+        }
+        .buttonStyle(.plain).foregroundStyle(Live.brassText)
+        .help(playing ? "Stop" : "Play")
+        .accessibilityLabel(playing ? "Stop" : "Play the voice message")
+        .accessibilityIdentifier("mac-home-held-play")
     }
 }

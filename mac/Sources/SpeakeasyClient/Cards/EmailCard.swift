@@ -143,6 +143,7 @@ struct EmailCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("email-card")
+        .accessibilityAction(named: "Not now") { if info.status == .pending, memory.phase(for: info) == nil { act("later", fields) } }
     }
 
     private var header: some View {
@@ -223,10 +224,16 @@ struct EmailCard: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
     }
 
-    /// One of the card's buttons. Send and Discard wait 5 s with Undo; Save goes at once.
+    /// One of the card's buttons. Send and Discard wait 5 s with Undo; Save goes at once. "Not now"
+    /// (SPK-678) goes at once and changes nothing about the email: it only stops it needing you.
     private func act(_ verb: String, _ shown: EmailCardInfo.Fields) {
         guard let send else { return }
         let id = info.draftID, sha = info.sha256
+        if verb == "later" {
+            let action = CardAction(id: "later", label: "Not now", value: .string(sha))
+            Task { _ = await send(action) }
+            return
+        }
         let changed = shown != info.fields
         if changed { memory.edits[id] = shown } else { memory.edits[id] = nil }
         let action: CardAction
@@ -336,6 +343,14 @@ struct EmailDetailSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
+                if editable {
+                    // SPK-678: keep the draft, stop it needing you (no amber orb, no Lock Screen row).
+                    Button("Not now") { act("later", info.fields); dismiss() }
+                        .foregroundStyle(look.emphasis).buttonStyle(.plain).frame(minHeight: 44)
+                        .accessibilityHint("Keeps the email on its job without asking you about it")
+                        .accessibilityIdentifier("email-sheet-later")
+                    Spacer()
+                }
                 Text(info.thread != nil ? "Reply" : "Email").font(.headline).foregroundStyle(look.ink)
                 Spacer()
                 Button("Done") { keepAndClose() }.fontWeight(.semibold).foregroundStyle(look.emphasis)

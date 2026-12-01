@@ -89,16 +89,104 @@ public struct CardAction: Equatable, Sendable, Identifiable {
     public var confirm: Bool
     /// What a device action sends with it (e.g. brightness), when the card set one.
     public var value: JSONValue
+    /// SPK-686: what became of this button once pressed (the server's `progress`), drawn on the
+    /// button itself; nil while it has never been pressed.
+    public var progress: CardPress?
 
-    public init(id: String, label: String, style: Style = .secondary, confirm: Bool = false, value: JSONValue = .null) {
+    public init(id: String, label: String, style: Style = .secondary, confirm: Bool = false, value: JSONValue = .null,
+                progress: CardPress? = nil) {
         self.id = id; self.label = label; self.style = style; self.confirm = confirm; self.value = value
+        self.progress = progress
     }
 
     public init?(json: JSONValue) {
         guard let id = json["id"].string, let label = json["label"].string else { return nil }
         self.init(id: String(id.prefix(60)), label: String(label.prefix(40)),
                   style: Style(rawValue: json["style"].string ?? "") ?? .secondary,
-                  confirm: json["confirm"].bool ?? false, value: json["value"])
+                  confirm: json["confirm"].bool ?? false, value: json["value"], progress: CardPress(json: json["progress"]))
+    }
+
+    /// The key a press is kept under on this device until the server's card carries it.
+    public static func pressKey(run: String?, view: Int, action: String) -> String { "\(run ?? "")|\(view)|\(action)" }
+}
+
+/// SPK-686 (Geo, Dec 1): the card is the receipt. A pressed button shows where its work is, in
+/// place: Sending… while the tap is on its way, then Sent, Queued, Started, Done, or a plain reason
+/// it didn't go through with Try again. No pop-up, no toast.
+public struct CardPress: Equatable, Sendable {
+    public enum State: String, Sendable { case sending, sent, queued, started, done, failed }
+    public var state: State
+    /// The server's words for the state ("Queued · starts when the current step ends",
+    /// "Couldn't reach Hermes").
+    public var label: String
+    /// The work the press started or joined: Started and Done open it.
+    public var runID: String?
+
+    public init(state: State, label: String = "", runID: String? = nil) {
+        self.state = state; self.label = label; self.runID = runID
+    }
+
+    public init?(json: JSONValue) {
+        guard let raw = json["state"].string, let state = State(rawValue: raw) else { return nil }
+        self.init(state: state, label: String((json["label"].string ?? "").prefix(80)), runID: json["run_id"].string)
+    }
+
+    public static let sending = CardPress(state: .sending)
+
+    /// The button's own words in this state. "Start the fix" becomes "Fix started" once it has;
+    /// any other step reads "Started".
+    public func title(for label: String) -> String {
+        switch state {
+        case .sending: return "Sending…"
+        case .sent, .queued: return "Sent"
+        case .started: return Self.started(label)
+        case .done: return "Done · See result"
+        case .failed: return "Try again"
+        }
+    }
+
+    /// The short line under the button, when there's more to say than the button does.
+    public var line: String? {
+        switch state {
+        case .sending, .sent: return nil
+        case .queued: return label.isEmpty ? "Queued · starts when the current step ends" : label
+        case .started: return runID == nil ? "Working on it" : "Working on it · Open"
+        case .done: return nil
+        case .failed: return label.isEmpty || label == "Didn't go through" ? "Didn't go through" : "Didn't go through · \(label)"
+        }
+    }
+
+    /// A tick beside the words once the task has it.
+    public var checked: Bool { [.sent, .queued, .started, .done].contains(state) }
+    /// Started and Done open the work; a failed press can be sent again; in between, nothing.
+    public var opensWork: Bool { (state == .started || state == .done) && runID != nil }
+    public var canRetry: Bool { state == .failed }
+    public var waiting: Bool { state == .sending || state == .sent || state == .queued }
+
+    /// How far along a press is; a failure ranks lowest, so a later press that went through wins.
+    var rank: Int {
+        switch state { case .failed: return 0; case .sending: return 1; case .sent, .queued: return 2
+        case .started: return 3; case .done: return 4 }
+    }
+
+    /// What a button shows when this device and the server's card both know something: the server
+    /// once it has caught up (or gone further), this device's newer reply until then.
+    public static func newer(local: CardPress?, server: CardPress?) -> CardPress? {
+        guard let local else { return server }
+        guard let server else { return local }
+        return server.rank >= local.rank ? server : local
+    }
+
+    static func started(_ label: String) -> String {
+        let words = label.split(separator: " ").map(String.init)
+        // "Start the fix" -> "Fix started"; "Start fixing" -> "Started".
+        if words.count >= 2, words[0].lowercased() == "start" {
+            let rest = words.dropFirst().drop { ["the", "a", "an"].contains($0.lowercased()) }
+            if rest.count == 1, let noun = rest.first, !noun.lowercased().hasSuffix("ing") {
+                return noun.prefix(1).uppercased() + noun.dropFirst() + " started"
+            }
+        }
+        return "Started"
     }
 }
 
@@ -120,8 +208,31 @@ public enum CardText {
             return ChartFacts(c).plainText
         case "stats", "nutrition":
             for i in c["items"].array { lines.append("\(i["label"].string ?? ""): \(i["value"].string ?? "")") }
-        case "draft":
+        case "draft", "message_draft":
             return [c["subject"].string, c["body"].string].compactMap { $0 }.joined(separator: "\n\n")
+        case "translation":
+            // What gets pasted is the translation itself (the phonetic line is for saying it, not sending).
+            return c["text"].string ?? c["translation"].string ?? c.summary
+        case "comparison":
+            // Tab-separated, so it pastes into Sheets or Notes as a table (SPK-677: it was the title only).
+            let columns = c["columns"].strings
+            if !columns.isEmpty { lines.append(([""] + columns).joined(separator: "\t")) }
+            for r in c["rows"].array { lines.append(([r["label"].string ?? ""] + r["values"].strings).joined(separator: "\t")) }
+            if let w = c["winner"].string { lines.append("\(w) comes out ahead") }
+        case "conversion":
+            let from = [c["from_value"].string, c["from_unit"].string].compactMap { $0 }.joined(separator: " ")
+            let to = [c["to_value"].string, c["to_unit"].string].compactMap { $0 }.joined(separator: " ")
+            lines.append([from, to].filter { !$0.isEmpty }.joined(separator: " = "))
+            if let n = c["note"].string { lines.append(n) }
+        case "math":
+            lines.append([c["expression"].string, c["result"].string].compactMap { $0 }.joined(separator: " = "))
+        case "definition":
+            lines.append([c["word"].string, c["part"].string].compactMap { $0 }.joined(separator: ", "))
+            for (n, m) in c["meanings"].strings.enumerated() { lines.append("\(n + 1). \(m)") }
+            if let ex = c["example"].string { lines.append("“\(ex)”") }
+        case "fact":
+            lines.append([c["value"].string, c["unit"].string].compactMap { $0 }.joined(separator: " "))
+            if let s = c["subtitle"].string { lines.append(s) }
         case "timeline":
             for d in c["days"].array {
                 lines.append(d["label"].string ?? "")

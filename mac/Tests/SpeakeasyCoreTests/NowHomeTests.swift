@@ -249,3 +249,34 @@ final class NowHomeTests: XCTestCase {
         XCTAssertEqual(rows.map(\.statusWords), ["Done", "Stopped", "In progress"])
     }
 }
+
+/// SPK-644: a Home reply the quick lane answered carries its label and whether Go deeper is offered.
+final class HomeQuickLaneTests: XCTestCase {
+    func testAQuickReplyCarriesItsLabelAndGoDeeper() {
+        let e = NowStream.Entry(json: ["id": "m:ha_1", "kind": "message", "at": 1_800_000_000, "role": "assistant",
+                                       "text": "Sunny and 64°F.",
+                                       "lane": ["kind": "quick", "label": "Quick · from the web", "deeper": true]])
+        XCTAssertEqual(e?.lane, NowStream.QuickLane(label: "Quick · from the web", deeper: true))
+        let used = NowStream.Entry(json: ["id": "m:ha_2", "kind": "message", "at": 1_800_000_000, "role": "assistant",
+                                          "text": "x", "lane": ["kind": "quick", "label": "", "deeper": false]])
+        XCTAssertEqual(used?.lane, NowStream.QuickLane(label: "Quick answer", deeper: false))
+    }
+
+    func testOtherRepliesAndYourMessagesHaveNoLane() {
+        let plain = NowStream.Entry(json: ["id": "m:ha_3", "kind": "message", "at": 1_800_000_000, "role": "assistant", "text": "Hi"])
+        XCTAssertNil(plain?.lane)
+        let mine = NowStream.Entry(json: ["id": "m:hu_1", "kind": "message", "at": 1_800_000_000, "role": "user", "text": "Hi",
+                                          "lane": ["kind": "quick", "label": "x"]])
+        XCTAssertNil(mine?.lane)
+        let other = NowStream.Entry(json: ["id": "m:ha_4", "kind": "message", "at": 1_800_000_000, "role": "assistant",
+                                           "text": "Hi", "lane": ["kind": "slim"]])
+        XCTAssertNil(other?.lane, "an unknown lane kind is ignored by this app")
+    }
+
+    func testHomeQuickCapability() throws {
+        let caps = try JSONDecoder().decode(ServerCapabilities.self, from: Data(#"{"home_chat": true, "home_quick": true}"#.utf8))
+        XCTAssertTrue(caps.homeQuick)
+        let old = try JSONDecoder().decode(ServerCapabilities.self, from: Data(#"{"home_chat": true}"#.utf8))
+        XCTAssertFalse(old.homeQuick)
+    }
+}

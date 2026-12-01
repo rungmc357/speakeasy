@@ -249,7 +249,7 @@ def test_a_work_card_keeps_two_offered_next_steps_and_harmful_ones_confirm():
     [view] = views.shape([views.clean(SERVERS)], SERVERS_SAID, "is everything up?")
     assert view["actions"] == [
         {"id": "do_0", "label": "Restart api-2", "style": "destructive", "confirm": True},
-        {"id": "do_1", "label": "Drain the queue", "style": "primary", "confirm": True}]
+        {"id": "do_1", "label": "Drain the queue", "style": "primary", "confirm": False}]
     assert view["links"] == [{"label": "api-2 logs", "url": "https://logs.example.com/api-2"}]
     assert views.follow_up(view, "do_0") == "Restart api-2 (Servers · fieldnote-prod)."
     assert views.follow_up(view, "do_9") is None
@@ -269,9 +269,11 @@ def test_an_offered_step_replaces_the_generic_fix_and_sends_its_own_words():
     assert view["actions"][0]["style"] == "primary" and not view["actions"][0]["confirm"]
     sent = []
     fake = SimpleNamespace(store=SimpleNamespace(run_result=lambda run: ("key_1", {"views": [view]}), drafts_for=lambda key: []),
-                           task_message=lambda run, body: sent.append((run, body)))
+                           _press=lambda run, key, index, action, words: sent.append((run, key, index, action, words))
+                           or {"ok": True})
     assert VoiceService.card_action(fake, "run_abc123", {"view": 0, "action": "do_0"})["ok"] is True
-    assert sent == [("run_abc123", {"text": "Rerun failed (PR #418).", "source": "typed"})]
+    # SPK-686: an offered step is a press the card follows (test_card_press), in the agent's own words.
+    assert sent == [("run_abc123", "key_1", 0, "do_0", "Rerun failed (PR #418).")]
     with pytest.raises(Exception):
         VoiceService.card_action(fake, "run_abc123", {"view": 0, "action": "fix"})
     # Without an offered step the generic Fix stays.

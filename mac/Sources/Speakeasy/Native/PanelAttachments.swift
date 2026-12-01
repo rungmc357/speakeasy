@@ -86,6 +86,22 @@ enum PanelAttachments {
         encode(jobs, into: model)
     }
 
+    /// Files picked or dropped on the expanded call view (SPK-669): the same limits and encoding as
+    /// a drop on the call bar.
+    static func take(fileURLs urls: [URL], into model: VoicePanelModel) {
+        guard !urls.isEmpty else { return }
+        let room = AttachmentPolicy.maxAttachments - model.pendingAttachments.count
+        guard room > 0 else {
+            model.onAttachRefused("too_many")
+            return
+        }
+        if urls.count > room { model.onAttachRefused("too_many") }
+        let jobs: [@Sendable () throws -> EncodedAttachment] = urls.prefix(room).map { url in
+            { try AttachmentEncoder.encode(fileAt: url) }
+        }
+        encode(jobs, into: model)
+    }
+
     /// Encodes in order, off the main thread, attaching each item as it's ready (pictures are
     /// decoded and re-encoded, so a big one takes a moment).
     private static func encode(_ jobs: [@Sendable () throws -> EncodedAttachment], into model: VoicePanelModel) {

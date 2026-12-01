@@ -655,7 +655,13 @@ def _point(text: str) -> str | None:
     """One key point: plain words, its first clause, at most SUMMARY_POINT_WORDS words."""
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"[*_`]+", "", text).strip()
-    text = re.split(r"(?<=[.!?])\s|\s[—–]\s|:\s", text, maxsplit=1)[0].strip(" .;:,-")
+    label = re.match(r"^([^:]{1,30}):\s+(\S.*)$", text)
+    if label and len(label.group(1).split()) <= 3:
+        # "Ship to: Meltem, 50 Bond St" keeps what it says, never only the label (SPK-646)
+        text = f"{label.group(1)}: {label.group(2)}"
+        text = re.split(r"(?<=[.!?])\s|\s[—–]\s", text, maxsplit=1)[0].strip(" .;:,-")
+    else:
+        text = re.split(r"(?<=[.!?])\s|\s[—–]\s|:\s", text, maxsplit=1)[0].strip(" .;:,-")
     words = text.split()
     if len(words) > SUMMARY_POINT_WORDS:
         words = words[:SUMMARY_POINT_WORDS]
@@ -771,6 +777,10 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
     # the user gets (often the only place a count or version is said), so it counts too.
     # A work card's title may also come from the user's own ask (``asked``: the task's request).
     views = shape_views(views, output + ("\n" + spoken_raw if spoken_raw else ""), asked or "")
+    # SPK-646: a generic card missing its required fields goes (plain text is better), fragments of one
+    # room join, and every action link in the answer rides on the card.
+    from .cardpick import vet as vet_cards
+    views = vet_cards(views, output)
     spoken = safe_user_text(spoken_raw, 500) if spoken_raw else None
     if not spoken and full:
         spoken = safe_user_text(spoken_from(full), 500)

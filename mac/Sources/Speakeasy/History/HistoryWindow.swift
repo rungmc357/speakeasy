@@ -57,7 +57,11 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         return w
     }
 
-    func windowWillClose(_ notification: Notification) { store.stop(); onFrontmostChanged(false) }
+    func windowWillClose(_ notification: Notification) {
+        // SPK-670: a voice message being recorded on Home is kept unsent, not thrown away.
+        MacHomeComposerModel.shared.holdRecording()
+        store.stop(); onFrontmostChanged(false)
+    }
     func windowDidResignKey(_ notification: Notification) { onFrontmostChanged(false) }
     func windowDidMiniaturize(_ notification: Notification) { onFrontmostChanged(false) }
     func windowDidBecomeKey(_ notification: Notification) {
@@ -75,6 +79,7 @@ extension Notification.Name {
 
 // MARK: - Demo (screenshots; invented, work-first data, in the server's JSON shapes)
 
+#if DEBUG
 @MainActor
 final class DemoHistoryBackend: HistoryBackend {
     var sessions: [HistorySession]
@@ -93,7 +98,7 @@ final class DemoHistoryBackend: HistoryBackend {
         let q = query.q.lowercased()
         if !q.isEmpty {
             all = all.compactMap { s in
-                if s.title.lowercased().contains(q) { return s }
+                if s.title.lowercased().contains(q) || s.place?.name.lowercased().contains(q) == true { return s }
                 guard let hit = conversations[s.id]?.entries.first(where: { $0.text.lowercased().contains(q) }) else { return nil }
                 var m = s; m.match = DemoHistory.snippet(hit.text, around: q); return m
             }
@@ -180,6 +185,7 @@ final class DemoHistoryBackend: HistoryBackend {
         }
     }
 }
+#endif
 
 enum DemoHistory {
     static func snippet(_ text: String, around q: String) -> String {
@@ -212,11 +218,12 @@ enum DemoHistory {
         var sessions: [HistorySession] = []
         var convs: [String: HistoryConversation] = [:]
         func add(_ id: String, _ title: String, _ source: String, _ label: String, _ last: Double, _ preview: String,
-                 state: String = "idle", entries: [[String: Any]] = [], jobs: [[String: Any]] = [], approvals: [[String: Any]] = [],
+                 place: [String: Any] = [:], state: String = "idle", entries: [[String: Any]] = [], jobs: [[String: Any]] = [], approvals: [[String: Any]] = [],
                  pinned: Bool = false, unread: Bool = false, more: Bool = false, extra: [String: Any] = [:]) {
             var row: [String: Any] = ["id": id, "title": title, "source": source, "source_label": label, "last_activity": last,
                                       "preview": preview, "state": state, "pinned": pinned, "unread": unread,
                                       "run_ids": jobs.compactMap { $0["run_id"] as? String }]
+            row.merge(place) { $1 }   // SPK-642: place_name / place_detail / platform, invented
             if source == "kanban" || source == "cron" || source == "subagent" { row["automated"] = true }
             sessions.append(HistorySession(json: row)!)
             var full = row
@@ -296,7 +303,9 @@ enum DemoHistory {
                 ["id": "h2", "title": "Find when the wait was added", "status": "running", "started_at": ago(4), "now": "Reading git blame for checkout.spec.ts"]]]])
 
         add("s_deploy", "Deploy the pricing page to staging", "discord", "Discord · #launch", ago(31),
-            "Wants to run: rsync -az dist/ staging:/srv/site", state: "needs_you", entries: [
+            "Wants to run: rsync -az dist/ staging:/srv/site",
+            place: ["place_name": "#launch › Pricing page", "place_detail": "Discord · Lantern Works", "platform": "discord"],
+            state: "needs_you", entries: [
                 user("m1", ago(48), "Ship the new pricing page to staging when the build is green."),
                 tools("t1", [call(1, "run", "Built the site", "terminal", ago(40), 64, args: "npm run build")]),
                 bot("m2", ago(31), "The build passed. Uploading needs your OK because it overwrites the staging site."),
@@ -308,6 +317,7 @@ enum DemoHistory {
                          "choices": ["once", "session", "deny"]]])
 
         add("s_pricing", "Pricing vs. three competitors", "telegram", "Telegram", ago(95), "Which plan should the comparison put us against?",
+            place: ["place_name": "Market research", "place_detail": "Telegram", "platform": "telegram"],
             state: "needs_you", entries: [
                 user("m1", ago(130), "Compare our pricing with Northwind, Contoso and Fabrikam."),
                 tools("t1", [call(1, "browse", "Read northwind.example/pricing", "web_extract", ago(120), 4.2),
@@ -431,6 +441,7 @@ enum DemoHistory {
 
 // MARK: - Screenshots (`--history-shots <dir>`)
 
+#if DEBUG
 /// The panel state behind the demo dinner chat's review cards: one task with an email draft, one
 /// with three pictures (drawn here; invented data, no network).
 @MainActor
@@ -495,7 +506,9 @@ enum DemoReviewPanel {
         return rep.representation(using: .png, properties: [:])
     }
 }
+#endif
 
+#if DEBUG
 @MainActor
 enum HistoryShots {
     private static var controller: HistoryWindowController?
@@ -515,9 +528,6 @@ enum HistoryShots {
         c.store.boardsSupported = true
         c.store.files.backend = DemoAgentFilesBackend()
         c.store.filesSupported = true
-        c.store.projects.backend = DemoProjectsBackend()
-        c.store.projects.supported = true
-        MacHomeComposerModel.shared.projects = c.store.projects
         if ProcessInfo.processInfo.environment["HISTORY_NOW"] != nil {
             c.store.nowSupported = true
             MacNowModel.shared.demo = MacDemoNow.home()
@@ -568,6 +578,23 @@ enum HistoryShots {
                     exit(1)
                 }
             }
+            if ProcessInfo.processInfo.environment["HISTORY_NAV"] != nil {
+                // Geo 11-30: the new window: Home in the middle; a chat replaces it (one message box,
+                // Back to Home); Work as a panel on the right; a dropped screenshot in a thread.
+                UserDefaults.standard.set(false, forKey: "speakeasy.workPanel")
+                await shot("nav-1-home") { store.goHome() }
+                await shot("nav-2-chat") { store.openSections = []; store.open("s_dinner") }
+                await shot("nav-3-chat-work") { UserDefaults.standard.set(true, forKey: "speakeasy.workPanel") }
+                await shot("nav-4-home-work") { store.goHome() }
+                await shot("nav-5-thread-attachment") {
+                    UserDefaults.standard.set(false, forKey: "speakeasy.workPanel")
+                    store.open("s_dinner")
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    if let data = DemoReviewPanel.picture(2), let url = ComposerDrop.write(data) { store.attachments.demoAdd(url) }
+                    store.draft = "Which of these fits eight best?"
+                }
+                exit(0)
+            }
             await shot("1-session-tool-calls") {
                 store.open("s_flaky")
                 try? await Task.sleep(nanoseconds: 300_000_000)
@@ -585,6 +612,8 @@ enum HistoryShots {
                 store.panel = DemoReviewPanel.model
                 store.open("s_dinner")
             }
+            // SPK-642: Telegram and Discord chats named for their places (invented), found by a word.
+            await shot("22-chat-places") { store.openSections = []; store.searchNow("pricing"); store.open("s_pricing") }
             await shot("3-question-search") {
                 store.searchNow("annual")
                 store.open("s_pricing")
@@ -1019,6 +1048,7 @@ enum HistoryShots {
         try png.write(to: URL(fileURLWithPath: path))
     }
 }
+#endif
 
 /// Screenshots: no mic.
 @MainActor

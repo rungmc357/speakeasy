@@ -137,7 +137,7 @@ def test_home_orders_questions_stopped_working_new_then_seen(server, service, st
     assert [i["tier"] for i in body["items"]] == [1, 2, 3, 4]
     assert body["sentence"] == "One question for you, one thing stopped, one thing in the works, and one new answer."
     assert body["counts"] == {"needs_you": 1, "stopped": 1, "working": 1, "waiting": 0, "finished_unread": 1,
-                              "on_its_own_running": 0}
+                              "on_its_own_running": 0, "drafts_waiting": 0}
     q = body["items"][0]
     assert q["id"] == "q:run_q1" and q["line"] == "Which desk should I order?"
     opts = q["question"]["options"]

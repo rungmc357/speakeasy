@@ -353,4 +353,70 @@ final class JobBoardTests: XCTestCase {
         let reopened = task("t", "working", age: 0)
         XCTAssertEqual(TaskRefresh.merge(current, fresh: ["t": reopened.info]), current)
     }
+
+    // MARK: SPK-678: stale "Needs you"
+
+    func draftTask(_ id: String, age: TimeInterval, seen: Bool = false, waiting: Bool? = nil,
+                   status: String = "completed") -> TaskItem {
+        var json: [String: Any] = ["task_id": id, "run_id": "run_\(id)", "status": status,
+                                   "updated_at": now.timeIntervalSince1970 - age, "result": ["spoken": "Drafted it."],
+                                   "email_drafts": [["draft_id": "ed_\(id)", "sha256": String(repeating: "a", count: 64),
+                                                     "to": ["pat@example.org"], "subject": "Patio quote", "body": "Hi",
+                                                     "status": "pending"]]]
+        if seen { json["seen"] = true }
+        if let waiting { json["drafts_waiting"] = waiting }
+        return TaskItem(json: json)!
+    }
+
+    func testAnOpenedDraftDaysOldIsNotNeedsYou() {
+        // Finished four days ago, opened, one unsent draft, nothing to decide (the plugin says so).
+        let jobs = JobBoard.jobs([draftTask("irs", age: 4 * 86400, seen: true, waiting: false)], now: now)
+        XCTAssertEqual(jobs[0].stage, .done)
+        let s = JobBoard.sections(jobs, now: now)
+        XCTAssertTrue(s.needsYou.isEmpty)
+        XCTAssertEqual(OrbState.of(jobs: jobs, userTalking: false, now: now), .idle)
+        XCTAssertEqual(jobs[0].tasks[0].info.pendingDrafts.count, 1, "the draft is still on its job page")
+    }
+
+    func testTheServersDraftsWaitingDecides() {
+        XCTAssertEqual(JobBoard.jobs([draftTask("a", age: 3600, waiting: true)], now: now)[0].stage, .needsYou(.review))
+        XCTAssertEqual(JobBoard.jobs([draftTask("b", age: 60, waiting: false)], now: now)[0].stage, .done,
+                       "Not now / opened: the server's word wins even for a fresh draft")
+    }
+
+    func testOlderPluginsDraftNeedsYouOnlyWhileFreshAndUnseen() {
+        XCTAssertEqual(JobBoard.jobs([draftTask("fresh", age: 3600)], now: now)[0].stage, .needsYou(.review))
+        XCTAssertEqual(JobBoard.jobs([draftTask("old", age: 3 * 86400)], now: now)[0].stage, .done)
+        XCTAssertEqual(JobBoard.jobs([draftTask("seen", age: 3600, seen: true)], now: now)[0].stage, .done)
+    }
+
+    func testAYesterdaysFailureIsNotLoud() {
+        let jobs = JobBoard.jobs([task("f", "failed", age: 30 * 3600)], now: now)
+        XCTAssertEqual(jobs[0].stage, .failed)
+        XCTAssertTrue(JobBoard.sections(jobs, now: now).needsYou.isEmpty)
+        XCTAssertEqual(OrbState.of(jobs: jobs, userTalking: false, now: now), .idle)
+    }
+
+    func testAnOpenedFailureIsNotLoud() {
+        let jobs = JobBoard.jobs([task("f", "failed")], now: now)
+        XCTAssertEqual(OrbState.of(jobs: jobs, userTalking: false, now: now), .failed(needs: 0), "today's, unopened: red")
+        XCTAssertEqual(OrbState.of(jobs: jobs, userTalking: false, seen: ["run_f"], now: now), .idle)
+        let s = JobBoard.sections(jobs, seen: ["run_f"], now: now)
+        XCTAssertTrue(s.needsYou.isEmpty)
+        XCTAssertEqual(s.doneToday.map(\.id), jobs.map(\.id), "it sits with today's done work")
+    }
+
+    func testHomeCountsCarryDraftsWaiting() {
+        let home = NowHome(json: ["counts": ["needs_you": 1, "drafts_waiting": 2]])
+        XCTAssertEqual(home.counts.draftsWaiting, 2)
+        XCTAssertEqual(home.counts.needsYouTotal, 3)
+        XCTAssertNil(NowHome(json: ["counts": ["needs_you": 1]]).counts.draftsWaiting)
+    }
+
+    func testNotNowKeepsTheDraftPending() throws {
+        let draft = EmailDraft(draftID: "ed_x", sha256: String(repeating: "b", count: 64))
+        XCTAssertEqual(DraftAction.later.optimisticStatus, .pending)
+        let body = try JSONSerialization.jsonObject(with: try draftActionBody(.later, draft: draft)) as? [String: String]
+        XCTAssertEqual(body?["action"], "later")
+    }
 }

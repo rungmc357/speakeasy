@@ -63,7 +63,9 @@ public struct EmailDraft: Equatable, Sendable, Identifiable {
 }
 
 public enum DraftAction: String, Sendable {
-    case approve, deny, revise
+    /// `later` = "Not now" (SPK-678, servers with `draft_later`): the draft stays pending and
+    /// sendable from its job, but stops needing you (orb, Lock Screen, widget).
+    case approve, deny, revise, later
 
     /// Status shown optimistically right after the tap (the server confirms later).
     public var optimisticStatus: EmailDraft.Status {
@@ -71,6 +73,7 @@ public enum DraftAction: String, Sendable {
         case .approve: return .approved
         case .deny: return .denied
         case .revise: return .revising
+        case .later: return .pending
         }
     }
 }
@@ -103,4 +106,19 @@ extension VoiceState {
 extension WorkInfo {
     /// This task's drafts still waiting for Send / Deny / Revise.
     public var pendingDrafts: [EmailDraft] { emailDrafts.filter(\.isActionable) }
+
+    /// How long an unsent draft can need the user when the plugin doesn't say (older plugins):
+    /// the plugin's own `DRAFT_FRESH_S`.
+    public static let draftNeedsYouFor: TimeInterval = 2 * 86400
+
+    /// SPK-678: a pending draft makes its job "Needs you" only while it genuinely waits: the
+    /// plugin's `drafts_waiting` when it sends one; otherwise not seen and under two days old.
+    /// A draft that doesn't need you is still on its job page and in Work, quietly.
+    public func draftsNeedYou(now: Date = Date()) -> Bool {
+        guard !pendingDrafts.isEmpty else { return false }
+        if let draftsWaiting { return draftsWaiting }
+        if seen { return false }
+        guard let at = updatedAt ?? updated else { return true }
+        return now.timeIntervalSince(at) < Self.draftNeedsYouFor
+    }
 }

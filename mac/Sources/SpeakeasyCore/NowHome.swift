@@ -34,7 +34,13 @@ public struct NowHome: Equatable, Sendable {
 
     public struct Counts: Equatable, Sendable {
         public var needsYou = 0, stopped = 0, working = 0, waiting = 0, finishedUnread = 0, onItsOwn = 0
+        /// SPK-678: email drafts that need the user right now (fresh, unopened since written, not put
+        /// off). They are their jobs' result cards, not Home items, but the orb and the Lock Screen
+        /// count them. nil from an older plugin.
+        public var draftsWaiting: Int?
         public init() {}
+        /// Everything that needs the user, as the orb and the Lock Screen count it.
+        public var needsYouTotal: Int { needsYou + (draftsWaiting ?? 0) }
     }
 
     public init(rev: Int = 0, asOf: Date = Date(), sentence: String = "All quiet.", counts: Counts = Counts(),
@@ -53,6 +59,7 @@ public struct NowHome: Equatable, Sendable {
         func n(_ k: String) -> Int { (c[k] as? NSNumber)?.intValue ?? 0 }
         counts.needsYou = n("needs_you"); counts.stopped = n("stopped"); counts.working = n("working")
         counts.waiting = n("waiting"); counts.finishedUnread = n("finished_unread"); counts.onItsOwn = n("on_its_own_running")
+        counts.draftsWaiting = (c["drafts_waiting"] as? NSNumber)?.intValue
         self.counts = counts
         var tiers: [Int: Int] = [:]
         for (k, v) in json["tiers"] as? [String: Any] ?? [:] {
@@ -235,11 +242,6 @@ public struct NowItem: Equatable, Sendable, Identifiable {
     /// The model that did (or is doing) the job, as recorded by the plugin (what Hermes served once
     /// known). Home's chat shows it under a job's card; nil when nothing was recorded.
     public var workModel: ReplyAttribution?
-    /// SPK-254: the project this job is filed into (servers with `projects`).
-    public var project: ProjectRef?
-    /// SPK-254: the one existing project the job's own words name, offered as a one-tap chip
-    /// ("Lantern?"). Never set once filed or declined; nothing is filed until the person taps it.
-    public var projectSuggestion: ProjectRef?
     public var provenance: Provenance?
     public var fix: Fix?
     public var question: NowQuestion?
@@ -317,8 +319,6 @@ public struct NowItem: Equatable, Sendable, Identifiable {
         fullTitle = nonEmpty(o["full_title"])
         reply = nonEmpty(o["reply"]).map { String($0.prefix(400)) }
         workModel = ReplyAttribution(json: o["model"])
-        project = ProjectRef(json: o["project"])
-        projectSuggestion = project == nil ? ProjectRef(json: o["project_suggestion"]) : nil
         canceled = o["canceled"] as? Bool ?? false
         waitingOn = kind == .waiting ? nonEmpty(o["waiting_on"]) : nil
         canStartNow = kind == .waiting && (o["can_start_now"] as? Bool ?? false) && runID != nil
@@ -672,6 +672,9 @@ public struct NowStream: Equatable, Sendable {
         public var part: Part? = nil
         /// home-ack: your message whose acknowledgement is up and whose answer/job isn't yet.
         public var pending = false
+        /// SPK-644 (`home_quick`): an assistant reply the quick lane produced, with its label and
+        /// whether Go deeper (the full job for the same question) is still offered.
+        public var lane: QuickLane? = nil
         public init(id: String, kind: Kind, at: Date, text: String? = nil, itemID: String? = nil, widget: Widget? = nil,
                     line: String? = nil, itemIDs: [String] = [], role: Role? = nil, attribution: ReplyAttribution? = nil,
                     voiceDuration: TimeInterval? = nil, runID: String? = nil, clientID: String? = nil,
@@ -703,6 +706,20 @@ public struct NowStream: Equatable, Sendable {
             answer = o["answer"] as? Bool ?? false
             part = (o["part"] as? String).flatMap(Part.init(rawValue:))
             pending = o["pending"] as? Bool ?? false
+            lane = role == .assistant ? QuickLane(json: o["lane"]) : nil
+        }
+    }
+    /// SPK-644: how a Home reply was produced when it didn't take a full job: "Quick · from the web".
+    public struct QuickLane: Equatable, Sendable {
+        /// The quiet line under the answer ("Quick · from the web").
+        public var label: String
+        /// Go deeper is still offered (false once its full job started).
+        public var deeper: Bool
+        public init(label: String, deeper: Bool = true) { self.label = label; self.deeper = deeper }
+        public init?(json: Any?) {
+            guard let o = json as? [String: Any], (o["kind"] as? String) == "quick" else { return nil }
+            let label = (o["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.init(label: label.isEmpty ? "Quick answer" : label, deeper: o["deeper"] as? Bool ?? true)
         }
     }
     public var entries: [Entry]

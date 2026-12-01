@@ -13,6 +13,9 @@ public struct ReplyWork: Equatable, Sendable, Identifiable {
     public var running: Bool
     public var failed: Bool
     public var summary: String? = nil
+    /// A reply followed this work. Unanswered work (the turn is still going, or it stopped before
+    /// saying anything) never reads "How I did it": that label belongs above an answer (Geo, 11-30).
+    public var answered: Bool = true
     public var calls: [JobActivityItem] { sections.flatMap(\.calls) }
     public var line: String {
         if running, let heading = sections.last?.heading, !heading.isEmpty { return Self.sentence(heading) }
@@ -71,9 +74,10 @@ public enum ReplyWorkLayout {
         var out: [ReplyWorkRow] = []
         var sections: [ReplyWork.Section] = []
         var firstID: String?
-        func flush(live: Bool = false, stopped: Bool = false) {
+        func flush(live: Bool = false, stopped: Bool = false, answered: Bool) {
             guard let id = firstID else { return }
-            let work = ReplyWork(id: "work-" + id, sections: sections, running: live, failed: stopped)
+            var work = ReplyWork(id: "work-" + id, sections: sections, running: live, failed: stopped)
+            work.answered = answered
             out.append(ReplyWorkRow(id: work.id, work: work))
             sections = []; firstID = nil
         }
@@ -94,11 +98,11 @@ public enum ReplyWorkLayout {
                 }
                 sections[sections.count - 1].calls.append(contentsOf: calls)
             } else {
-                if entry.kind != .note { flush() }
+                if entry.kind != .note { flush(answered: entry.kind == .assistant) }
                 out.append(ReplyWorkRow(id: entry.id, entry: entry))
             }
         }
-        flush(live: running, stopped: failed)
+        flush(live: running, stopped: failed, answered: false)
         return out
     }
 }

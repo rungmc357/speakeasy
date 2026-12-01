@@ -1,12 +1,17 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import SpeakeasyCore
 import SpeakeasyClient
 
 // The expanded call view (SPK-667). The Mac had the 320 × 56 call bar and the whole Home window,
 // nothing between. This is the iPhone's call screen in its own window, the same parts in the same
 // order: the running work strip at the top, this call's cards, the live transcript, and the call panel
-// at the bottom (the orb and the words being said, then the clock, Mute, Type, End).
+// at the bottom (the orb and the words being said, then the buttons).
+//
+// The buttons follow the iPhone dock's order, Mute · Pause/Resume · Listen · Type · End, with the
+// Mac's own Share screen first (SPK-669). Pictures and files go in from the composer's attach button
+// or a drop anywhere on the window; they wait above the composer and go with the next request.
 //
 // Reached by clicking the slim bar (or its expand button), View › Expand Call (⇧⌘E), the menu bar
 // icon's menu, and Home's call dock ("Pop out"). Collapse (or the window's close button) goes back to
@@ -64,6 +69,7 @@ struct MacCallScreen: View {
     let onCollapse: () -> Void
     let onOpenHome: (String?) -> Void
     @State private var typingOpen = false
+    @State private var dropTargeted = false
     @FocusState private var fieldFocused: Bool
 
     private var p: PillPresentation { present(voice.state) }
@@ -109,6 +115,17 @@ struct MacCallScreen: View {
         }
         .frame(minWidth: MacNowLayout.callWindowMinimum.width, minHeight: MacNowLayout.callWindowMinimum.height)
         .background(HistoryLook.window)
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(JobLook.brass, lineWidth: 2)
+                    .padding(4).allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            guard PanelAttachments.accepting(voice) else { return false }
+            MacCallAttachments.load(providers) { urls in PanelAttachments.take(fileURLs: urls, into: voice) }
+            return true
+        }
         .onAppear { now.start() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mac-call-screen")
@@ -160,15 +177,47 @@ struct MacCallScreen: View {
     private var panel: some View {
         VStack(spacing: 10) {
             captionRow
+            if let notice = voice.shareNotice {
+                Button { if notice.action == .openScreenSettings { voice.onOpenScreenSettings() } } label: {
+                    Text(notice.text).font(.caption).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain).disabled(notice.action != .openScreenSettings)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("mac-call-share-notice")
+            }
+            if !voice.pendingAttachments.isEmpty {
+                PendingAttachmentsRow(items: voice.pendingAttachments, onRemove: voice.onRemoveAttachment,
+                                      onRetry: voice.onRetryAttachment)
+                    .accessibilityIdentifier("mac-call-attachments")
+            }
             if typingOpen && canType { composer }
             HStack(spacing: 14) {
                 Spacer(minLength: 0)
-                round(p.micMuted ? "mic.slash.fill" : "mic.fill", label: p.micMuted ? "Unmute" : "Mute",
-                      fill: p.micMuted ? Color.orange.opacity(0.9) : Color.primary.opacity(0.1),
-                      enabled: p.micEnabled, id: "mac-call-mute", action: voice.onToggleMic)
-                if paused, let label = p.pauseLabel {
-                    round("play.fill", label: label, fill: JobLook.brass.opacity(0.85), enabled: p.pauseEnabled,
-                          id: "mac-call-resume", action: voice.onTogglePause)
+                // Mac only: show the assistant your screen. Hidden while paused (nothing looks), like Mute.
+                if !paused && voice.screenState != .unavailable {
+                    screenButton
+                }
+                if !paused {
+                    round(p.micMuted ? "mic.slash.fill" : "mic.fill", label: p.micMuted ? "Unmute" : "Mute",
+                          fill: p.micMuted ? Color.orange.opacity(0.9) : Color.primary.opacity(0.1),
+                          enabled: p.micEnabled, id: "mac-call-mute", action: voice.onToggleMic)
+                }
+                if let label = p.pauseLabel {
+                    round(paused ? "play.fill" : "pause.fill", label: paused ? label : "Pause call",
+                          fill: paused ? JobLook.brass.opacity(0.85) : Color.primary.opacity(0.1), enabled: p.pauseEnabled,
+                          id: paused ? "mac-call-resume" : "mac-call-pause", action: voice.onTogglePause,
+                          help: (paused ? "Resume the call where you left off."
+                                        : "Pause the call: the voice stops listening and answering; tasks keep running.")
+                              + (voice.pauseShortcutHint.isEmpty ? "" : "\n" + voice.pauseShortcutHint))
+                }
+                // Listening mode (Settings › Beta): pauses the call and hears the room; again turns it off.
+                if voice.roomOffered && (voice.state.connection == .live || paused) {
+                    let on = voice.room?.isOn == true
+                    round(on ? "ear.fill" : "ear", label: on ? "Stop listening" : "Listen to the room",
+                          fill: on ? JobLook.brass.opacity(0.85) : Color.primary.opacity(0.1),
+                          enabled: on || voice.roomBlocked == nil, id: "mac-call-listen", action: voice.onToggleRoom,
+                          help: on ? "Stop listening and ask about what was heard."
+                                   : (voice.roomBlocked ?? "Listening mode: pause the call and hear the room without answering."))
                 }
                 if canType {
                     round(typingOpen ? "keyboard.chevron.compact.down" : "keyboard", label: "Type a message",
@@ -189,6 +238,25 @@ struct MacCallScreen: View {
         .padding(.horizontal, 12).padding(.bottom, 12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mac-call-panel")
+    }
+
+    private var screenButton: some View {
+        let state = voice.screenState
+        let on = state == .on
+        let label = on ? "Stop sharing screen" : (state == .needsPermission ? "Share screen (needs Screen Recording)" : "Share screen")
+        let help = on ? "Stop sharing your screen."
+            : state == .needsPermission ? "Share your screen. Screen Recording is off for Speakeasy; allow it in Settings."
+            : "Share your screen: new requests carry a picture of the window you're in."
+        return round(on ? "eye.fill" : "eye", label: label,
+                     fill: on ? Tokens.screen.opacity(0.85) : Color.primary.opacity(0.1), ink: on ? .white : .primary,
+                     enabled: true, id: "mac-call-screen-share",
+                     action: state == .needsPermission ? voice.onOpenScreenSettings : voice.onToggleScreen,
+                     help: help + (voice.screenShortcutHint.isEmpty ? "" : "\n" + voice.screenShortcutHint))
+            .overlay(alignment: .topTrailing) {
+                if state == .needsPermission {
+                    Circle().fill(Color.orange).frame(width: 9, height: 9).offset(x: -3, y: 3).allowsHitTesting(false)
+                }
+            }
     }
 
     private var captionRow: some View {
@@ -222,6 +290,16 @@ struct MacCallScreen: View {
                 Text(notice).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
+                if voice.attachmentsSupported {
+                    Button { MacCallAttachments.choose(into: voice) } label: {
+                        Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(voice.pendingAttachments.count >= AttachmentPolicy.maxAttachments)
+                    .help("Add a picture or file. It goes with your next request, typed or said.")
+                    .accessibilityLabel("Add a picture or file")
+                    .accessibilityIdentifier("mac-call-attach")
+                }
                 TextField("Message \(voice.state.assistantName)", text: $typing.draft)
                     .textFieldStyle(.plain).focused($fieldFocused)
                     .onSubmit { typing.send() }
@@ -238,7 +316,7 @@ struct MacCallScreen: View {
     }
 
     private func round(_ symbol: String, label: String, fill: Color, ink: Color = .primary, enabled: Bool,
-                       id: String, action: @escaping () -> Void) -> some View {
+                       id: String, action: @escaping () -> Void, help: String? = nil) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(ink)
@@ -248,9 +326,52 @@ struct MacCallScreen: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled).opacity(enabled ? 1 : 0.45)
-        .help(label).accessibilityLabel(label)
+        .help(help ?? label).accessibilityLabel(label)
         .accessibilityIdentifier(id)
     }
+}
+
+/// Pictures and files for the call from the expanded view (SPK-669): the composer's attach button
+/// (an open panel) and drops on the window. Both end in `PanelAttachments.take(fileURLs:)`, the same
+/// encoding and limits as a drop on the call bar.
+@MainActor
+enum MacCallAttachments {
+    static func choose(into voice: VoicePanelModel) {
+        guard PanelAttachments.accepting(voice) else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.image, .pdf, .plainText, .json, .movie]
+        panel.message = "Add a picture or file. It goes with your next request."
+        panel.begin { result in
+            guard result == .OK else { return }
+            let urls = panel.urls
+            Task { @MainActor in PanelAttachments.take(fileURLs: urls, into: voice) }
+        }
+    }
+
+    /// File URLs from a drop, in drop order, handed over on the main actor.
+    static func load(_ providers: [NSItemProvider], _ done: @escaping @MainActor ([URL]) -> Void) {
+        let group = DispatchGroup()
+        let box = DroppedURLs(count: providers.count)
+        for (i, provider) in providers.enumerated() where provider.canLoadObject(ofClass: URL.self) {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url, url.isFileURL { box.set(i, url) }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { MainActor.assumeIsolated { done(box.urls) } }
+    }
+}
+
+/// Collects a drop's URLs as they load (the loads call back on any queue).
+private final class DroppedURLs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var slots: [URL?]
+    init(count: Int) { slots = Array(repeating: nil, count: count) }
+    func set(_ i: Int, _ url: URL) { lock.lock(); slots[i] = url; lock.unlock() }
+    var urls: [URL] { lock.lock(); defer { lock.unlock() }; return slots.compactMap { $0 } }
 }
 
 /// The expanded call view's window: an ordinary titled window (so it brings the app's menu bar with

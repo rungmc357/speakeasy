@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import live_status, runstate as RS
 from .failures import NO_REASON, UNKNOWN, failure_reason
 from .text import notice_text
+from .confirms import line as confirm_line
 from .home_words import (clean_ask, collapse, fold_duplicates, hero_box, near_duplicate, picture_caption,
                          pill_text, replaced_questions, short_title, status_line)
 
@@ -49,6 +50,7 @@ RECENT_KEPT_S = 14 * 86400      # Recent looks back this far
 BACKGROUND_ITEMS = 5
 LIVE_LINES = 8                  # Hermes conversations (not Speakeasy tasks) given a live line per build
 LINE_CHARS = 90
+UPDATED_LINE_S = 90             # SPK-645: a running card reads "Updated: <change>" this long after Home steered it
 TITLE_CHARS = 80
 # SPK-526: under load (a busy Mac serving Speakeasy) a read of Hermes' history or Home's stack can
 # fail for a moment. Home then serves the last good one instead of none, for at most this long.
@@ -478,6 +480,22 @@ class NowModel:
         return line
 
     # -- one Speakeasy task ----------------------------------------------------------------------
+    def _home_update(self, key: str, now: float) -> dict[str, Any] | None:
+        """The last change Home passed into this running job ({text, at}), or None (home_chat
+        ``_mark_updated``)."""
+        try:
+            raw = self.store.get_meta(f"home_updated:{key}")
+            got = json.loads(raw) if raw else None
+        except Exception:
+            return None
+        if not isinstance(got, dict) or not isinstance(got.get("text"), str) or not got["text"].strip():
+            return None
+        try:
+            at = float(got.get("at") or 0)
+        except (TypeError, ValueError):
+            return None
+        return {"text": got["text"].strip(), "at": at} if at <= now + 5 else None
+
     def _work_model(self, key: str) -> dict[str, Any] | None:
         """The job's model for Home's card: what Hermes served once known, else what the job was
         started on (a pick, or the Hermes default it was sent to). None when nothing is known."""
@@ -547,6 +565,13 @@ class NowModel:
                     line, kind = "Stopping", "think"
                 elif status in RS.WORKING:
                     line, kind = live_status.START_LINE, "think"
+            updated = self._home_update(row["key"], now)
+            if updated is not None:
+                # SPK-645: Home passed a change into this running job. The card says so ("Updated:
+                # nonstop only") for a while, over its live line, and keeps the change as a field.
+                item["updated"] = updated["text"]
+                if now - updated["at"] < UPDATED_LINE_S:
+                    line, kind = "Updated: " + updated["text"], "think"
             item.update(kind=WORKING, line=_clip(line, LINE_CHARS))
             if line and kind:
                 item["step_kind"] = kind
@@ -588,7 +613,8 @@ class NowModel:
             # What it stopped on, for folding several stopped jobs with one cause into one card.
             item["_cause"] = stopped_cause(status, row.get("failure"), row.get("failure_hint"), reason)
         elif status == RS.RunState.COMPLETED:
-            line = _clip(result.get("headline") or work.get("summary") or result.get("spoken") or "Done.", 240)
+            line = _clip(confirm_line(result) or result.get("headline") or work.get("summary")
+                         or result.get("spoken") or "Done.", 240)
             if question and row.get("question_closed") == "dismissed" and not row.get("answered"):
                 if (finished or 0) < max(edge, cleared):
                     return None
@@ -723,11 +749,6 @@ class NowModel:
             if key:
                 approvals[key] = a
         name = svc.settings.get()["assistant_name"]
-        projects = getattr(svc, "projects", None)
-        # SPK-254: a job card says its project once filed, else offers the one project its words name.
-        known_projects = projects._read() if projects is not None else []
-        project_links = projects._links() if known_projects else {}
-        project_selected = projects.selected(known_projects) if known_projects else None
         by_place: dict[str, dict[str, Any]] = {}
         by_thread: dict[str, dict[str, Any]] = {}
         items: list[dict[str, Any]] = []
@@ -747,10 +768,6 @@ class NowModel:
                 continue
             item["_thread"] = threads.get(row["key"]) or place
             item["_run_key"] = row["key"]
-            if known_projects:
-                item.update(projects.card_fields(
-                    row["key"], (item.get("title") or "", self.store.request_text(row["key"]) or ""),
-                    known_projects, project_links, project_selected))
             if row.get("answered"):
                 answered_keys.add(row["key"])
             held = by_place.get(place)
@@ -806,6 +823,7 @@ class NowModel:
                 continue
             base = {"id": f"s:{sid}", "session_id": sid, "title": _clip(s.get("title"), TITLE_CHARS),
                     "source": s.get("source"), "source_label": s.get("source_label"),
+                    **{k: s[k] for k in ("place_name", "place_detail", "platform") if s.get(k)},   # SPK-642
                     "updated_at": s.get("last_activity"), "started_at": s.get("last_activity"), "unread": False}
             if s.get("state") == "running":
                 line = self._session_line(sid) if lines_left > 0 else None
@@ -851,6 +869,12 @@ class NowModel:
                   "waiting": sum(i["kind"] == WAITING for i in items),
                   "finished_unread": sum(i["kind"] == NEW_ANSWER for i in items),
                   "on_its_own_running": len(background)}
+        try:
+            # SPK-678: email drafts that need you now (fresh, unopened since written, not put off). Not
+            # Home items (a draft is its job's result card), but the orb and Lock Screen count them.
+            counts["drafts_waiting"] = len(self.store.keys_needing_drafts(now))
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).debug("speakeasy: could not count waiting drafts", exc_info=True)
         tiers: dict[str, int] = {}
         for i in items:
             tiers[str(i["tier"])] = tiers.get(str(i["tier"]), 0) + 1

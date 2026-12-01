@@ -22,6 +22,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from . import places
+
 logger = logging.getLogger(__name__)
 
 MAX_CANDIDATES = 40
@@ -54,6 +56,14 @@ class Conversation:
     # False when Hermes recorded no chat type: ``chat_type`` then reads "dm" for ordinary text work,
     # but such a chat is never trusted with shared screens, pictures or files (see ``private``).
     chat_type_known: bool = True
+    # SPK-642: the chat's own name (the Telegram topic, "#channel › thread", the person), places.py;
+    # "" = it has none, so the session title is all there is to call it.
+    place: str = ""
+
+    @property
+    def spoken(self) -> str | None:
+        """Where it lives, said the way the user knows it: "Life admin on Telegram"; None without a place."""
+        return f"{self.place} on {self.platform.title()}" if self.place else None
 
     @property
     def private(self) -> bool:
@@ -69,6 +79,12 @@ class Conversation:
 
     @property
     def where(self) -> str:
+        """The chat as the app and the routing model see it: its place first when it has one, with the
+        session's topic after it (two threads in one channel stay told apart)."""
+        if self.place:
+            topic = self.title.strip()
+            same = topic.lower() in self.place.lower()
+            return f"{self.spoken}" + (f" (\"{topic[:80]}\")" if topic and not same else "")
         return f"{self.platform.title()} \"{self.label}\""
 
     @property
@@ -136,6 +152,22 @@ def recent_conversations(state_db: Path, *, days: int = RECENT_DAYS, limit: int 
             continue
         seen.add(conv.target)
         out.append(conv)
+    return _placed(state_db, out)
+
+
+def _placed(state_db: Path, convs: list[Conversation]) -> list[Conversation]:
+    """SPK-642: each chat with its own name (places.py), when it has one."""
+    if not any(c.platform in places.PLATFORMS for c in convs):
+        return convs
+    try:
+        where_at = places.index(Path(state_db))
+    except Exception:  # noqa: BLE001 - unnamed chats still route
+        logger.debug("speakeasy: chat places unavailable", exc_info=True)
+        return convs
+    out = []
+    for conv in convs:
+        found = where_at.get(conv.session_id)
+        out.append(dataclasses.replace(conv, place=found.name) if found is not None and found.name else conv)
     return out
 
 
@@ -166,7 +198,7 @@ def _conversation_row(state_db: Path, session_id: str) -> Conversation | None:
         return None
     finally:
         db.close()
-    return _from_row(*row) if row else None
+    return _placed(state_db, [conv])[0] if (conv := _from_row(*row) if row else None) is not None else None
 
 
 def session_busy(state_db: Path, session_id: str, *, window_s: float = 900, now: float | None = None) -> bool:

@@ -31,18 +31,18 @@ public struct CardActionBar: View {
     @MainActor static func serverActions(_ card: ViewCard, model: VoicePanelModel) -> [CardAction] {
         model.capabilities?.cardActions == true && !CardLinks.drawsOwnActions(card) ? card.actions : []
     }
-    /// Copy is offered under cards whose text is worth pasting (a chart copies its numbers; a stats grid
-    /// alone under a lone Copy read as filler, SPK-231 reps).
+    /// A Copy button sits only under cards whose content is meant to be pasted somewhere: a message
+    /// draft, a translation (SPK-677, Geo 11-30: "there wouldn't be much demand or desire to actually
+    /// copy a comparison card"). Every other card's text stays copyable from its menu (`CardCopyMenu`).
     /// DEBUG `-demoNoCardCopy`: none, for website films that frame a chart on its own.
-    static func copies(_ card: ViewCard) -> Bool {
+    public static func copies(_ card: ViewCard) -> Bool {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-demoNoCardCopy") { return false }
         #endif
         return copyKinds.contains(card.kind) && !CardLinks.drawsOwnActions(card)
     }
     static let mapsKinds: Set<String> = ["place", "route", "transit"]
-    static let copyKinds: Set<String> = ["chart", "list", "steps", "fact", "conversion", "math", "translation",
-                                         "definition", "comparison", "nutrition", "message_draft", "draft"]
+    public static let copyKinds: Set<String> = ["message_draft", "draft", "translation"]
 
     public var body: some View {
         Group {
@@ -71,10 +71,19 @@ public struct CardActionBar: View {
         let server = Self.serverActions(card, model: model)
             ForEach(server) { action in
                 let busy = model.cardActionBusy.contains("\(taskID)|\(card.viewIndex)|\(action.id)")
-                CardButton(title: action.label, style: action.style, busy: busy, natural: natural) {
-                    if action.confirm { confirming = action } else { model.runCardAction(taskID: taskID, card: card, action: action) }
+                if let press = model.press(taskID: taskID, card: card, action: action) {
+                    // SPK-686: the card is the receipt. The button says where its work is, with a
+                    // short line under it; Started and Done open the work, a failure tries again.
+                    PressedCardButton(label: action.label, press: press, natural: natural) {
+                        if press.opensWork, let run = press.runID { model.openRun(run) }
+                        else if press.canRetry { model.runCardAction(taskID: taskID, card: card, action: action) }
+                    }
+                } else {
+                    CardButton(title: action.label, style: action.style, busy: busy, natural: natural) {
+                        if action.confirm { confirming = action } else { model.runCardAction(taskID: taskID, card: card, action: action) }
+                    }
+                    .disabled(busy)
                 }
-                .disabled(busy)
             }
             ForEach(CardLinks.links(card)) { link in
                 CardButton(title: link.label, icon: link.symbol, style: .secondary, natural: natural) { openURL(link.url) }
@@ -106,7 +115,7 @@ public struct CardActionBar: View {
         return label
     }
 
-    static func copy(_ text: String) {
+    public static func copy(_ text: String) {
         #if os(macOS)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -161,6 +170,35 @@ struct CardButton: View {
     }
 }
 
+/// SPK-686: a card button after its press: "Sending…", "✓ Sent", "✓ Fix started", "✓ Done · See
+/// result" or "Try again", in the quiet fill (the gold is for what's still to do), with the line
+/// under it that says more ("Queued · starts when the current step ends", "Working on it · Open",
+/// "Didn't go through · Couldn't reach Hermes").
+struct PressedCardButton: View {
+    var label: String
+    var press: CardPress
+    var natural = false
+    var action: () -> Void
+    @Environment(\.cardStyle) private var look
+
+    var body: some View {
+        VStack(alignment: look.capsHeaders ? .leading : .center, spacing: 4) {
+            CardButton(title: press.title(for: label), icon: press.checked ? "checkmark" : press.canRetry ? "arrow.clockwise" : nil,
+                       style: press.canRetry ? .destructive : .secondary, busy: press.state == .sending, natural: natural,
+                       action: action)
+                .disabled(press.waiting)
+                .accessibilityIdentifier("card-press-\(press.state.rawValue)")
+            if let line = press.line {
+                Text(line).cardFont(look.capsHeaders ? 10.5 : 12.5, weight: .regular)
+                    .foregroundStyle(press.canRetry ? look.bad : look.quietInk.opacity(0.8))
+                    .lineLimit(2).multilineTextAlignment(look.capsHeaders ? .leading : .center)
+                    .accessibilityIdentifier("card-press-line")
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// A card with its buttons under it.
 public struct ActionableCard: View {
     var taskID: String
@@ -190,6 +228,37 @@ public struct ActionableCard: View {
             }
         }
         .cardSurface(style, hosted: !hosted)
+        .modifier(CardCopyMenu(card: card))
+    }
+}
+
+/// Every card's text stays copyable without a Copy button (SPK-677): "Copy text" in its long-press
+/// (iPhone) or right-click (Mac) menu copies `CardText.plain`. Questions answer, they don't copy.
+public struct CardCopyMenu: ViewModifier {
+    var card: ViewCard
+    var enabled: Bool
+    public init(card: ViewCard, enabled: Bool = true) { self.card = card; self.enabled = enabled }
+    public static let title = "Copy text"
+    /// Whether the card's menu offers "Copy text".
+    public static func offers(_ card: ViewCard) -> Bool {
+        card.kind != "question" && !CardText.plain(card).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    public func body(content: Content) -> some View {
+        if enabled, Self.offers(card) {
+            content.contextMenu { CardCopyMenuItem(card: card) }
+        } else {
+            content
+        }
+    }
+}
+
+/// The "Copy text" item, for a menu a card's host already draws (Home's Reply / Dismiss menu).
+public struct CardCopyMenuItem: View {
+    var card: ViewCard
+    public init(card: ViewCard) { self.card = card }
+    public var body: some View {
+        Button { CardActionBar.copy(CardText.plain(card)) } label: { Label(CardCopyMenu.title, systemImage: "doc.on.doc") }
+            .accessibilityIdentifier("card-copy-text")
     }
 }
 

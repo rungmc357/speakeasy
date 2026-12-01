@@ -91,7 +91,7 @@ final class MacNowModel: ObservableObject {
         guard let api = api() else { return }
         do {
             let fresh = try await api.now()
-            home = fresh; failed = false; hidden = []
+            home = fresh; failed = false; hidden = []; hiddenStack = []
             prunePending()
             onQuestions(fresh.counts.needsYou)
         } catch {
@@ -130,6 +130,42 @@ final class MacNowModel: ObservableObject {
         respond(item, line: choice == "deny" ? "You didn't allow this." : "Allowed. Continuing…") { try await $0.nowApproval(item.id, choice: choice) }
     }
 
+    // MARK: The widget stack (SPK-654)
+
+    /// Stack items dismissed here: hidden until the next fetch agrees.
+    @Published private(set) var hiddenStack: Set<String> = []
+    /// Each finished job's result card (the one Home's widget draws), by run.
+    @Published private(set) var resultCards: [String: ViewCard] = [:]
+    /// Screenshots: the result cards to draw, by run (no server).
+    var demoCards: [String: ViewCard] = [:]
+    /// Screenshots and smoke checks: each run's whole written answer for its panel (SPK-675; no server).
+    var demoFull: [String: String] = [:]
+    private var loadingCards: Set<String> = []
+
+    /// Home's stack as shown: the plugin's (or one worked out from an older plugin's items), less
+    /// what was dismissed here and what the current exchange already shows in place.
+    var stackItems: [HomeStackItem] {
+        guard let home, home.stream != nil else { return [] }
+        return home.widgetStack().items.filter { !hiddenStack.contains($0.id) && !($0.itemID.map(hidden.contains) ?? false) }
+    }
+
+    func loadResultCard(_ run: String) async {
+        if let card = demoCards[run] { if resultCards[run] == nil { resultCards[run] = card }; return }
+        guard demo == nil, resultCards[run] == nil, !loadingCards.contains(run), let api = api() else { return }
+        loadingCards.insert(run)
+        defer { loadingCards.remove(run) }
+        if let info = try? await api.work(runID: run), let card = ResultCardPick.pick(info.views) ?? info.views.first(where: { WidgetFinding.applies($0) }) {
+            resultCards[run] = card
+        }
+    }
+
+    /// A widget's Dismiss (right-click): off Home's stack; it waits on Work until dealt with.
+    func dismissStack(_ item: HomeStackItem) {
+        withAnimation { _ = hiddenStack.insert(item.id) }
+        guard demo == nil, let api = api() else { return }
+        Task { _ = try? await api.homeStackDismiss(item, from: .home); await refresh() }
+    }
+
     /// A card's Dismiss (its menu): off Home to Earlier. There is no Clear-all (b72).
     func dismiss(_ item: NowItem) {
         hidden.insert(item.id)
@@ -145,7 +181,8 @@ struct MacNowColumn: View {
     /// Narrow window (no sidebar): the Earlier toggle's popover state; nil when the sidebar shows.
     var earlier: Binding<Bool>? = nil
     @ObservedObject var composer = MacHomeComposerModel.shared
-    @State private var recentOpen = false
+    /// SPK-675: the open card's panel (card → panel → thread).
+    @ObservedObject var panel = MacCardPanelModel.shared
     @State private var workOpen = false
     @State private var focusID: String?
     /// SPK-533: Home's chat follows its newest message unless you've scrolled up to read.
@@ -165,6 +202,9 @@ struct MacNowColumn: View {
                     // "All caught up." with a few things to try that fill the composer.
                     if now.failed && now.home == nil {
                         Text("Can't reach Hermes right now.").font(.title3.weight(.semibold)).padding(.bottom, 4)
+                    } else if now.home == nil && now.pending.isEmpty {
+                        // SPK-654: nothing heard yet: the iPhone's quiet line, never "All caught up".
+                        MacHomeLoadingLine()
                     } else if now.home?.caughtUp ?? false, now.visible.isEmpty {
                         MacNowEmpty { composer.fill($0) }
                     }
@@ -172,12 +212,19 @@ struct MacNowColumn: View {
                         callSummary(summary)
                     }
                     if let stream = now.home?.stream {
+                        let stack = now.stackItems
                         MacNowThread(stream: stream, now: now, store: store,
-                                     onJump: { id in scroll(proxy, to: id, anchor: .center) })
+                                     onJump: { id in scroll(proxy, to: id, anchor: .center) },
+                                     inStack: Set(stack.compactMap(\.itemID)))
+                        // SPK-654: the widget stack under the thread, above the composer (as on the iPhone).
+                        if !stack.isEmpty {
+                            MacHomeWidgetStack(items: stack, now: now, store: store, composer: composer)
+                                .padding(.top, 6)
+                        }
                     } else {
                         ForEach(now.visible) { item in
                             MacNowCard(item: item, now: now, selected: isOpen(item), focused: now.home?.call?.focus == item.id) {
-                                if let sid = item.sessionID { store.open(sid) }
+                                panel.present(item)
                             }
                         }
                     }
@@ -186,8 +233,7 @@ struct MacNowColumn: View {
                             .font(.callout).foregroundStyle(.secondary).padding(.top, 4)
                     }
                 }
-                    Button("Recent") { recentOpen = true }
-                        .buttonStyle(.plain).font(.callout.weight(.semibold)).foregroundStyle(HomeAccent.brass).accessibilityIdentifier("mac-now-recent")
+                    // SPK-654: no Recent link on Home (the iPhone has none); past work is in the sidebar.
                 }
                 // SPK-535: the gutter belongs to the whole thread, not only the Recent link.
                 .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 18)
@@ -229,49 +275,48 @@ struct MacNowColumn: View {
             MacHomeBottomBar(voice: voice, composer: composer)
         }
         .onAppear { now.start() }
+        // SPK-675: a card's panel over Home: the card, its decision and the whole answer; its handle
+        // opens the conversation at the latest reply.
+        .sheet(item: $panel.item) { item in
+            MacCardPanel(item: item, now: now, store: store) { panel.close() }
+        }
         // Mac matches iPhone (phase 1): Home draws the iPhone's page gradient at Home's strength,
         // its cards are the see-through direction-B cards, and the accent is brass, not system blue.
         .background(HomeCanvasView(strength: HomeCanvas.homeStrength))
         .homeGlassCards()
         .tint(HomeAccent.brass)
-        .sheet(isPresented: $recentOpen) { MacNowRecent(now: now, store: store) }
         .alert("Couldn't send", isPresented: Binding(get: { now.responseError != nil }, set: { if !$0 { now.responseError = nil } })) {
             Button("Close") { now.responseError = nil }
         } message: { Text(now.responseError ?? "Try again.") }
         .accessibilityIdentifier("mac-now")
     }
 
-    /// Home's top row: in a narrow window, Earlier then the work pill, after the window buttons;
-    /// with the sidebar showing, only the pill. One row, so the two can never overlap.
-    @ViewBuilder private var topRow: some View {
-        let strip = now.home?.stream != nil
-        if earlier != nil || strip {
-            HStack(alignment: .top, spacing: 10) {
-                if let earlier {
-                    Button { earlier.wrappedValue.toggle() } label: {
-                        Label("Earlier", systemImage: "sidebar.left").fixedSize()
-                    }
-                    .buttonStyle(.borderless)
-                    .frame(minHeight: 36)
-                    .accessibilityIdentifier("mac-now-earlier")
-                    .popover(isPresented: earlier, arrowEdge: .bottom) {
-                        HistorySidebar(store: store).frame(width: 288, height: 560)
-                            .background(HistoryLook.sidebar)
-                    }
+    /// Home's top row (SPK-654): the iPhone's "Home ⌄" over the profile · model line. In a narrow
+    /// window (no sidebar) a sidebar button sits before it, after the window buttons; it stands in
+    /// for the iPhone's Chats tab. No running pill: running work is in the thread and on Board.
+    private var topRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            if let earlier {
+                Button { earlier.wrappedValue.toggle() } label: {
+                    Image(systemName: "sidebar.left").font(.system(size: 14, weight: .medium))
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
-                if strip {
-                    NowWorkStrip(items: now.visible, background: now.home?.background ?? [], onOpen: { item in
-                        if item.kind == .question { focusID = nil; focusID = item.id }
-                        else if let sid = item.sessionID { store.open(sid) }
-                    }, onBackground: { store.open($0.sessionID) }, onBoard: { workOpen = true }, pill: now.home?.pill)
-                } else {
-                    Spacer(minLength: 0)
+                .buttonStyle(.borderless)
+                .help("Chats")
+                .accessibilityLabel("Chats")
+                .accessibilityIdentifier("mac-now-earlier")
+                .popover(isPresented: earlier, arrowEdge: .bottom) {
+                    HistorySidebar(store: store).frame(width: 288, height: 560)
+                        .background(HistoryLook.sidebar)
                 }
             }
-            .padding(.leading, earlier != nil ? MacNowLayout.trafficLightInset : 18)
-            .padding(.trailing, 18)
-            .padding(.top, earlier != nil ? 6 : 12)
+            MacHomeTopBar(composer: composer)
+            Spacer(minLength: 0)
         }
+        .padding(.leading, earlier != nil ? MacNowLayout.trafficLightInset : 18)
+        .padding(.trailing, 18)
+        .padding(.top, earlier != nil ? 6 : 12)
+        .padding(.bottom, 4)
     }
 
     static let endID = "mac-now-end"
@@ -322,6 +367,8 @@ struct MacNowCard: View {
     @ObservedObject var now: MacNowModel
     var selected = false
     var focused = false
+    /// SPK-675: drawn inside its own panel: the whole-card click is off (the pills still answer).
+    var inPanel = false
     let onOpen: () -> Void
 
     @Environment(\.cardStyle) private var look
@@ -350,11 +397,13 @@ struct MacNowCard: View {
                           lineWidth: focused ? 1.5 : 1))
         .opacity(item.kind == .seenAnswer && !selected ? 0.85 : 1)
         .contentShape(Rectangle())
-        .onTapGesture(perform: onOpen)
+        // SPK-675: a click anywhere on the card opens its panel (never straight to the conversation).
+        .onTapGesture { if !inPanel { onOpen() } }
         // No Clear on Home (b72): a card leaves from its own menu, to Earlier.
-        .contextMenu { Button("Dismiss") { now.dismiss(item) } }
+        .contextMenu { if !inPanel { Button("Open") { onOpen() }; Button("Dismiss") { now.dismiss(item) } } }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("mac-now-\(item.id)")
+        .accessibilityAction { if !inPanel { onOpen() } }
+        .accessibilityIdentifier(inPanel ? "mac-panel-card" : "mac-now-\(item.id)")
     }
 
     @ViewBuilder private func choices(_ q: NowQuestion) -> some View {

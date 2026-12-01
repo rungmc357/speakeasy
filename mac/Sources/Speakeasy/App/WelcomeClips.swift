@@ -13,7 +13,7 @@ enum WelcomeGrid {
 }
 enum WelcomeCapture {
     static var frozenTime: Double? {
-        ProcessInfo.processInfo.arguments.contains("--welcome-shots") ? 9 : nil
+        WelcomeFlags.has("--welcome-shots") ? 9 : nil
     }
 }
 enum WelcomePalette {
@@ -69,7 +69,7 @@ struct ClipClock<Content: View>: View {
     @ViewBuilder var content: (Double) -> Content
     @State private var start = Date()
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    private var reduceMotion: Bool { systemReduceMotion || ProcessInfo.processInfo.arguments.contains("--welcome-reduce-motion") }
+    private var reduceMotion: Bool { systemReduceMotion || WelcomeFlags.has("--welcome-reduce-motion") }
 
     var body: some View {
         if reduceMotion { content(still) }
@@ -376,7 +376,7 @@ struct BreathingOrb: View {
 
 struct HowItWorksDemo: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    private var reduceMotion: Bool { systemReduceMotion || ProcessInfo.processInfo.arguments.contains("--welcome-reduce-motion") }
+    private var reduceMotion: Bool { systemReduceMotion || WelcomeFlags.has("--welcome-reduce-motion") }
     var onTryIt: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var start = Date()
@@ -551,7 +551,7 @@ struct WelcomeOrb: View {
     let mark: PillPresentation.Mark
     var showsSymbol = true
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    private var reduceMotion: Bool { systemReduceMotion || ProcessInfo.processInfo.arguments.contains("--welcome-reduce-motion") }
+    private var reduceMotion: Bool { systemReduceMotion || WelcomeFlags.has("--welcome-reduce-motion") }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || WelcomeCapture.frozenTime != nil || mark == .idle)) { context in
@@ -613,3 +613,14 @@ struct WelcomeOrb: View {
     }
 }
 
+
+/// Welcome-film launch flags (`--welcome-shots`, `--welcome-reduce-motion`): Debug only (SPK-650).
+enum WelcomeFlags {
+    static func has(_ flag: String) -> Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains(flag)
+        #else
+        return false
+        #endif
+    }
+}

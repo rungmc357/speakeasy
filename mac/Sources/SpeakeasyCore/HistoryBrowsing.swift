@@ -222,7 +222,9 @@ public struct HistoryList: Equatable, Sendable {
     public static func symbol(for source: String?) -> String {
         switch source?.lowercased() ?? "" {
         case "speakeasy", "voice": return "waveform"
-        case "discord", "slack", "telegram", "whatsapp", "signal", "matrix": return "bubble.left.and.bubble.right"
+        // SPK-642: the platform's own mark, as on the phone (Discord-style channels "#", Telegram's plane).
+        case "discord", "slack", "matrix": return "number"
+        case "telegram", "whatsapp", "signal": return "paperplane"
         case "cli", "terminal": return "terminal"
         case "cron", "scheduled": return "clock.arrow.circlepath"
         case "kanban": return "rectangle.split.3x1"   // Board's symbol, as on the phone
