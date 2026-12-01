@@ -1810,6 +1810,21 @@ def result_notes(name: str | None, full: str | None, spoken: str | None) -> list
     return [f"{head} (part {i} of {len(chunks)}): {c}" for i, c in enumerate(chunks, 1)]
 
 
+def read_back(name: str, part: str, index: int, total: int) -> str:
+    """SPK-697: "read it out" / "tell me more" about an answer that already exists. The stored answer
+    is read now, by the voice, from here: nothing is handed off and no work starts."""
+    where = "" if total == 1 else (f" This is part {index} of {total}." if index > 1 else f" It's in {total} parts.")
+    after = ("Then stop and ask once, briefly, if they want the rest." if index < total
+             else "That's the whole answer; don't offer more of it.")
+    return (f"They asked to hear the answer to \"{name}\".{where} Read this to them now, close to word for word, "
+            "at an easy pace, with no preamble, no \"on it\" and no hand-off; it is already the full answer, so "
+            f"don't summarize or shorten it. {after} Text: {part}")[:2000]
+
+
+READ_BACK_DONE = ("They asked for more of an answer you've already read out in full. Say in a few words that "
+                  "that was all of it, and ask if they want you to dig further; don't start any work unless they say yes.")
+
+
 def pictures_note(count: int) -> str:
     """What the user can see for a finished task, as fact for the voice model (not read aloud)."""
     if count:
