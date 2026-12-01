@@ -7,11 +7,13 @@ import inspect
 import os
 import socket
 import subprocess
+import sys
 
 import pytest
 
 import offline_model
 import process_state
+import server_process_guard
 import temp_homes
 import thread_hygiene
 
@@ -30,6 +32,24 @@ _REAL_RESULT_HEADLINE = _router.result_headline
 def pytest_sessionstart(session):
     """Clear temp homes a killed or timed-out earlier run left behind (this run's own go at exit)."""
     temp_homes.sweep()
+    server_process_guard.start()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    """SPK-688: a run that left a Speakeasy server process alive, or had more than
+    server_process_guard.MAX_ALIVE alive at once, fails, whatever its tests said."""
+    problems = server_process_guard.finish()
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if problems:
+        for line in problems:
+            if reporter is not None:
+                reporter.write_line(f"SERVER PROCESS LEAK: {line}", red=True, bold=True)
+            else:
+                print(f"SERVER PROCESS LEAK: {line}", file=sys.stderr)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    elif reporter is not None and server_process_guard.peak:
+        reporter.write_line(f"server processes: peak {server_process_guard.peak} alive at once, none left")
 
 
 @pytest.fixture
