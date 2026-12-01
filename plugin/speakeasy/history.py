@@ -265,6 +265,7 @@ _RELAYED_LINE = re.compile(r"(?m)^[ \t]*(?:\[[^\]\n]{1,60}\][ \t]*)?\[Voice(?: r
 _VOICE_LINE = re.compile(r"^\s*Voice:[^\n]*(?:\n+|$)")
 _STATUS = re.compile(r"(?im)^[ \t]*STATUS:[ \t]*(.+?)[ \t]*$")
 _DETAIL = re.compile(r"(?im)^[ \t]*DETAIL:[ \t]*(.+?)[ \t]*$")
+_DONE_LINE = re.compile(r"(?im)^[ \t]*DONE:[ \t]*(.+?)[ \t]*$")
 # A voice report: "DONE: <what happened>" / "SPOKEN: <what the voice says>" lines. SPOKEN is the
 # person-facing sentence (it may run on over several lines until the next label).
 # SPK-647: a SCREEN line (uppercase only) is the reply shown above the card; it is part of the report.
@@ -1693,6 +1694,15 @@ def _reply_entry(row: Any, at: float | None, *, with_tools: bool = False) -> dic
             entry["text"] = redact_text(status.group(1).strip())
         if detail:
             entry["work_detail"] = redact_text(detail.group(1).strip())
+    else:
+        # SPK-698: the task's own past-tense label (its ``DONE:`` line, e.g. "Flights compared"), the
+        # recap the app shows on the work row above this answer. Additive: older apps ignore it.
+        done = list(_DONE_LINE.finditer(clean))
+        if done:
+            from .text import valid_done_label
+            label = valid_done_label(done[-1].group(1))
+            if label:
+                entry["done_label"] = redact_text(label)
     return entry
 
 
@@ -1710,13 +1720,21 @@ def build_entries(rows: list[Any], *, worker: bool = False) -> list[dict[str, An
     quiet: set[str] = set()          # lifecycle/update calls: never steps (their results neither)
     updates_seen: set[str] = set()   # one update per text (a status line re-posted as is)
     card_seen = False
+    # SPK-698: a hidden report (a background job that finished, a helper reporting back) started a new
+    # turn of the same job. The work it resumes is marked so the app keeps the reply before it (the turn's
+    # in-between answer) a visible message instead of folding it into the work as narration.
+    resumed = False
 
     def flush() -> None:
-        nonlocal tracker, group_id
+        nonlocal tracker, group_id, resumed
         if tracker is not None:
             items = A.public(tracker.state, detail=True).get("activity") or []
             if items:
-                entries.append({"kind": "tools", "id": f"t{group_id}", "items": items})
+                entry = {"kind": "tools", "id": f"t{group_id}", "items": items}
+                if resumed and entries and entries[-1].get("kind") == "assistant" and not entries[-1].get("narration"):
+                    entry["resumed"] = True
+                resumed = False
+                entries.append(entry)
         tracker, group_id = None, None
 
     def fold_pending() -> None:
@@ -1824,7 +1842,9 @@ def build_entries(rows: list[Any], *, worker: bool = False) -> list[dict[str, An
             if kind == "hidden":
                 if text:
                     pending.append((text, at, row["id"]))
+                resumed = True
                 continue
+            resumed = False
             pending.clear()   # a report nothing answered stays out
             # A report cut from the person's words (SPK-244): one step in the reply that follows.
             pending.extend((step, at, row["id"]) for step in cut)
@@ -1852,6 +1872,7 @@ def build_entries(rows: list[Any], *, worker: bool = False) -> list[dict[str, An
             flush()
             fold_pending()
             flush()
+            resumed = False
             entries.append(_reply_entry(row, at))
     flush()
     from .history_events import dedupe_events
@@ -1921,6 +1942,26 @@ def session_live(state_db: Path, session_id: str, entries: list[dict[str, Any]],
         "Running a command" if str(line["now"]).startswith("Running") else "Working on it")
     so_far = live_status._clean(line.get("so_far"), live_status.SO_FAR_CHARS) if line.get("so_far") else None
     return {"now": now_line, **({"so_far": so_far} if so_far else {})}
+
+
+# SPK-698: the words a chat's live line shows while its turn has ended but a background job it started
+# (Hermes' notify-on-complete process) is still running: the job isn't done until that comes back.
+BACKGROUND_WAIT_LINE = "Waiting for a background step to finish"
+
+
+def background_waiting(session_ids: Iterable[str]) -> bool:
+    """A background process started by one of these Hermes sessions still runs and will report back
+    (``notify_on_complete``), so the conversation's work is not finished. Reads the gateway's live
+    process registry (this plugin runs inside the gateway); False wherever that isn't available."""
+    ids = {s for s in session_ids if s}
+    if not ids:
+        return False
+    try:
+        from tools.process_registry import process_registry
+        return bool(process_registry._any_running(
+            lambda s: bool(getattr(s, "notify_on_complete", False)) and getattr(s, "parent_session_id", "") in ids))
+    except Exception:
+        return False
 
 
 def _norm(text: str) -> str:

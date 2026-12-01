@@ -563,7 +563,11 @@ enum HistoryShots {
                     print("history shot FAILED replay: unreadable \(path)"); exit(1)
                 }
                 backend.conversations[replay.id] = replay
-                await shot("replay") { store.openSections = []; store.open(replay.id) }
+                // No transition: an animated swap from the empty page left both layers in the still.
+                await shot("replay") {
+                    var still = Transaction(); still.disablesAnimations = true
+                    withTransaction(still) { store.openSections = []; store.open(replay.id) }
+                }
                 exit(0)
             }
             if only == "15-work" {

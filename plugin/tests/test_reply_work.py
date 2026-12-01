@@ -57,3 +57,57 @@ def test_detail_redaction_is_preserved():
     text = "Contact build@example.test about the saved report"
     entry = H.build_entries([row(1, "assistant", "STATUS: Checking the report\nDETAIL: " + text)])[0]
     assert entry["work_detail"] == redact_text(text)
+
+
+# SPK-698: a background report resumes the same job; the reply before it ended a turn and stays a message.
+def _bg_job(final="All 6 flights compared; the 9:05 is cheapest.\nDONE: Flights compared"):
+    call = lambda cid, name: [{"id": cid, "function": {"name": name, "arguments": "{}"}}]
+    return [
+        row(1, "user", "Find me a flight to Denver"),
+        row(2, "assistant", "STATUS: Searching three airline sites\nDETAIL: Starting the fare check", call("a", "terminal")),
+        row(3, "tool", "started proc_1", call_id="a", tool="terminal"),
+        row(4, "assistant", "I started the fare check; I'll tell you when it's back."),
+        row(5, "user", "[IMPORTANT: Background process proc_1 completed normally (exit code 0).]"),
+        row(6, "assistant", "STATUS: Comparing the fares", call("b", "read_file")),
+        row(7, "tool", "fares", call_id="b", tool="read_file"),
+        row(8, "assistant", final),
+    ]
+
+
+def test_background_report_marks_the_resumed_work_and_keeps_the_in_between_reply():
+    entries = H.build_entries(_bg_job())
+    kinds = [(e["kind"], e.get("narration", False), e.get("resumed", False)) for e in entries]
+    interim = next(i for i, e in enumerate(entries) if e.get("text", "").startswith("I started the fare check"))
+    assert "narration" not in entries[interim]
+    after = entries[interim + 1]
+    assert after["kind"] == "tools" and after["resumed"] is True, kinds
+    assert after["items"][0]["text"] == "A background job finished"
+    assert sum(1 for e in entries if e.get("resumed")) == 1, kinds
+
+
+def test_final_answer_carries_its_done_label_and_hides_the_line():
+    final = H.build_entries(_bg_job())[-1]
+    assert final["done_label"] == "Flights compared"
+    assert "DONE:" not in final["text"]
+    plain = H.build_entries(_bg_job("All 6 flights compared."))[-1]
+    assert "done_label" not in plain
+
+
+def test_no_resumed_mark_without_a_hidden_report():
+    rows = [r for r in _bg_job() if r["id"] != 5]
+    assert not any(e.get("resumed") for e in H.build_entries(rows))
+
+
+def test_background_waiting_reads_the_live_registry(monkeypatch):
+    import types, sys
+    running = [types.SimpleNamespace(notify_on_complete=True, parent_session_id="s1", exited=False)]
+    registry = types.SimpleNamespace(_any_running=lambda pred: any(pred(s) for s in running))
+    mod = types.ModuleType("tools.process_registry")
+    mod.process_registry = registry
+    monkeypatch.setitem(sys.modules, "tools.process_registry", mod)
+    assert H.background_waiting(["s1"]) is True
+    assert H.background_waiting(["other", None]) is False
+    running[0].notify_on_complete = False
+    assert H.background_waiting(["s1"]) is False
+    monkeypatch.setitem(sys.modules, "tools.process_registry", None)
+    assert H.background_waiting(["s1"]) is False

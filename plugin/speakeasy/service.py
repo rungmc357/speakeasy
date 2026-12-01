@@ -4613,6 +4613,11 @@ class VoiceService(SecureInputMixin):
         running = any(j.get("status") in ACTIVE_RUN_STATES for j in jobs)
         # No Speakeasy task carrying the live line (a Kanban worker, a chat mid-turn): its own steps do.
         live = H.session_live(self.rt.state_db, sid, entries) if not running and before is None else None
+        if not running and not live and before is None and H.background_waiting(
+                [sid, self.store._compression_tip(sid), *(self.store.session_for(k) for k in keys)]):
+            # SPK-698: the turn ended but a background job it started will report back; the chat's work
+            # stays live (the app never shows it as done) until it does.
+            live = {"now": H.BACKGROUND_WAIT_LINE}
         title = H.shown_title(sid, meta.get("title"), link) or (meta.get("title") or "").strip() or (link.name if link else None)
         first_user = next((e["text"] for e in page["entries"] if e["kind"] == "user"), None)
         needs_you = (any(j.get("status") in RS.ASKING for j in jobs)

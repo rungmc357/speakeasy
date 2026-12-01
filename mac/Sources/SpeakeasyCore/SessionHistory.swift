@@ -390,6 +390,12 @@ public struct HistoryEntry: Equatable, Sendable, Identifiable {
     /// shown in place, fetched by id from `/voice/files` (SPK-214).
     public var narration: Bool = false
     public var workDetail: String? = nil
+    /// `tools`: a new turn of the same job that a background report resumed (SPK-698): the reply
+    /// before it ended a turn, so it stays a message rather than narration.
+    public var resumed: Bool = false
+    /// `assistant`: the task's own past-tense label for what it did (its `DONE:` line), shown on the
+    /// work row above this answer (SPK-698).
+    public var doneLabel: String? = nil
     public var files: [AgentFile] = []
 
     public var attribution: ReplyAttribution?
@@ -424,6 +430,8 @@ public struct HistoryEntry: Equatable, Sendable, Identifiable {
         automaticEvent = kind == .note ? HistoryAutomaticEvent(json: o["event"]) : nil
         narration = kind == .assistant && (o["narration"] as? Bool ?? false)
         workDetail = narration ? nonEmpty(o["work_detail"]) : nil
+        resumed = kind == .tools && (o["resumed"] as? Bool ?? false)
+        doneLabel = kind == .assistant && !narration ? nonEmpty(o["done_label"]).map { String($0.prefix(60)) } : nil
     }
 }
 
