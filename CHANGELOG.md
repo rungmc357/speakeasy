@@ -4,6 +4,26 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Mac app 0.3.27 · a menu bar, a bigger call view, and Settings that opens
+Mac app 0.3.27. Works with plugin 0.3.64; no plugin change.
+
+### You'll notice
+- **A full menu bar.** Speakeasy is a normal Mac app by default, with a Dock icon and File, Edit, View, Window and Help menus: Settings (⌘,), New Chat (⌘N), Start Call, Home, Chats and Work (⌘1, ⌘2, ⌘3), Expand Call and Check for Updates. If you chose "menu bar only", the menu bar still comes back while a Speakeasy window is open, and the menu bar icon's menu always has Settings, Open Speakeasy and Quit.
+- **A bigger call view.** Between the slim call bar and the full window there's now the iPhone's call screen in its own window: the running work, this call's cards, the live transcript, and Mute, Type and End. Click the slim bar (or its expand button, View › Expand Call, or Pop out in Home) to open it; collapse it, press Esc or close it to go back to the slim bar. The call keeps going either way, and the window remembers its size and place.
+- **Home looks like the iPhone's.** Home's cards, background, running-work strip and accent color now match the iPhone app; on a call, the call's running jobs show as one strip. The main button on a confirm card is a solid capsule, like on the iPhone.
+
+### Fixed
+- **Settings opens.** "Open Settings" did nothing on recent versions of macOS; it now opens from every menu, button and shortcut, in front of your other apps.
+- **Windows open in front.** Home and the call view no longer open behind the app you were using.
+- **The call shortcut works in every call view.** With the bigger call view or Home in front, the call shortcut ends the call instead of doing nothing.
+- **List rows with a short label in front show their name** instead of a line of code.
+
+### Under the hood
+- A new automatic check walks every menu, opens Settings from every mode, and expands and collapses the call view.
+
+### Removed
+- Nothing.
+
 ## Build 101 · list rows show their names again
 iPhone build 101. Works with plugin 0.3.64 and Mac app 0.3.26.
 
