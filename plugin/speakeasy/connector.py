@@ -20,6 +20,7 @@ the reloader falls back to the in-process server on its own, and ``/health`` say
 """
 from __future__ import annotations
 
+import atexit
 import base64
 import contextlib
 import json
@@ -32,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -46,9 +48,11 @@ STOP_TIMEOUT_S = 25.0
 RESTART_MIN_S = 1.0
 RESTART_MAX_S = 30.0
 HEALTHY_S = 60.0          # a process that ran this long resets the restart backoff
+MAX_FAST_RESTARTS = 5     # this many short-lived processes in a row: stop restarting (SPK-688)
 PID_FILE = "server-process.json"
 MARKER = "--speakeasy-server-child"
 ENV_MODE = "SPEAKEASY_SERVER_MODE"
+ENV_PARENT = "SPEAKEASY_SERVER_PARENT"   # the pid that started the server process (its parent-death check)
 
 # Runs in the new process: import the plugin under the same package name the gateway uses, so its
 # modules and log names match, then hand over to child.main.
@@ -82,6 +86,52 @@ def choose_mode(home: Path) -> str:
 
 class StartFailed(RuntimeError):
     pass
+
+
+# Every live server process this interpreter started. A gateway (or a test run) that exits without
+# stopping one still takes it down on the way out; one killed with -9 can't, so the server process
+# also watches for its parent's death itself (child.py).
+_LIVE: "weakref.WeakSet[ChildServer]" = weakref.WeakSet()
+
+
+def _child_path() -> list[str]:
+    """The import path for the server process: this one's, minus the directory of the script this
+    process was started as, unless something already imported came from there.
+
+    That directory is on ``sys.path`` only because it holds the script, and a file in it can shadow
+    a Hermes package in the server process: a stand-in gateway named ``gateway.py`` made every
+    server process re-run that script on ``import gateway`` and start another server process, one
+    inside the other, until two test machines ran out of processes (SPK-688)."""
+    paths = [p for p in sys.path if p and os.path.isdir(p)]
+    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not main_file:
+        return paths
+    script_dir = os.path.realpath(os.path.dirname(os.path.abspath(main_file)))
+    for name, mod in list(sys.modules.items()):
+        f = getattr(mod, "__file__", None)
+        if name != "__main__" and f and os.path.realpath(f).startswith(script_dir + os.sep):
+            return paths  # the parent imports from there too: keep it
+    return [p for p in paths if os.path.realpath(p) != script_dir]
+
+
+def _kill_group(proc: subprocess.Popen, sig: int) -> None:
+    """Signal the server process and everything it started: it leads its own process group."""
+    try:
+        os.killpg(proc.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+    except OSError:
+        with contextlib.suppress(OSError):
+            proc.send_signal(sig)
+
+
+@atexit.register
+def _stop_all_at_exit() -> None:
+    for srv in list(_LIVE):
+        with contextlib.suppress(Exception):
+            srv._stopping.set()
+            if srv.proc is not None:
+                _kill_group(srv.proc, signal.SIGKILL)
 
 
 # -- secure input, gateway side -------------------------------------------------------------------
@@ -229,6 +279,8 @@ class ChildServer:
         self.proc: subprocess.Popen | None = None
         self.child_rpc: bridge.RpcClient | None = None
         self.restarts = 0
+        self.fast_exits = 0          # short-lived processes in a row (each ran less than HEALTHY_S)
+        self.gave_up = ""            # why the watcher stopped restarting; empty while it still does
         self.started_at = 0.0
         self._rpc_server: bridge.RpcServer | None = None
         self._forwarder: _ContextForwarder | None = None
@@ -314,13 +366,19 @@ class ChildServer:
     def _env(self) -> dict[str, str]:
         env = dict(os.environ)
         env["HERMES_HOME"] = str(self.home)
-        env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p and os.path.isdir(p))
+        env["PYTHONPATH"] = os.pathsep.join(_child_path())
         env.pop(ENV_MODE, None)
         env["PYTHONUNBUFFERED"] = "1"
+        env[ENV_PARENT] = str(os.getpid())
+        env.pop("PYTEST_CURRENT_TEST", None)
         return env
 
     def _spawn(self) -> None:
         """Start one server process and wait for it to serve. Raises StartFailed."""
+        from .child import in_child
+        if in_child():
+            # A server process never starts another one: the reloader runs in-process there (SPK-688).
+            raise StartFailed("a server process can't start another server process")
         cmd = [self.python, "-c", _BOOT, self.package, str(self.plugin_dir), str(self.home), self.host,
                str(self.port), MARKER]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -335,7 +393,9 @@ class ChildServer:
             proc.stdin.write((json.dumps(hello) + "\n").encode())
             proc.stdin.flush()
         except OSError as exc:
-            proc.kill()
+            _kill_group(proc, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(10)
             raise StartFailed(f"the server process didn't take its start-up details ({type(exc).__name__})")
         ready: dict[str, Any] = {}
 
@@ -348,13 +408,14 @@ class ChildServer:
         reader.join(START_TIMEOUT_S)
         line = ready.get("line", "")
         if not line.startswith("READY "):
-            with contextlib.suppress(OSError):
-                proc.kill()
-            proc.wait(10)
+            _kill_group(proc, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(10)
             raise StartFailed(f"the server process didn't start (exit {proc.returncode})")
         port = int(line.split()[1])
         self.child_rpc = bridge.RpcClient(f"http://127.0.0.1:{port}{bridge.PATH}", self.token)
         self.proc, self.started_at = proc, time.monotonic()
+        _LIVE.add(self)
         with contextlib.suppress(OSError):
             self.state_dir.mkdir(parents=True, exist_ok=True)
             self._pid_path().write_text(json.dumps({"pid": proc.pid, "started": time.time()}))
@@ -379,7 +440,9 @@ class ChildServer:
         self._watcher.start()
 
     def _watch(self) -> None:
-        """Restart the server process if it exits on its own (1 s doubling to 30 s)."""
+        """Restart the server process if it exits on its own: 1 s doubling to 30 s, reset only by a
+        process that stayed up HEALTHY_S. After MAX_FAST_RESTARTS short-lived processes (or failed
+        starts) in a row it stops and says why (``gave_up``, /health down) instead of looping (SPK-688)."""
         backoff = RESTART_MIN_S
         while not self._stopping.is_set():
             proc = self.proc
@@ -388,17 +451,27 @@ class ChildServer:
                     return
             else:
                 code = proc.wait()
+                _kill_group(proc, signal.SIGKILL)  # anything it started goes with it
                 if self._stopping.is_set():
                     return
                 ran = time.monotonic() - self.started_at
                 if ran >= HEALTHY_S:
-                    backoff = RESTART_MIN_S
-                logger.error("speakeasy: server process %d exited (code %s) after %.0fs; restarting in %.0fs",
-                             proc.pid, code, ran, backoff)
+                    backoff, self.fast_exits = RESTART_MIN_S, 0
+                else:
+                    self.fast_exits += 1
                 with self._lock:
                     self.proc, self.child_rpc = None, None
+                if self.fast_exits >= MAX_FAST_RESTARTS:
+                    self.gave_up = (f"the server process exited {self.fast_exits} times in a row, each within "
+                                    f"{HEALTHY_S:.0f}s (last exit code {code})")
+                    logger.error("speakeasy: %s; not restarting it again", self.gave_up)
+                    return
+                logger.error("speakeasy: server process %d exited (code %s) after %.0fs; restarting in %.0fs",
+                             proc.pid, code, ran, backoff)
                 if self._stopping.wait(backoff):
                     return
+                if ran < HEALTHY_S:
+                    backoff = min(backoff * 2, RESTART_MAX_S)
             with self._lock:
                 if self._stopping.is_set():
                     return
@@ -407,7 +480,12 @@ class ChildServer:
                     self.restarts += 1
                 except Exception as exc:
                     logger.error("speakeasy: server process restart failed: %s", exc)
+                    self.fast_exits += 1
                     backoff = min(backoff * 2, RESTART_MAX_S)
+                    if self.fast_exits >= MAX_FAST_RESTARTS:
+                        self.gave_up = f"the server process failed to start {self.fast_exits} times in a row ({exc})"
+                        logger.error("speakeasy: %s; not restarting it again", self.gave_up)
+                        return
 
     def stop(self) -> None:
         self._stopping.set()
@@ -421,10 +499,11 @@ class ChildServer:
                     proc.wait(STOP_TIMEOUT_S)
                 except subprocess.TimeoutExpired:
                     logger.warning("speakeasy: server process %d didn't stop in time; killing it", proc.pid)
-                    with contextlib.suppress(OSError):
-                        proc.kill()
+                    _kill_group(proc, signal.SIGKILL)
                     with contextlib.suppress(subprocess.TimeoutExpired):
                         proc.wait(10)
+                _kill_group(proc, signal.SIGKILL)  # whatever it started and left behind
+                _LIVE.discard(self)
                 with contextlib.suppress(OSError):
                     if proc.stdin is not None:
                         proc.stdin.close()

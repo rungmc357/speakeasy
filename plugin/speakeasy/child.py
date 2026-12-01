@@ -30,10 +30,43 @@ logger = logging.getLogger(__name__)
 BIND_WAIT_S = 30.0       # the previous process may still be letting go of the port
 STOP_GRACE_S = 20.0      # a stop that hangs longer than this exits anyway
 CHILD_ENV = "SPEAKEASY_SERVER_CHILD"
+PARENT_ENV = "SPEAKEASY_SERVER_PARENT"   # set by connector.py: the pid that started this process
+PARENT_POLL_S = 0.5      # parent-death check; a gateway killed with -9 takes this process with it in < 5 s
 
 
 def in_child() -> bool:
     return os.environ.get(CHILD_ENV) == "1"
+
+
+_ON_PARENT_DEATH: dict[str, threading.Event] = {}
+
+
+def _expected_parent() -> int:
+    try:
+        return int(os.environ.get(PARENT_ENV) or 0)
+    except ValueError:
+        return 0
+
+
+def _watch_parent_from_birth(parent: int) -> None:
+    """Exit at once if the process that started this one is gone, from the first line of main().
+
+    The parent pid comes from the environment, not from ``getppid()`` once start-up is done: a
+    parent that died during the up-to-30 s start-up has already handed this process to launchd
+    (ppid 1), and comparing against *that* would never notice (SPK-688). Still starting: exit at
+    once. Serving: main() handed in its stop event, so open runs are handed over first; a stop
+    that hangs still exits."""
+    def run() -> None:
+        while os.getppid() == parent:
+            time.sleep(PARENT_POLL_S)
+        stop = _ON_PARENT_DEATH.get("stop")
+        if stop is None:
+            os._exit(3)  # still starting: nothing to hand over
+        stop.set()
+        time.sleep(STOP_GRACE_S + 2)
+        os._exit(3)
+
+    threading.Thread(target=run, daemon=True, name="speakeasy-parent-death").start()
 
 
 class _LineFormatter(logging.Formatter):
@@ -176,9 +209,11 @@ def _bind(home: Path, host: str, port: int, service: Any) -> Any:
 
 def main(argv: list[str]) -> int:
     home, host, port = Path(argv[0]), argv[1], int(argv[2])
+    parent = _expected_parent() or os.getppid()
+    _watch_parent_from_birth(parent)
+    os.environ[CHILD_ENV] = "1"  # before anything can start another server process from here
     hello = json.loads(sys.stdin.buffer.readline() or b"{}")
     _setup_logging()
-    os.environ[CHILD_ENV] = "1"
     os.environ["HERMES_HOME"] = str(home)
     _quiet_plugin_discovery(home)
 
@@ -210,6 +245,7 @@ def main(argv: list[str]) -> int:
     out = sys.stdout
     out.write(f"READY {rpc.port}\n")
     out.flush()
+    _ON_PARENT_DEATH["stop"] = stop  # serving now: a dead parent gets the clean stop below
     sys.stdout = sys.stderr  # a stray print() must never block on a pipe nobody reads
 
     def watch_parent() -> None:
@@ -221,8 +257,7 @@ def main(argv: list[str]) -> int:
         stop.set()  # stdin closed: the gateway stopped (or died)
 
     threading.Thread(target=watch_parent, daemon=True, name="speakeasy-parent-watch").start()
-    parent = os.getppid()
-    while not stop.wait(1.0):
+    while not stop.wait(PARENT_POLL_S):
         if os.getppid() != parent:
             stop.set()
 
