@@ -398,11 +398,14 @@ def task_room_block(names: Names, room: str) -> str:
     return render(TASK_ROOM_LABEL, names, possessive_request=f"{names.possessive} request") + "\n" + fenced
 
 
+MAX_STANDING_CHARS = 4000
+
+
 def build_live_instructions(names: Names, *, brief: str = "", away: list[dict[str, Any]] | None = None,
                             recent_voice: str = "", resume: str = "", extra: str = "", now: str = "",
                             delivery_label: str = "", channels: list[dict[str, Any]] | None = None,
                             tour: str = "", room: str = "", open_work: str = "", vocabulary: list[str] | None = None,
-                            max_chars: int = MAX_INSTRUCTION_CHARS) -> str:
+                            standing: str = "", max_chars: int = MAX_INSTRUCTION_CHARS) -> str:
     """Product rules + optional voice brief + per-call context, under the budget.
 
     Rules are never trimmed. The brief is capped. Optional per-call blocks are dropped
@@ -416,6 +419,12 @@ def build_live_instructions(names: Names, *, brief: str = "", away: list[dict[st
         head += "\n\n# Extra instructions from " + names.user + "\n" + extra.strip()[:1000]
     if brief.strip():
         head += "\n\n# About " + names.user + " and " + names.assistant_name + " (voice brief)\n" + brief.strip()[:MAX_BRIEF_CHARS]
+    if standing.strip():
+        # SPK-644: what the user told their own Hermes (persona and memory files, read fresh), so a
+        # standing "always answer in Spanish" holds on the call even before the brief is rewritten.
+        head += ("\n\n# " + names.user + "'s own instructions to " + names.assistant_name + "\nFollow them when you "
+                 "speak, including the language you answer in, tone and names; where they ask for a language, speak "
+                 "it even though these rules are written in English.\n" + standing.strip()[:MAX_STANDING_CHARS])
     if now:
         head += f"\n\n# Now\nLocal date and time: {now}."
     if vocabulary:

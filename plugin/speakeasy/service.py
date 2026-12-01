@@ -24,6 +24,7 @@ from typing import Any, Callable
 from . import __version__
 from . import calls as CALLS
 from . import agents as AG
+from . import instructions as instructions_mod
 from . import attachments as A
 from . import runstate as RS
 from . import questions as Q
@@ -234,6 +235,9 @@ CAPABILITIES["now_focus"] = True  # SPK-124 phase 3: call.focus, on_call (asking
 # SPK-208: POST /voice/home/message (+ /voice/home/voice-message): Home is a chat with a coordinator;
 # ``stream`` entries of kind ``message`` (user / assistant) interleave with the job cards.
 CAPABILITIES["home_chat"] = True
+# SPK-644: a typed Home question can be answered by the quick lane (its reply carries `lane`, a label
+# and Go deeper; `POST /voice/home/message {"deeper": message_id}` starts the full job for it).
+CAPABILITIES["home_quick"] = True
 # b73 (home_state.py): ``stream.current`` + ``current: true`` on the current exchange's entries (clean
 # after 20 min without a message), ``stack`` {items, count, on_work} and ``recommendations`` on
 # /voice/now; GET /voice/home/stack, POST /voice/home/stack/{id}/dismiss {from: home|work},
@@ -1178,7 +1182,8 @@ class VoiceService(SecureInputMixin):
                                          delivery_label=label, channels=s["delivery"]["channels"],
                                          tour=P.tour_block(names, tour, label, s["delivery"]["channels"])
                                          if tour is not None else "", room=room, open_work=open_work,
-                                         vocabulary=vocabulary_mod.terms(self.home), max_chars=max_chars)
+                                         vocabulary=vocabulary_mod.terms(self.home),
+                                         standing=instructions_mod.standing(self.home), max_chars=max_chars)
 
     def create_session(self, body: dict[str, Any], request_id: str, device_id: str = "",
                        local: bool = False) -> dict[str, Any]:
