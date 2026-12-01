@@ -57,7 +57,11 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         return w
     }
 
-    func windowWillClose(_ notification: Notification) { store.stop(); onFrontmostChanged(false) }
+    func windowWillClose(_ notification: Notification) {
+        // SPK-670: a voice message being recorded on Home is kept unsent, not thrown away.
+        MacHomeComposerModel.shared.holdRecording()
+        store.stop(); onFrontmostChanged(false)
+    }
     func windowDidResignKey(_ notification: Notification) { onFrontmostChanged(false) }
     func windowDidMiniaturize(_ notification: Notification) { onFrontmostChanged(false) }
     func windowDidBecomeKey(_ notification: Notification) {

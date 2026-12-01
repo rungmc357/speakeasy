@@ -106,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let i = args.firstIndex(of: "--welcome-shots"), i + 1 < args.count { DispatchQueue.main.async { WelcomeShots.run(dir: args[i + 1]) }; return }
         if let i = args.firstIndex(of: "--now-mac-shots"), i + 1 < args.count { NowMacShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--history-shots"), i + 1 < args.count { HistoryShots.run(dir: args[i + 1]); return }
+        if let i = args.firstIndex(of: "--hold-recording-smoke"), i + 1 < args.count { HoldRecordingSmoke.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--secure-input-shots"), i + 1 < args.count { SecureInputShots.run(dir: args[i + 1]); return }
         if args.contains("--native-offer-smoke") { NativeSmoke.offer(); return }
         if args.contains("--native-mic-smoke") { NativeSmoke.mic(); return }
@@ -403,6 +404,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if active { native.end() }
+        // SPK-670: quitting mid-recording keeps Home's voice message (and typed words) for next launch.
+        MacHomeComposerModel.shared.holdRecording()
         room?.discard()   // what listening mode heard lives only in memory; quitting drops it
     }
 
@@ -573,6 +576,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         now.api = { [weak self] in self?.native.api }
         MacHomeComposerModel.shared.api = { [weak self] in self?.native.api }
         MacHomeComposerModel.shared.status = { [weak self] in self?.app.status }
+        // SPK-670: Home's unsent words and a kept voice message survive quitting.
+        if !MacHomeComposerModel.shared.keeps { MacHomeComposerModel.shared.keepAcrossLaunches() }
         now.onQuestions = { [weak self] n in
             guard let self, n != self.questionsWaiting else { return }
             self.questionsWaiting = n
