@@ -2824,7 +2824,7 @@ class StateStore:
         if isinstance(result, dict) and not result.get("headline") and not result.get("question"):
             # Saved before results carried their outcome headline: taken from the reply's words on
             # read, so an older "Okay, I'm dropping it." opener never stands as the headline.
-            headline = outcome_headline(result.get("spoken"), result.get("full"))
+            headline = outcome_headline(result.get("screen") or result.get("spoken"), result.get("full"))
             if headline:
                 result = {**result, "headline": headline}
         asked = next((t for k, t, _ in reversed(events) if k == "request"), None)

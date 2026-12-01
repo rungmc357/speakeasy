@@ -64,7 +64,7 @@ def _write_private(path: Path, text: str) -> None:
 
 
 def strip_status_lines(output: str) -> str:
-    text = re.sub(r"(?im)^[ \t]*(?:DONE|SPOKEN|STATUS|DETAIL):.*$", "", output or "")
+    text = re.sub(r"(?m)^[ \t]*(?:(?i:DONE|SPOKEN|STATUS|DETAIL)|SCREEN):.*$", "", output or "")
     text = re.sub(r"^\s*```(?:markdown|md)?\s*\n(.*)\n```\s*$", r"\1", text.strip(), flags=re.S)
     return text.strip()
 

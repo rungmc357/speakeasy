@@ -453,7 +453,7 @@ _INTENT_RE = re.compile(
     r"ok\b|okay\b|alright\b|sure\b|great\b|perfect\b|good\b|checking|looking|starting|trying|running|reading|"
     r"i need to|i should|i want|i'd like|i'm\s+\w+ing|i am\s+\w+ing|time to|on it|working on)")
 _EXPLICIT_FINDING_RE = re.compile(r"(?im)^[ \t]*(?:FINDING|FOUND|LEARNED|NOTE)S?:[ \t]*(.+?)[ \t]*$")
-_DIRECTIVE_LINE_RE = re.compile(r"(?im)^[ \t]*(?:STATUS|DETAIL|MEDIA|DONE|SPOKEN|FINDING|FOUND|LEARNED|NOTE)S?:.*$")
+_DIRECTIVE_LINE_RE = re.compile(r"(?m)^[ \t]*(?:(?i:STATUS|DETAIL|MEDIA|DONE|SPOKEN|FINDING|FOUND|LEARNED|NOTE)S?|SCREEN):.*$")
 
 
 def findings_in(text: Any) -> list[str]:

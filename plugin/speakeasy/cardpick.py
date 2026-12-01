@@ -359,3 +359,101 @@ def vet(cards: list[dict[str, Any]], answer: str, pick: dict[str, Any] | None = 
 def public(view: dict[str, Any]) -> dict[str, Any]:
     """The view as stored and sent (the family marker stays server-side, in ``card_pick``)."""
     return {k: v for k, v in view.items() if not k.startswith("_")}
+
+
+# -- the ear line per card family (SPK-647) ------------------------------------------------------------
+# The voice says the answer for someone who may not be looking at the screen, so each family has its
+# own spoken shape. The task prompt teaches these (``spoken_guide``); ``ear_from_card`` fills the same
+# shape from a card when the task left nothing sayable. Examples are invented.
+SPOKEN_TEMPLATES: dict[str, tuple[str, str]] = {
+    "verdict": ("the answer, then the main reason", "No rain tomorrow; the front passes north of you."),
+    "number": ("the one or two figures that answer it and what they mean",
+               "You spent $412 this month, about $60 under budget."),
+    "event": ("what, the day and time, and where", "You're booked for the matinee Sunday at 3 at the Lyric."),
+    "flight": ("the flight or package, its status and the next time",
+               "Your flight's on time, leaving 6:40 from gate B12."),
+    "schedule": ("how many, then the first one and when", "Three things tomorrow; the dentist at 9 comes first."),
+    "table": ("the winner and why it wins", "The Oakline wins: quieter and $40 cheaper."),
+    "list": ("how many, then which one comes first and why",
+             "Five need review; start with the login fix, it blocks the release."),
+    "place": ("the top pick and its area", "Try Lupa in the West Village; it's open until 11."),
+    "action": ("what they have to do, with the amount or deadline", "The cart comes to $86 and is ready to check out."),
+    "document": ("what it is and its main point", "The report's ready: sign-ups rose 12% last week."),
+}
+
+
+def spoken_guide() -> str:
+    """The per-family spoken shapes, one compact line for the task prompt."""
+    return "; ".join(f"{fam}: {what} (e.g. {ex})" for fam, (what, ex) in SPOKEN_TEMPLATES.items())
+
+
+def _words(*parts: Any) -> str:
+    return " ".join(p for p in (_s(x) for x in parts) if p)
+
+
+def _count(n: int, noun: str) -> str:
+    small = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+    said = small[n] if 0 <= n < len(small) else str(n)
+    return f"{said} {noun}{'' if n == 1 else 's'}"
+
+
+def ear_from_card(view: dict[str, Any]) -> str:
+    """A spoken line in its family's shape, built only from what the card itself says ("" when the card
+    holds too little to say). Used when the task's spoken line was missing or only pointed at the card."""
+    if not isinstance(view, dict) or view.get("kind") in AUTHORITATIVE:
+        return ""
+    fam, kind = family(view), view.get("kind")
+    title = _s(view.get("title"))
+    facts = [f for f in _items(view, "facts") if _s(f.get("value"))]
+    line = ""
+    if kind == "entity":
+        when_where = _s(view.get("subtitle")).replace(" · ", ", ")
+        if fam == "event" and title and when_where:
+            line = f"{title}, {when_where}"
+        elif title:
+            line = title + (f"; {_s(facts[0].get('label')).lower()}: {_s(facts[0].get('value'))}" if facts else "")
+    elif kind in ("stats", "fact", "metric"):
+        items = [i for i in _items(view) if _s(i.get("value"))][:2]
+        if items:
+            line = ", ".join(_words(i.get("label"), i.get("value")) for i in items)
+        elif _s(view.get("value")):
+            line = _words(view.get("label") or title, view.get("value"), view.get("unit"))
+    elif kind == "flight":
+        line = _words(view.get("airline"), view.get("number"), view.get("status"))
+        if _s(view.get("departs")):
+            line += f", leaving {_s(view.get('departs'))}"
+        if _s(view.get("gate")):
+            line += f" from gate {_s(view.get('gate'))}"
+    elif kind == "package":
+        line = _words(view.get("item") or "Your package", "is", view.get("status"))
+        if _s(view.get("eta")):
+            line += f", arriving {_s(view.get('eta'))}"
+    elif kind == "timeline":
+        items = [(d.get("label"), i) for d in _items(view, "days") for i in _items(d)]
+        if items:
+            day, first = items[0]
+            line = f"{_count(len(items), 'thing').capitalize()}; first, {_words(first.get('what'))}"
+            when = _words(day if _s(day) != title else "", first.get("when"))
+            line += f", {when}" if when else ""
+    elif kind in ("comparison", "compare"):
+        if _s(view.get("winner")):
+            line = f"{_s(view.get('winner'))} comes out ahead" + (f" on {title.lower()}" if title else "")
+    elif kind in ("list", "rows", "steps"):
+        items = [i for i in _items(view) if _s(i.get("text") or i.get("title"))]
+        if items:
+            first = items[0]
+            line = f"{_count(len(items), 'item').capitalize()}; first, {_s(first.get('text') or first.get('title'))}"
+            if _s(first.get("detail")):
+                line += f", {_s(first.get('detail'))}"
+    elif kind in ("place", "places"):
+        one = (_items(view) or [view])[0]
+        if _s(one.get("name")):
+            area = _s(one.get("area") or one.get("address"))
+            line = _s(one.get("name")) + (f" in {area}" if area else "")
+    elif kind in ("preview", "site", "media"):
+        if title:
+            line = title + (f": {_s(view.get('summary'))}" if _s(view.get("summary")) else "")
+    line = " ".join(line.split()).strip(" ,;:")
+    if not line:
+        return ""
+    return line[0].upper() + line[1:] + ("" if line.endswith((".", "!", "?")) else ".")

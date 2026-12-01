@@ -731,6 +731,7 @@ SCREENSHOT_STEER = ("The user wants to see what you are looking at. Take a scree
 
 
 def status_rule(names: Names) -> str:
+    from ..cardpick import spoken_guide
     # Goal terms, the wording validated on GPT, DeepSeek, Qwen and Sonnet (SPK-200): about half the
     # prompt of the older step-by-step rule, a pair per new part of the job rather than per step. Keep
     # "interim commentary ... before the tool call": "in the same message as your tool call" made Qwen
@@ -743,15 +744,19 @@ def status_rule(names: Names) -> str:
         "way, before the tool call, only when the job moves to a new part (not every step). Name the goal, not the "
         "tool or file operation (Adding the composer to Home, not Editing home.html or Using patch). Never put "
         "STATUS or DETAIL lines in the final answer. "
-        "End your final answer with two last lines: DONE: <past-tense label of 1-5 words, e.g. Weather checked> "
-        "then SPOKEN: <one or two plain sentences to say aloud. Its first sentence stands alone as the reply shown "
-        "above your card: at most 22 words, your verdict plus the one judgment the card can't show (why, whether it "
-        "matters, which one item needs them first, what to do next), e.g. Almost: two share sheet tests timed out, and they fail on main too, so it isn't "
-        "this change. It must agree with the card (no Nothing is erroring over red rows), with counts in digits and the same figures and ages the card shows (never over a month above rows reading 10d). Never a bare verdict (It's bad.), a preamble (I've pulled up the spec.), a status the card "
-        "already shows (It's fixed and ready to ship.), a count the card shows (13 are left and 3 need you; for a list, say which one comes first and why, e.g. Decide the Home goal first; the rest are moving without you) or a recital of the names "
-        "and numbers on the card; those belong in the full answer above, which you always write and which is what "
-        "keeps your cards on screen>; "
-        "the full answer above them is shown on screen and may include links and detail. "
+        "End your final answer with three last lines: DONE: <past-tense label of 1-5 words, e.g. Weather checked> "
+        "then SCREEN: <the reply shown above your card, read, not heard: one sentence, at most 22 words, your "
+        "verdict plus the one judgment the card can't show (why, whether it matters, which one item needs them "
+        "first, what to do next), e.g. Almost: two share sheet tests timed out, and they fail on main too, so it isn't "
+        "this change. It must agree with the card (no Nothing is erroring over red rows), with counts in digits and the "
+        "same figures and ages the card shows (never over a month above rows reading 10d). Never a bare verdict (It's "
+        "bad.), a preamble (I've pulled up the spec.), a status or count the card already shows, or a recital of the "
+        "names and numbers on the card> then SPOKEN: <what the voice says aloud, for someone who may not be looking "
+        "at the screen: one or two short sentences, at most 30 words, that say the answer itself, with the count, "
+        "figure, time or name that answers it, worded to sound natural aloud. Never send them to the card or screen "
+        "instead of saying it (no See the card for details). Shape it by what the answer is: " + spoken_guide() + ">; "
+        "the full answer above them is shown on screen and may include links and detail; you always write it, and "
+        "it is what keeps your cards on screen. "
         "Anything {user_name} must paste or type (a terminal command, code, a config line) goes in its own fenced "
         "code block, one command per block, never inside a sentence; it is sent as its own message so it copies "
         "cleanly. The SPOKEN line never contains a command, path, URL or code: say what it does and that it's "
