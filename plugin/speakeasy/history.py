@@ -22,12 +22,14 @@ goes through the call router. Which door it uses depends on who owns the session
 from __future__ import annotations
 
 import base64
+import copy
 import dataclasses
 import hashlib
 import json
 import logging
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -578,7 +580,7 @@ def _open(state_db: Path) -> sqlite3.Connection | None:
     except sqlite3.Error:
         return None
     db.row_factory = sqlite3.Row
-    return sqlbudget.guard(db)   # bounded while Home builds (SPK-465)
+    return sqlbudget.guard_if_budgeted(db)   # bounded while Home builds (SPK-465)
 
 
 def _busy(exc: BaseException) -> bool:
@@ -1280,9 +1282,10 @@ def _list_sessions(state_db: Path, *, _retry: bool = False, cursor: str | None =
                 tips = {fold.get(t, t) for t in _tips(db, set(hits)).values()}
                 kind_where.append(f"s.id IN ({','.join('?' * len(tips))})" if tips else "1=0")
                 kind_params += sorted(tips)
-            for kind, arch, n in db.execute(
-                    f"SELECT {_KIND_SQL}, {arch_col} != 0, count(*) FROM sessions s WHERE {' AND '.join(kind_where)} "
-                    f"GROUP BY 1, 2", kind_params).fetchall():
+            kind_sql = (f"SELECT {_KIND_SQL}, {arch_col} != 0, count(*) FROM sessions s WHERE {' AND '.join(kind_where)} "
+                        f"GROUP BY 1, 2")
+            for kind, arch, n in _counted(db, state_db, cols, ("kinds", kind_sql, tuple(kind_params)),
+                                          lambda: [tuple(r) for r in db.execute(kind_sql, kind_params).fetchall()]):
                 key = "archived" if arch else kind
                 kind_counts[key] = kind_counts.get(key, 0) + int(n)
             cats = [k for k in kinds if k != "archived"]
@@ -1291,7 +1294,9 @@ def _list_sessions(state_db: Path, *, _retry: bool = False, cursor: str | None =
                 shown.append(f"{arch_col} != 0")
             where.append("(" + " OR ".join(shown) + ")")
             params += cats
-        sources = _source_counts(db, where, params, mine)
+        sources = copy.deepcopy(_counted(db, state_db, cols, ("sources", " AND ".join(where), tuple(params),
+                                                                  frozenset(mine)),
+                                         lambda: _source_counts(db, where, params, mine)))
         counts = {c["source"]: c["count"] for c in sources}
         shown = {"kanban": "kanban" not in hidden_kinds, "scheduled": "scheduled" not in hidden_kinds, "helpers": helpers}
         auto = {"count": sum(counts.get(k, 0) for k in AUTOMATED_FILTERS), "hidden": not automated,
@@ -1412,6 +1417,56 @@ def _kind_list(counts: dict[str, int], kinds: Sequence[str] | None) -> list[dict
     """Earlier's filter menu: every kind in order, its label, how many it holds and whether it's on."""
     on = set(kinds or DEFAULT_KINDS)
     return [{"id": k, "label": KIND_LABELS[k], "count": int(counts.get(k, 0)), "on": k in on} for k in KINDS]
+
+
+# SPK-681: the filter counts (``sources``, Earlier's ``kinds``) count every listable session, on every
+# list build. They only change when the sessions table does (a new session, one archived, hidden or
+# getting its first message), so a count is reused while the sessions' stamp holds, for at most
+# COUNTS_CACHE_S as a backstop for changes the stamp can't see (a session moved under another).
+COUNTS_CACHE_S = 60.0
+_COUNTS_MAX = 32
+_counts_cache: dict[tuple[Any, ...], tuple[Any, float, Any]] = {}
+_counts_lock = threading.Lock()
+
+
+def _sessions_stamp(db: sqlite3.Connection, cols: set[str]) -> tuple[Any, ...] | None:
+    """What the filter counts depend on, in one plain scan of the sessions table (no per-row lookups)."""
+    parts = ["max(rowid)", "count(*)"]
+    parts += [f"total(coalesce({c},0) != 0)" for c in ("archived", "hidden") if c in cols]
+    if "message_count" in cols:
+        parts.append("total(coalesce(message_count,0) > 0)")
+    if "parent_session_id" in cols:
+        parts.append("count(parent_session_id)")
+    try:
+        return tuple(db.execute(f"SELECT {', '.join(parts)} FROM sessions").fetchone())
+    except sqlite3.Error:
+        return None
+
+
+def _counted(db: sqlite3.Connection, state_db: Path, cols: set[str], key: tuple[Any, ...],
+             count: Callable[[], Any]) -> Any:
+    """*count()*'s result for this query, reused while the sessions table is unchanged (above)."""
+    stamp = _sessions_stamp(db, cols)
+    if stamp is None:
+        return count()
+    full = (str(state_db), *key)
+    now = time.monotonic()
+    with _counts_lock:
+        hit = _counts_cache.get(full)
+    if hit is not None and hit[0] == stamp and now - hit[1] < COUNTS_CACHE_S:
+        return hit[2]
+    got = count()
+    with _counts_lock:
+        _counts_cache.pop(full, None)
+        _counts_cache[full] = (stamp, now, got)
+        while len(_counts_cache) > _COUNTS_MAX:
+            _counts_cache.pop(next(iter(_counts_cache)))
+    return got
+
+
+def forget_counts() -> None:
+    with _counts_lock:
+        _counts_cache.clear()
 
 
 def _source_counts(db: sqlite3.Connection, where: list[str], params: list[Any], mine: set[str]) -> list[dict[str, Any]]:

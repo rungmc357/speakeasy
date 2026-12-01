@@ -23,7 +23,11 @@ logger = logging.getLogger("speakeasy.store")
 # A healthy Home build of a store with thousands of tasks takes well under a second.
 SLOW_STATEMENT_S = 5.0
 SLOW_BUILD_S = 20.0
-CHECK_OPS = 20_000   # SQLite VM steps between checks (each check is a thread-local read)
+# SQLite VM steps between checks. Each check is a call into Python, so the query thread has to take
+# the GIL back: on a gateway whose Python is busy with running tasks every check waits its turn, and a
+# check every 20k steps turned a 0.1 s history read into tens of seconds (SPK-681). A million steps
+# is still only a few milliseconds of SQLite work, far finer than any budget.
+CHECK_OPS = 1_000_000
 _STRING_RE = re.compile(r"'(?:[^']|'')*'")
 _local = threading.local()
 
@@ -70,6 +74,12 @@ def guard(db: sqlite3.Connection) -> sqlite3.Connection:
     db.set_trace_callback(_trace)
     db.set_progress_handler(_progress, CHECK_OPS)
     return db
+
+
+def guard_if_budgeted(db: sqlite3.Connection) -> sqlite3.Connection:
+    """:func:`guard` for a connection opened for one read: only when this thread is inside a budget.
+    Outside one the checks could never stop anything, and each still takes the GIL (SPK-681)."""
+    return guard(db) if active() is not None else db
 
 
 @contextlib.contextmanager

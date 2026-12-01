@@ -163,11 +163,40 @@ def test_a_runaway_query_on_the_hermes_state_db_is_stopped_too(tmp_path):
     """Home also reads Hermes' own conversations (history.py opens its own connection)."""
     path = tmp_path / "state.db"
     sqlite3.connect(path).execute("CREATE TABLE t (x)").connection.commit()
-    db = H._open(path)
     started = time.monotonic()
     with pytest.raises(B.SlowStatement):
         with B.budget("Home's build", per_statement=0.3):
+            db = H._open(path)   # history opens a connection per read, inside Home's budget
             db.execute(RUNAWAY).fetchall()
     assert time.monotonic() - started < 3
     assert db.execute("SELECT count(*) FROM t").fetchone()[0] == 0   # outside a budget: as before
     db.close()
+
+
+def test_a_hermes_read_outside_a_budget_carries_no_progress_checks(tmp_path):
+    """SPK-681: each check takes the GIL back mid-query, which on a busy gateway turned a 0.1 s
+    history read into tens of seconds. A read no budget watches has nothing to check."""
+    path = tmp_path / "state.db"
+    sqlite3.connect(path).execute("CREATE TABLE t (x)").connection.commit()
+    calls = {"n": 0}
+    real = B._progress
+
+    def counted():
+        calls["n"] += 1
+        return real()
+
+    B_progress, B._progress = B._progress, counted
+    try:
+        db = H._open(path)
+        db.execute("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000000) "
+                    "SELECT count(*) FROM c").fetchone()
+        db.close()
+        assert calls["n"] == 0
+        with B.budget("Home's build"):
+            db = H._open(path)
+            db.execute("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000000) "
+                        "SELECT count(*) FROM c").fetchone()
+            db.close()
+        assert calls["n"] > 0
+    finally:
+        B._progress = B_progress
