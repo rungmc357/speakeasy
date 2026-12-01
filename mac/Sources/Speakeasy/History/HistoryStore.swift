@@ -374,6 +374,28 @@ final class HistoryStore: ObservableObject {
         focusComposer += 1
     }
 
+    /// View › Home (⌘1, SPK-667): back to Home with nothing open beside it, like the iPhone's
+    /// middle page.
+    func goHome() {
+        cancelVoice()
+        showingSchedules = false
+        showingBoard = false
+        showingFiles = false
+        target = nil
+    }
+
+    /// View › Chats (⌘2): the conversation list (the sidebar's search, or Earlier when it's narrow).
+    @Published var revealChats = 0
+    func showChats() {
+        revealChats += 1
+        focusSearch += 1
+    }
+
+    /// View › Work (⌘3): the Board pane on a server with boards; otherwise Home, where the work strip lives.
+    func showWork() {
+        if boardsSupported { openBoard() } else { goHome() }
+    }
+
     /// The Scheduled pane (the list, or one schedule by id).
     func openSchedules(_ id: String? = nil) {
         guard schedulesSupported else { return }

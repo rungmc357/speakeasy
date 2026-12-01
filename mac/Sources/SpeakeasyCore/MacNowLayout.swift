@@ -30,9 +30,27 @@ public enum MacNowLayout {
         (max(width, windowMinimum.width), max(height, windowMinimum.height))
     }
 
-    public static func floats(nowSupported: Bool, callOpen: Bool, homeFrontmost: Bool) -> Bool {
-        nowSupported && callOpen && !homeFrontmost
+    /// The slim call bar floats while a call is open and neither Home nor the expanded call view
+    /// is showing it already.
+    public static func floats(nowSupported: Bool, callOpen: Bool, homeFrontmost: Bool, expanded: Bool = false) -> Bool {
+        nowSupported && callOpen && !homeFrontmost && !expanded
     }
+
+    /// Where an open call shows on a Home-capable Mac (SPK-667): the slim bar, the expanded call
+    /// view (the iPhone's call screen, in its own window), or nothing extra (Home is in front and its
+    /// bottom bar is the call's dock). The expanded view stays up when Home comes forward: it's a
+    /// window you chose to open, closed only by Collapse, its close button or the call ending.
+    public enum CallSurface: Equatable, Sendable { case none, bar, expanded }
+    public static func callSurface(nowSupported: Bool, callOpen: Bool, homeFrontmost: Bool, expanded: Bool) -> CallSurface {
+        guard nowSupported, callOpen else { return .none }
+        if expanded { return .expanded }
+        return homeFrontmost ? .none : .bar
+    }
+
+    /// The expanded call view's window (SPK-667): a phone-shaped column, wider than the iPhone so
+    /// cards and transcript lines read at a Mac distance. It remembers the size and spot you leave it at.
+    public static let callWindowSize = (width: 420.0, height: 680.0)
+    public static let callWindowMinimum = (width: 360.0, height: 480.0)
 
     /// Menu-bar popover width (design §4.3: 360 wide, auto height up to 560).
     public static let popoverWidth: Double = 360

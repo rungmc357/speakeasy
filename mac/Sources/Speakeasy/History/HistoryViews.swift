@@ -159,6 +159,7 @@ struct HistoryRootView: View {
         .foregroundStyle(.primary)
         .background(HistoryLook.window)
         .background(shortcuts)
+        .onChange(of: store.revealChats) { _, _ in if store.nowSupported { earlierOpen = true } }
     }
 
     /// ⌘F search (⌘N lives on the New chat button).

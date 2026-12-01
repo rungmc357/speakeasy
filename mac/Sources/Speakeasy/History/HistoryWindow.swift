@@ -17,7 +17,11 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         window = w
         store.start()
         NSApp.activate(ignoringOtherApps: true)
+        if w.isMiniaturized { w.deminiaturize(nil) }
         w.makeKeyAndOrderFront(nil)
+        // SPK-667: activation is cooperative since macOS 14, so a window opened from the menu bar
+        // icon or the floating call bar could open behind the app you were in. Never behind.
+        w.orderFrontRegardless()
     }
 
     var isVisible: Bool { window?.isVisible == true }

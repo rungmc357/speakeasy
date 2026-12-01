@@ -11,7 +11,12 @@ final class MacNowPresentation: ObservableObject {
     @Published var homeFrontmost = false
     /// When the open call began (set by the app when the call opens), for the call bar's timer.
     @Published var callStartedAt: Date?
+    /// The expanded call view is open (SPK-667): the slim bar steps aside for it.
+    @Published var callExpanded = false
     var openHome: () -> Void = {}
+    /// Slim bar → expanded call view, and back (set by the app delegate).
+    var expandCall: () -> Void = {}
+    var collapseCall: () -> Void = {}
 }
 
 struct MacNowCallControls: View {
@@ -37,7 +42,9 @@ struct MacNowCallControls: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture { openHome?() }
+            // SPK-667: the slim bar opens the expanded call view (the iPhone's call screen); Home is
+            // one click from there. Home's own dock has nothing bigger to open but can pop the call out.
+            .onTapGesture { if floating { presentationState.expandCall() } else { openHome?() } }
             if let since = presentationState.callStartedAt {
                 TimelineView(.periodic(from: since, by: 1)) { ctx in
                     Text(MacNowLayout.callClock(seconds: ctx.date.timeIntervalSince(since)))
@@ -45,6 +52,13 @@ struct MacNowCallControls: View {
                 }
                 .accessibilityLabel("Call time")
             }
+            Button { presentationState.callExpanded ? presentationState.collapseCall() : presentationState.expandCall() } label: {
+                Image(systemName: presentationState.callExpanded ? "arrow.down.right.and.arrow.up.left"
+                                                                 : "arrow.up.left.and.arrow.down.right")
+            }
+            .help(presentationState.callExpanded ? "Collapse call" : (floating ? "Expand call" : "Pop out the call"))
+            .accessibilityLabel(presentationState.callExpanded ? "Collapse call" : (floating ? "Expand call" : "Pop out the call"))
+            .accessibilityIdentifier("mac-now-call-expand")
             Button(action: voice.onToggleMic) {
                 Image(systemName: presentation.micMuted ? "mic.slash.fill" : "mic.fill")
             }
@@ -70,7 +84,8 @@ struct MacNowCallControls: View {
                height: floating ? MacNowLayout.callBarSize.height : nil)
         .background(floating ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(HistoryLook.window))
         .background(JobLook.brass.opacity(floating ? 0.08 : 0))
-        .help(openHome == nil ? "" : "Open Speakeasy")
+        .help(floating ? "Expand call" : (openHome == nil ? "" : "Open Speakeasy"))
+        .accessibilityElement(children: .contain)   // its buttons keep their own identifiers
         .accessibilityIdentifier(floating ? "mac-now-call-bar" : "mac-now-call-controls")
     }
 }
@@ -102,6 +117,9 @@ struct MacNowPopover: View {
             HStack {
                 Text("Speakeasy").font(.headline)
                 Spacer()
+                // SPK-667: Settings one click away, like the iPhone's top line (not only under More).
+                Button { AppCommands.shared.openSettings() } label: { Image(systemName: "gearshape") }
+                    .help("Settings").accessibilityLabel("Settings").accessibilityIdentifier("mac-now-popover-settings")
                 Button(action: more) { Image(systemName: "ellipsis") }
                     .help("More options").accessibilityLabel("More options")
             }
