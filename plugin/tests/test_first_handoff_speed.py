@@ -47,6 +47,40 @@ def test_one_slow_word_cannot_overrun_the_search_budget(tmp_path, monkeypatch):
     assert found and found[0].conv.session_id  # still the recent chats, just without word scores
 
 
+def test_a_word_slow_in_sql_alone_also_stops_at_the_budget(tmp_path, monkeypatch):
+    """SPK-690: the same overrun with the slowness inside SQLite itself (a heavy subquery per row),
+    no Python in the query: the budget holds however the query got slow."""
+    db = workspace(tmp_path)
+    con = sqlite3.connect(db)
+    con.executemany("INSERT INTO messages (session_id, role, content, tool_calls, timestamp) VALUES (?,?,?,?,?)",
+                    [("s_trip", "user", f"[sam] lisbonish errand number {i}", None, time.time() - 100 - i)
+                     for i in range(400)])
+    con.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')")
+    con.commit()
+    con.close()
+    heavy = (" AND (WITH RECURSIVE c(x) AS (SELECT m.id UNION ALL SELECT x + 1 FROM c WHERE x < m.id + 300000)"
+             " SELECT count(*) FROM c) > 0")   # ~10-20 s for the one word, unbounded
+    monkeypatch.setattr(continuity, "_HUMAN", continuity._HUMAN + heavy)
+    monkeypatch.setattr(continuity, "SEARCH_BUDGET_S", 0.3)
+    started = time.monotonic()
+    found = continuity.conversations_with_context(db, "lisbonish")
+    took = time.monotonic() - started
+    assert took < 1.0, f"the search ran {took:.2f}s past a 0.3 s budget"
+    assert found
+
+
+def test_the_budget_is_disarmed_once_the_search_is_done(tmp_path):
+    """The deadline stop never reaches a query the connection runs after the word search."""
+    db = sqlite3.connect(":memory:")
+    budget = continuity._budgeted(db, time.monotonic() + 0.05)
+    budget.stop()
+    time.sleep(0.15)
+    slow = ("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300000) "
+            "SELECT count(*) FROM c")
+    assert db.execute(slow).fetchone()[0] == 300000   # neither stop fires after stop()
+    db.close()
+
+
 def test_the_call_start_read_is_reused_by_the_first_request(tmp_path, monkeypatch):
     """prepare() at call start does the request-independent reads; the request then only searches
     its words: no second chat-list read, no second window bisect, no snippet reads for the recent chats."""

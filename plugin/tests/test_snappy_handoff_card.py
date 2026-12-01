@@ -4,6 +4,7 @@ pre-routing checks run alongside routing, and every stage is logged. Invented da
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 import pytest
@@ -123,10 +124,15 @@ def test_routing_runs_alongside_the_quick_lanes_and_each_stage_is_logged(server,
     took = time.monotonic() - t0
     assert started and quick_started
     assert abs(started[0] - quick_started[0]) < 0.3     # side by side, not one after the other
-    assert took < 0.2 + 0.4 + 0.4, took                 # settle + max(quick, route), never the sum
     line = next(r.getMessage() for r in caplog.records if "handoff stages" in r.getMessage())
     for stage in ("settle=", "reuse=", "quick=", "candidates=", "route=", "total="):
         assert stage in line, line
+    # Settle + max(quick, route), never the sum. Judged on the stages as measured, not on the sleeps
+    # asked for: under nice on a busy Studio a 0.4 s sleep can take 0.6 s, which made a fixed 1.0 s
+    # bound (the serial sum of the requested sleeps) fail one run in three (SPK-690).
+    ms = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)ms", line)}
+    assert ms["total"] < ms["settle"] + ms["quick"] + ms["route"] - 250, line   # overlapped, not summed
+    assert took < 2.0, (took, line)
 
 
 def test_a_quick_answer_drops_the_routing_it_did_not_need(server, service, hermes, monkeypatch):
