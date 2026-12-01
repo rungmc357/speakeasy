@@ -76,6 +76,24 @@ def after_api_request(**kwargs: Any) -> None:
         logger.debug("speakeasy: context use not recorded", exc_info=True)
 
 
+def adopt(session_id: str, rec: dict[str, Any]) -> None:
+    """A record the gateway's hook made (SPK-682: the hook runs in the gateway, the store lives in the
+    server process): keep it like one made here."""
+    if not isinstance(session_id, str) or not session_id or not isinstance(rec, dict):
+        return
+    with _LOCK:
+        _MEM.pop(session_id, None)
+        _MEM[session_id] = dict(rec)
+        while len(_MEM) > MAX_SESSIONS:
+            _MEM.popitem(last=False)
+    sink = _SINK["record"]
+    if sink is not None:
+        try:
+            sink(session_id, dict(rec))
+        except Exception:
+            logger.debug("speakeasy: context use not recorded", exc_info=True)
+
+
 def latest(session_id: str | None) -> dict[str, Any] | None:
     """The newest record for one Hermes session (memory first, then the store), or None."""
     if not session_id:

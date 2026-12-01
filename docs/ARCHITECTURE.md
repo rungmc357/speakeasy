@@ -3,8 +3,15 @@
 Speakeasy lets someone talk to their own Hermes agent by voice from a Mac. Two parts:
 
 - `plugin/speakeasy/` — a Hermes plugin. It registers a gateway platform named `voice`. When the
-  gateway starts the platform, it starts the **Speakeasy server** on a daemon thread inside the
-  gateway process. The server is a small HTTP service bound to loopback only.
+  gateway starts the platform, it starts the **Speakeasy server** in its own process (`child.py`),
+  which the gateway watches and restarts if it dies (`connector.py`). The server is a small HTTP
+  service bound to loopback only. Its own process keeps it responsive when the gateway is busy
+  (chat platforms, cron and running agents share the gateway's one Python lock). The gateway keeps a
+  thin connector for what only it has: whether an agent turn is still running, the secret / sudo /
+  website-login prompts an agent turn waits on, and each model call's token count. The two talk over
+  a second loopback port with a random per-start token. `speakeasy.server_mode: inprocess` in
+  config.yaml keeps the server inside the gateway; the gateway also falls back to that on its own if
+  the server process can't start, and `GET /health` says which mode is running.
 - `mac/` — the Speakeasy Mac app (Swift). A floating voice panel, menu-bar item, global hotkey,
   and a Settings window. It talks only to the Speakeasy server with a revocable per-device token.
 
