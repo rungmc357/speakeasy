@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SpeakeasyClient
 import SpeakeasyCore
@@ -214,3 +215,4 @@ enum AX {
         return [node] + children.flatMap { descendants($0, depth: depth + 1) }
     }
 }
+#endif
