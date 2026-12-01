@@ -15,6 +15,7 @@ final class AppCommands: ObservableObject {
     var toggleCall: () -> Void = {}
     var show: (AppChrome.Place) -> Void = { _ in }
     var toggleExpandedCall: () -> Void = {}
+    var toggleWorkPanel: () -> Void = {}
     var showWindow: () -> Void = {}
     var checkForUpdates: () -> Void = {}
     var openSettings: () -> Void = { AppModel.shared.showSettings() }
@@ -46,6 +47,10 @@ struct SpeakeasyCommands: Commands {
             Button(actions.callExpanded ? "Collapse Call" : "Expand Call") { actions.toggleExpandedCall() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(!actions.callOpen || !actions.nowSupported)
+            // Geo 11-30: Work as a panel on the right of the main window.
+            Button("Show or Hide Work Panel") { actions.toggleWorkPanel() }
+                .keyboardShortcut("0", modifiers: [.command, .option])
+                .disabled(!actions.nowSupported)
             Divider()
         }
         CommandGroup(before: .windowList) {

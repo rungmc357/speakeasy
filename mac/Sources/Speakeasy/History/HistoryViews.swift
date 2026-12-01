@@ -123,52 +123,101 @@ struct HistoryRootView: View {
         }
     }
 
-    /// Something is open in the right-hand pane (otherwise it only says "Pick a session").
+    /// Something is open in the middle instead of Home (a chat, New chat, Scheduled, Board, Files).
     private var detailOpen: Bool {
         store.target != nil || store.showingSchedules || store.showingBoard || store.showingFiles
     }
+
+    /// The Work panel on the right (Geo 11-30: "maybe you have the ability to open a side panel on
+    /// the right side with your work"). Remembered.
+    @AppStorage("speakeasy.workPanel") private var workPanel = false
 
     private var divider: some View {
         Rectangle().fill(Color.adaptive(dark: Color.black.opacity(0.45), light: Color.black.opacity(0.08))).frame(width: 1)
     }
 
+    // Geo (11-30, "go back to the drawing board"): ONE thing in the middle at a time. Chats (and
+    // Scheduled, Board, Files) on the left; Home OR the chat you clicked fills the middle, with one
+    // message box; Back (or esc, or ⌘1) closes the chat and Home returns. Work is an optional panel on
+    // the right. Before, a clicked chat opened in a third column beside Home: two message boxes and
+    // no way to close it.
     private func columns(sidebar: Bool, width: CGFloat) -> some View {
-        HStack(spacing: 0) {
+        let panel = workPanel && store.nowSupported && MacNowLayout.workPanelFits(windowWidth: width, sidebar: sidebar)
+        return HStack(spacing: 0) {
             if sidebar {
                 HistorySidebar(store: store)
                     .frame(width: store.nowSupported ? 260 : HistoryLook.sidebarWidth)
                     .background(HistoryLook.sidebar)
                 divider
             }
-            let fills = MacNowLayout.homeFillsWindow(sidebar: sidebar, nowSupported: store.nowSupported, detailOpen: detailOpen)
-            if store.nowSupported {
-                MacNowColumn(now: MacNowModel.shared, store: store, voice: voice,
-                             earlier: sidebar ? nil : $earlierOpen)
-                    .frame(width: fills ? nil : sidebar ? 420 : MacNowLayout.nowWidth(windowWidth: width))
-                    .frame(maxWidth: fills ? .infinity : nil)
-                    .clipped()   // Home draws its own gradient (Mac matches iPhone)
-                if !fills { divider }
+            Group {
+                if detailOpen || !store.nowSupported {
+                    HistoryDetailPane(store: store, sidebar: sidebar, onBack: store.nowSupported ? { store.goHome() } : nil)
+                        .background(HistoryLook.window)
+                } else {
+                    MacNowColumn(now: MacNowModel.shared, store: store, voice: voice,
+                                 earlier: sidebar ? nil : $earlierOpen)
+                        .clipped()   // Home draws its own gradient (Mac matches iPhone)
+                }
             }
-            if !fills {
-                HistoryDetailPane(store: store)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(HistoryLook.window)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .topTrailing) {
+                if store.nowSupported {
+                    WorkPanelToggle(open: panel) { workPanel.toggle() }
+                        .padding(.top, 8).padding(.trailing, panel ? 10 : 12)
+                }
+            }
+            if panel {
+                divider
+                MacWorkPanel(now: MacNowModel.shared, store: store) { workPanel = false }
+                    .frame(width: MacNowLayout.workPanelWidth)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: panel)
+        .animation(.easeInOut(duration: 0.18), value: detailOpen)
         .ignoresSafeArea(.container, edges: .top)   // under the transparent title bar
         .foregroundStyle(.primary)
         .background(HistoryLook.window)
         .background(shortcuts)
         .onChange(of: store.revealChats) { _, _ in if store.nowSupported { earlierOpen = true } }
+        .onChange(of: store.toggleWorkPanel) { _, _ in workPanel.toggle() }
     }
 
-    /// ⌘F search (⌘N lives on the New chat button).
+    /// ⌘F search (⌘N lives on the New chat button); esc closes the open chat (back to Home).
     private var shortcuts: some View {
-        Button("") {
-            if store.nowSupported { earlierOpen = true }
-            store.focusSearch += 1
-        }.keyboardShortcut("f", modifiers: .command).opacity(0).allowsHitTesting(false)
-            .accessibilityHidden(true)
+        ZStack {
+            Button("") {
+                if store.nowSupported { earlierOpen = true }
+                store.focusSearch += 1
+            }.keyboardShortcut("f", modifiers: .command)
+            Button("") { if store.nowSupported, detailOpen, !store.voice.reviewing, !store.slashOpen { store.goHome() } }
+                .keyboardShortcut(.cancelAction)
+                .disabled(!(store.nowSupported && detailOpen) || store.voice.reviewing || store.slashOpen)
+        }
+        .opacity(0).allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The top-right button that opens and closes the Work panel.
+struct WorkPanelToggle: View {
+    var open: Bool
+    var action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "sidebar.right").font(.system(size: 13, weight: .medium))
+                .foregroundStyle(open ? Live.brassText : .secondary)
+                .frame(width: 30, height: 26)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hover || open ? Color.primary.opacity(0.07) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(open ? "Hide Work (⌥⌘0)" : "Show Work: running and waiting on you (⌥⌘0)")
+        .accessibilityLabel(open ? "Hide Work" : "Show Work")
+        .accessibilityIdentifier("work-panel-toggle")
     }
 }
 
@@ -190,6 +239,9 @@ struct HistorySidebar: View {
             header.padding(.top, 34).padding(.horizontal, 16)
             search.padding(.horizontal, 12).padding(.top, 12)
             filterRow.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 8)
+            if store.supported && store.nowSupported {
+                HomeSidebarRow(store: store, now: MacNowModel.shared).padding(.horizontal, 6).padding(.bottom, 6)
+            }
             if store.supported && store.schedulesSupported {
                 ScheduledSidebarRow(store: store, schedules: store.schedules).padding(.horizontal, 6).padding(.bottom, 6)
             }
@@ -226,7 +278,7 @@ struct HistorySidebar: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("Conversations").font(.system(size: 15, weight: .bold))
+            Text(store.nowSupported ? "Chats" : "Conversations").font(.system(size: 15, weight: .bold))
             Spacer()
             HistoryIconButton(symbol: "square.and.pencil", help: "New chat (⌘N)", prominent: store.target == .newChat) { store.newChat() }
                 .keyboardShortcut("n", modifiers: .command)
@@ -562,6 +614,10 @@ struct HistoryIconButton: View {
 
 struct HistoryDetailPane: View {
     @ObservedObject var store: HistoryStore
+    /// The sidebar is showing (the window buttons sit over it, not over this pane).
+    var sidebar = true
+    /// Geo 11-30: what's open in the middle closes back to Home (nil: no Home on this server).
+    var onBack: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -582,7 +638,25 @@ struct HistoryDetailPane: View {
             }
             }
         }
-        .overlay(alignment: .topTrailing) { agentInTitleBar }
+        .overlay(alignment: .top) { topBar }
+    }
+
+    /// Geo 11-30: a solid title-bar strip over the middle (the thread scrolls under it, never
+    /// under "‹ Home"), with Back at its left; the agent chip sits on it at the right.
+    @ViewBuilder private var topBar: some View {
+        if let onBack {
+            HStack(spacing: 0) {
+                HistoryBackButton(action: onBack)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, sidebar ? 14 : MacNowLayout.trafficLightInset)
+            .frame(height: 34)
+            .frame(maxWidth: .infinity)
+            .background(HistoryLook.window.opacity(0.97))
+            .overlay(alignment: .topTrailing) { agentInTitleBar }
+        } else {
+            agentInTitleBar.frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
 
     /// In the window's title bar: New chat's agent chip, or the agent a chat talks to.
@@ -592,7 +666,7 @@ struct HistoryDetailPane: View {
                 if store.showsAgentChip { AgentChip(store: store) }
                 else if case .session = store.target, let agent = store.openAgent { AgentBadge(agent: agent) }
             }
-            .padding(.top, 9).padding(.trailing, 16)
+            .padding(.top, 9).padding(.trailing, onBack == nil ? 16 : 56)   // clear of the Work button
         }
     }
 
@@ -1685,7 +1759,17 @@ struct HistoryComposer: View {
     var enabled: Bool
     /// New chat: sits in the middle of the page, no bar behind it.
     var inline = false
-    @FocusState private var focused: Bool
+    /// The words being typed (Geo 11-30, latency): observed here only.
+    @ObservedObject private var words: ComposerText
+    @ObservedObject private var tray: AttachmentTray
+    @State private var focused = false
+    @State private var focusToken = 0
+
+    init(store: HistoryStore, placeholder: String, enabled: Bool, inline: Bool = false) {
+        self.store = store; self.placeholder = placeholder; self.enabled = enabled; self.inline = inline
+        _words = ObservedObject(wrappedValue: store.composerText)
+        _tray = ObservedObject(wrappedValue: store.attachments)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1700,11 +1784,12 @@ struct HistoryComposer: View {
         .frame(maxWidth: .infinity)
         .background(inline ? Color.clear : HistoryLook.window.opacity(0.96))
         .overlay(alignment: .top) { if !inline { Rectangle().fill(Live.hairline).frame(height: 1) } }
-        .onChange(of: store.focusComposer) { _, _ in focused = true }
+        .onChange(of: store.focusComposer) { _, _ in focusToken += 1 }
+        .composerDrop(enabled: enabled) { tray.add($0) }
     }
 
     private var typing: some View {
-        let empty = TaskMessageRequest.clean(store.draft) == nil
+        let empty = words.isBlank && tray.isEmpty
         let reviewing = store.voice.reviewing
         return VStack(alignment: .leading, spacing: 7) {
             if let replying = store.replyingTo {
@@ -1734,30 +1819,39 @@ struct HistoryComposer: View {
             if store.slashOpen {
                 SlashSkillList(store: store).transition(.opacity.combined(with: .move(edge: .bottom)))
             }
+            AttachmentTrayRow(tray: tray)
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(placeholder, text: Binding(get: { store.draft }, set: { store.draft = $0 }), axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 13.5)).lineLimit(1...8)
-                    .focused($focused)
-                    .disabled(!enabled)
-                    .onSubmit { store.send() }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                HStack(alignment: .bottom, spacing: 2) {
+                    Button { tray.choose() } label: {
+                        Image(systemName: "plus").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28).contentShape(Circle())
+                    }
+                    .buttonStyle(.plain).help("Attach a picture or document (or drop one here, or paste ⌘V)")
+                    .accessibilityLabel("Attach").accessibilityIdentifier("history-attach")
+                    .disabled(!enabled || reviewing)
+                    .padding(.bottom, 6)
+                    MacComposerField(text: words, placeholder: tray.isEmpty ? placeholder : "Add a message, or just send",
+                                     enabled: enabled, focusToken: focusToken, identifier: "history-composer",
+                                     onSubmit: { store.send() }, onFiles: { tray.add($0) },
+                                     onKey: { key in
+                                         guard store.slashOpen else { return false }
+                                         switch key {
+                                         case .up: store.slash.move(-1)
+                                         case .down: store.slash.move(1)
+                                         case .escape: store.slash.dismiss()
+                                         case .tab: if let skill = store.slash.highlightedSkill { store.pickSkill(skill) }
+                                         }
+                                         return true
+                                     },
+                                     onFocus: { focused = $0 })
+                        .padding(.vertical, 11)
+                }
+                    .padding(.leading, 6).padding(.trailing, 14)
                     .frame(minHeight: 40)
                     .background(RoundedRectangle(cornerRadius: 20, style: .circular).fill(reviewing ? Live.brass.opacity(0.08) : HistoryLook.field))
                     .overlay(RoundedRectangle(cornerRadius: 20, style: .circular)
                         .strokeBorder(reviewing ? Live.brass.opacity(0.5) : focused ? Live.brass.opacity(0.5) : Live.hairline,
                                       lineWidth: focused || reviewing ? 1 : 0.5))
-                    .accessibilityIdentifier("history-composer")
-                    .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape]) { press in
-                        guard store.slashOpen else { return .ignored }
-                        switch press.key {
-                        case .upArrow: store.slash.move(-1)
-                        case .downArrow: store.slash.move(1)
-                        case .escape: store.slash.dismiss()
-                        default: if let skill = store.slash.highlightedSkill { store.pickSkill(skill) }
-                        }
-                        return .handled
-                    }
-                    .onChange(of: store.draft) { _, new in store.slash.update(text: store.skillsSupported ? new : "") }
                 if store.voice.micVisible && (empty || reviewing) {
                     circle(reviewing ? "arrow.counterclockwise" : "mic.fill",
                            help: reviewing ? "Record again" : "Record a voice message",

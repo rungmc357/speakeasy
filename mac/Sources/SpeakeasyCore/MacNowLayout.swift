@@ -19,6 +19,14 @@ public enum MacNowLayout {
         nowSupported && !sidebar && !detailOpen
     }
 
+    /// Geo 11-30: the Work panel on the right, beside whatever is in the middle.
+    public static let workPanelWidth: Double = 340
+    /// The middle keeps at least a readable column (a chat's 480 pt) beside the panel; a narrower
+    /// window hides the panel until it's wide enough again (the choice is kept).
+    public static func workPanelFits(windowWidth: Double, sidebar: Bool) -> Bool {
+        windowWidth - (sidebar ? 261 : 0) - workPanelWidth - 1 >= 480
+    }
+
     /// SPK-535: the narrow window's top row (Earlier and the work pill) starts after the window's
     /// close, minimise and zoom buttons, so neither sits under them.
     public static let trafficLightInset: Double = 78

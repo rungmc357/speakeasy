@@ -13,7 +13,16 @@ import UniformTypeIdentifiers
 final class MacHomeComposerModel: ObservableObject {
     static let shared = MacHomeComposerModel(now: .shared)
 
-    @Published var draft = "" { didSet { if keeps, draft != oldValue { Kept.saveDraft(draft) } } }
+    /// The words (Geo 11-30, latency): typing changes only this box, which the composer bar alone
+    /// observes, so Home's thread and widgets don't redraw per keystroke.
+    let words = ComposerText()
+    var draft: String {
+        get { words.text }
+        set { if words.text != newValue { words.text = newValue } }
+    }
+    private func wireWords() {
+        words.changed = { [weak self] text in if self?.keeps == true { Kept.saveDraft(text) } }
+    }
     /// Bumped to put the cursor in the field (a "Try asking" chip filled it).
     @Published private(set) var focusToken = 0
     @Published private(set) var sending = false
@@ -157,7 +166,7 @@ final class MacHomeComposerModel: ObservableObject {
     /// Screenshots: nothing leaves the Mac; sending only adds the working card.
     var demo = false
 
-    init(now: MacNowModel) { self.now = now }
+    init(now: MacNowModel) { self.now = now; wireWords() }
     convenience init() { self.init(now: .shared) }
 
     var recording: Bool { recordingSince != nil || asking }
@@ -403,7 +412,14 @@ private struct MacHomeBottomBarLive: View {
 struct MacHomeComposerBar: View {
     @ObservedObject var model: MacHomeComposerModel
     var onCall: (() -> Void)?
-    @FocusState private var focused: Bool
+    /// The words only (Geo 11-30, latency).
+    @ObservedObject private var words: ComposerText
+    @State private var focused = false
+
+    init(model: MacHomeComposerModel, onCall: (() -> Void)?) {
+        self.model = model; self.onCall = onCall
+        _words = ObservedObject(wrappedValue: model.words)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -430,6 +446,9 @@ struct MacHomeComposerBar: View {
                     HStack(spacing: 8) {
                         if let data = pick.encoded?.videoPoster, let image = NSImage(data: data) {
                             Image(nsImage: image).resizable().scaledToFit().frame(width: 52, height: 36)
+                        } else if let image = NSImage(contentsOf: pick.url) {
+                            Image(nsImage: image).resizable().scaledToFill().frame(width: 52, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         } else { Image(systemName: "doc").frame(width: 52, height: 36) }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(pick.url.lastPathComponent).font(.caption).lineLimit(1)
@@ -469,24 +488,24 @@ struct MacHomeComposerBar: View {
         }
         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
         .task { await model.loadHomeModel() }
-        .onChange(of: model.focusToken) { _, _ in focused = true }
-        .dropDestination(for: URL.self) { urls, _ in model.addFiles(urls); return !urls.isEmpty }
+        .onChange(of: model.focusToken) { _, _ in focusToken += 1 }
+        .composerDrop(enabled: !model.sending) { model.addFiles($0) }
     }
+    @State private var focusToken = 0
 
     /// Something to send: words or a picked file.
-    private var composing: Bool { TaskMessageRequest.clean(model.draft) != nil || !model.picks.isEmpty }
+    private var composing: Bool { !words.isBlank || !model.picks.isEmpty }
 
     private var typing: some View {
         HStack(alignment: .bottom, spacing: 4) {
             inner("plus", help: "Attach a clip, picture or document") { model.chooseFiles() }
                 .disabled(model.sending).accessibilityIdentifier("mac-home-attach")
-            TextField(model.picks.isEmpty ? "Ask Hermes" : "Add a caption or ask about the clip", text: $model.draft, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...6)
-                .focused($focused)
-                .onSubmit { model.send() }
-                .padding(.vertical, 11)
+            MacComposerField(text: words, placeholder: model.picks.isEmpty ? "Ask Hermes" : "Add a caption or ask about the clip",
+                             font: .systemFont(ofSize: 14), maxLines: 6, enabled: true, focusToken: focusToken,
+                             identifier: "mac-home-composer", onSubmit: { model.send() },
+                             onFiles: { model.addFiles($0) }, onFocus: { focused = $0 })
+                .padding(.vertical, 13)
                 .frame(minHeight: 44)
-                .accessibilityIdentifier("mac-home-composer")
             if model.voiceNotesSupported && !composing {
                 inner("mic", help: "Record a voice message") { model.tapMic() }
                     .accessibilityIdentifier("mac-home-mic")
