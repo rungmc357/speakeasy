@@ -35,6 +35,7 @@ from .devices import client_label
 from .duck import Ducker
 from . import home_control as home_control_mod
 from . import instant as instant_mod
+from . import instructions as instructions_mod
 from . import fence as fence_mod
 from . import jev as jev_mod
 from . import receipts
@@ -4729,11 +4730,18 @@ class SidebandWorker:
         if router.quick_intent(request, tasks, self.replied_task) is not None:
             return False  # a status question, a yes to an offer, a repeat: not a lookup
         started = time.monotonic()
+        # SPK-644: the user's own standing instructions ("always answer in Spanish") reach the quick
+        # answer too, not only full jobs. An instant answer is a fixed English template: restyled first.
+        home = getattr(self.rt, "hermes_home", None)
+        extra = str((self.rt.settings() or {}).get("instructions_extra") or "")
+        told = instructions_mod.prompt_block(home, extra)
         spoken = await asyncio.to_thread(instant_mod.answer, request)
         shown: list[dict[str, Any]] = []
         if spoken:
             card = await asyncio.to_thread(instant_mod.view, request)
             shown = views_mod.clean_all([card]) if card else []
+            if told and instructions_mod.language(home, extra):
+                spoken = await asyncio.to_thread(quick_mod.restyle, spoken, told)
         if not spoken:
             provider = fast.get("jev") or ""
             if not provider and (tasks or not quick_mod.QUESTION.search(request)):
@@ -4758,7 +4766,7 @@ class SidebandWorker:
                     results = await lookup
                 except Exception:
                     results = []
-                spoken = await asyncio.to_thread(quick_mod.answer, request, today, None, None, results)
+                spoken = await asyncio.to_thread(quick_mod.answer, request, today, None, None, results, told)
                 if spoken:
                     shown = quick_mod.views_in(results)
         if not spoken:

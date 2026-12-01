@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 final class MacHomeComposerModel: ObservableObject {
     static let shared = MacHomeComposerModel(now: .shared)
 
-    @Published var draft = ""
+    @Published var draft = "" { didSet { if keeps, draft != oldValue { Kept.saveDraft(draft) } } }
     /// Bumped to put the cursor in the field (a "Try asking" chip filled it).
     @Published private(set) var focusToken = 0
     @Published private(set) var sending = false
@@ -22,6 +22,8 @@ final class MacHomeComposerModel: ObservableObject {
     /// Why the last send didn't go (the words are back in the field; a voice message can be retried).
     @Published var notice: String?
     @Published private(set) var failedClip: Clip?
+    /// `failedClip` was never sent: the window closed or the app quit while it was recording (SPK-670).
+    @Published private(set) var clipHeld = false
     /// Recording a voice message: when it started (nil = not recording). `asking` = waiting on the mic prompt.
     @Published private(set) var recordingSince: Date?
     @Published private(set) var asking = false
@@ -165,7 +167,7 @@ final class MacHomeComposerModel: ObservableObject {
     /// A "Try asking" chip: the words go in the field; nothing is sent until Send.
     func fill(_ text: String) {
         draft = text
-        notice = nil
+        if !clipHeld { notice = nil }   // SPK-670: a kept voice message stays offered
         focusToken += 1
     }
 
@@ -177,7 +179,7 @@ final class MacHomeComposerModel: ObservableObject {
         sendID = clientID; lastSentText = clean
         let attachments = picks.compactMap(\.serverID)
         let title = String((clean.isEmpty ? "Review attached media" : clean).prefix(80))
-        notice = nil
+        if !clipHeld { notice = nil }   // SPK-670: a kept voice message stays offered
         draft = ""
         sentCount += 1
         if homeChat && !demo {
@@ -227,7 +229,7 @@ final class MacHomeComposerModel: ObservableObject {
 
     func tapMic() {
         guard voiceNotesSupported, !recording, !sending else { return }
-        notice = nil
+        if !clipHeld { notice = nil }   // SPK-670: a kept voice message stays offered
         asking = true
         recorder.authorizeMic { [weak self] granted in
             guard let self, self.asking else { return }
@@ -267,8 +269,12 @@ final class MacHomeComposerModel: ObservableObject {
 
     func sendVoiceNote(_ clip: Clip) {
         guard !sending else { return }
-        failedClip = nil
-        notice = nil
+        // A new recording sent while an older one is kept leaves the kept one offered (SPK-670).
+        if !clipHeld || failedClip?.id == clip.id {
+            failedClip = nil
+            notice = nil
+            if clipHeld { clipHeld = false; if keeps { Kept.saveClip(nil) } }
+        }
         VoiceClipStore.save(clip.id, audio: clip.audio,
                             meta: .init(duration: clip.duration, levels: VoiceClipStore.bars(clip.levels)))
         now.addPending(id: clip.id, title: "Voice message")
@@ -294,7 +300,65 @@ final class MacHomeComposerModel: ObservableObject {
     }
 
     func retryVoiceNote() { if let clip = failedClip { sendVoiceNote(clip) } }
-    func clearNotice() { notice = nil; failedClip = nil }
+    func clearNotice() {
+        notice = nil; failedClip = nil
+        if clipHeld { clipHeld = false; if keeps { Kept.saveClip(nil) } }
+    }
+
+    // MARK: Keeping what you haven't sent (SPK-670)
+
+    static let heldText = "Your voice message wasn't sent: the window closed while you were recording."
+
+    /// The window closed (⌘W, the red button) or the app quit while recording: stop the mic and keep
+    /// the clip, unsent, with Play, Send and ✕. Nothing is thrown away and nothing goes out unasked
+    /// (the iPhone keeps an unsent draft the same way). Typed words simply stay in the field.
+    func holdRecording() {
+        asking = false
+        guard recordingSince != nil else { return }
+        recordingSince = nil
+        level = 0
+        guard let clip = recorder.finishClip(), clip.duration >= 0.4 else { return }
+        hold(Clip(id: UUID().uuidString, audio: clip.audio, duration: clip.duration, levels: clip.levels))
+    }
+
+    private func hold(_ clip: Clip) {
+        VoiceClipStore.save(clip.id, audio: clip.audio,
+                            meta: .init(duration: clip.duration, levels: VoiceClipStore.bars(clip.levels)))
+        failedClip = clip
+        clipHeld = true
+        notice = Self.heldText
+        if keeps { Kept.saveClip(clip) }
+    }
+
+    /// The app's own composer remembers its draft and a held clip across quitting; screenshots and
+    /// smokes never touch this Mac's saved draft.
+    private(set) var keeps = false
+    func keepAcrossLaunches(_ defaults: UserDefaults = .standard) {
+        Kept.defaults = defaults
+        keeps = true
+        if draft.isEmpty, let saved = Kept.draft() { draft = saved }
+        if failedClip == nil, let clip = Kept.clip() { failedClip = clip; clipHeld = true; notice = Self.heldText }
+    }
+
+    enum Kept {
+        static var defaults = UserDefaults.standard
+        static let draftKey = "SpeakeasyHomeDraft"
+        static let clipKey = "SpeakeasyHomeHeldClip"
+        static func saveDraft(_ text: String) {
+            if text.isEmpty { defaults.removeObject(forKey: draftKey) } else { defaults.set(text, forKey: draftKey) }
+        }
+        static func draft() -> String? { defaults.string(forKey: draftKey).flatMap { $0.isEmpty ? nil : $0 } }
+        static func saveClip(_ clip: Clip?) {
+            guard let clip else { defaults.removeObject(forKey: clipKey); return }
+            defaults.set(["id": clip.id, "duration": clip.duration] as [String: Any], forKey: clipKey)
+        }
+        /// The held clip, if its recording is still on disk.
+        static func clip() -> Clip? {
+            guard let d = defaults.dictionary(forKey: clipKey), let id = d["id"] as? String,
+                  let duration = d["duration"] as? Double, let audio = VoiceClipStore.audio(id) else { return nil }
+            return Clip(id: id, audio: audio, duration: duration, levels: VoiceClipStore.meta(id)?.levels ?? [])
+        }
+    }
 
     #if DEBUG
     /// Screenshots: a voice message recording for `seconds`.
@@ -350,9 +414,12 @@ struct MacHomeComposerBar: View {
                     Text(notice).font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.85))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    if model.failedClip != nil {
-                        Button("Retry") { model.retryVoiceNote() }
+                    if let clip = model.failedClip {
+                        // SPK-670: a clip kept unsent can be heard before it's sent.
+                        if model.clipHeld { MacHeldClipPlay(id: clip.id) }
+                        Button(model.clipHeld ? "Send" : "Retry") { model.retryVoiceNote() }
                             .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Live.brassText)
+                            .accessibilityIdentifier(model.clipHeld ? "mac-home-held-send" : "mac-home-retry")
                     }
                     Button { model.clearNotice() } label: { Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold)) }
                         .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
@@ -450,6 +517,7 @@ struct MacHomeComposerBar: View {
                     TimelineView(.periodic(from: since, by: 1)) { ctx in
                         Text(VoiceMessageFlow.clock(ctx.date.timeIntervalSince(since)))
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundStyle(Live.red)
+                            .lineLimit(1).fixedSize()
                     }
                 } else {
                     Text("Waiting").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
@@ -568,5 +636,21 @@ enum HomeSuggestions {
     static func today(_ date: Date = Date(), count: Int = 3) -> [String] {
         let day = Calendar.current.ordinality(of: .day, in: .era, for: date) ?? 0
         return (0..<count).map { all[(day * count + $0) % all.count] }
+    }
+}
+
+/// Play / stop for a voice message kept unsent (SPK-670).
+private struct MacHeldClipPlay: View {
+    let id: String
+    @ObservedObject private var player = VoiceClipPlayer.shared
+    var body: some View {
+        let playing = player.playing == id
+        Button { player.toggle(id) } label: {
+            Image(systemName: playing ? "stop.fill" : "play.fill").font(.system(size: 10, weight: .bold))
+        }
+        .buttonStyle(.plain).foregroundStyle(Live.brassText)
+        .help(playing ? "Stop" : "Play")
+        .accessibilityLabel(playing ? "Stop" : "Play the voice message")
+        .accessibilityIdentifier("mac-home-held-play")
     }
 }

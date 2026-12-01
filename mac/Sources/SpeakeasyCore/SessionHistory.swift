@@ -592,6 +592,14 @@ public struct HistoryConversation: Equatable, Sendable {
         return open.first.map { [$0] } ?? []
     }
     public var isWorking: Bool { state == .running }
+    /// Still going in any form: the session's own turn, or a task of this chat that hasn't finished.
+    /// The chat's work rows read live off this, so a task still running in a chat whose turn has
+    /// ended never shows its work as done (Geo, 11-30: "How I did it" before any answer).
+    public var workInFlight: Bool {
+        isWorking || jobs.contains {
+            !SessionTaskLayout.finishedStates.contains($0.status) && ReplyWorkLayout.represents($0, in: self)
+        }
+    }
 
     public static func path(_ sessionID: String, before: Int? = nil) -> String {
         let id = sessionID.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? sessionID

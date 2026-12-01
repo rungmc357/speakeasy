@@ -73,9 +73,12 @@ def search(query: str, limit: int = SEARCH_RESULTS) -> list[dict[str, str]]:
             for w in web[:limit] if isinstance(w, dict)]
 
 
-def answer_messages(question: str, results: list[dict[str, str]], today: str) -> list[dict[str, str]]:
+def answer_messages(question: str, results: list[dict[str, str]], today: str,
+                    instructions: str = "") -> list[dict[str, str]]:
+    """``instructions``: the user's own standing instructions block (instructions.prompt_block), so a
+    quick answer follows "always answer in Spanish" like a full job does (SPK-644)."""
     lines = "\n".join(f"- {r['title']}: {r['text']}" for r in results)
-    return [{"role": "system", "content": SYSTEM},
+    return [{"role": "system", "content": SYSTEM + (instructions or "")},
             {"role": "user", "content": f"Today is {today}. Question: {question[:400]}\nResults:\n{lines}"}]
 
 
@@ -93,6 +96,60 @@ def facts(question: str, home_place: str = "") -> list[dict[str, Any]]:
     return scores.facts(question) or weather.facts(question, home_place) or search(question)
 
 
+# Where a quick answer came from, for its label on Home ("Quick · from the web"). SPK-644.
+SOURCE_WEB, SOURCE_PRICES, SOURCE_SCORES, SOURCE_WEATHER, SOURCE_COMPUTED = (
+    "web", "prices", "scores", "weather", "computed")
+SOURCE_WORDS = {SOURCE_WEB: "from the web", SOURCE_PRICES: "live prices", SOURCE_SCORES: "live scores",
+                SOURCE_WEATHER: "from the weather feed", SOURCE_COMPUTED: "worked out here"}
+
+
+def sourced_facts(question: str, home_place: str = "") -> tuple[list[dict[str, Any]], str]:
+    """``facts`` plus which source answered (``SOURCE_*``), same order and same rules."""
+    from . import markets, scores, weather
+    quote = markets.card(question)
+    if quote:
+        found = markets.facts_from(quote)
+        found[0]["view"] = quote
+        return found, SOURCE_PRICES
+    if markets.is_price_question(question):
+        return [], SOURCE_PRICES
+    got = scores.facts(question)
+    if got:
+        return got, SOURCE_SCORES
+    got = weather.facts(question, home_place)
+    if got:
+        return got, SOURCE_WEATHER
+    return search(question), SOURCE_WEB
+
+
+def label(source: str) -> str:
+    """The quiet line under a quick answer: "Quick · from the web"."""
+    return "Quick · " + SOURCE_WORDS.get(source, SOURCE_WORDS[SOURCE_WEB])
+
+
+RESTYLE = ("Rewrite this short answer so it follows the user's own instructions below (their language above all). "
+           "Keep every fact, number and name exactly; one or two short plain sentences, no markdown. Reply with the "
+           "rewritten answer only.")
+
+
+def restyle(text: str, instructions: str, writer: Callable[[list[dict[str, str]]], str | None] | None = None) -> str:
+    """An answer built from a fixed English template (the instant clock/date/math answer) rewritten to
+    the user's instructions, e.g. in Spanish. The original text when there are none or the call fails."""
+    if not instructions or not text:
+        return text
+    if writer is None:
+        from .router import aux_call
+        writer = lambda m: aux_call(m, ANSWER_TIMEOUT_S, 160)  # noqa: E731
+    try:
+        got = writer([{"role": "system", "content": RESTYLE + instructions},
+                      {"role": "user", "content": text[:400]}])
+    except Exception as exc:
+        logger.info("speakeasy: quick answer kept as written (%s)", type(exc).__name__)
+        return text
+    got = " ".join(str(got or "").split()).strip()
+    return got if got and len(got) <= 500 and "*" not in got else text
+
+
 def views_in(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     from . import views
     return views.clean_all([r["view"] for r in results if isinstance(r, dict) and isinstance(r.get("view"), dict)])
@@ -100,7 +157,7 @@ def views_in(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def answer(question: str, today: str, searcher: Callable[[str], list[dict[str, str]]] | None = None,
            writer: Callable[[list[dict[str, str]]], str | None] | None = None,
-           results: list[dict[str, str]] | None = None) -> str | None:
+           results: list[dict[str, str]] | None = None, instructions: str = "") -> str | None:
     """A one-or-two-sentence spoken answer, or None (then Hermes takes it). ``results`` lets a caller
     fetch the facts in parallel with routing and hand them in."""
     if not eligible(question):
@@ -113,7 +170,7 @@ def answer(question: str, today: str, searcher: Callable[[str], list[dict[str, s
         from .router import aux_call
         writer = lambda m: aux_call(m, ANSWER_TIMEOUT_S, 160)  # noqa: E731
     try:
-        text = writer(answer_messages(question, results, today))
+        text = writer(answer_messages(question, results, today, instructions))
     except Exception as exc:
         logger.info("speakeasy: quick answer unavailable (%s)", type(exc).__name__)
         return None

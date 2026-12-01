@@ -51,6 +51,26 @@ final class ReplyWorkTests: XCTestCase {
         XCTAssertEqual(work.line, "Reading the saved result")
         XCTAssertFalse(try XCTUnwrap(done[1].work).running)
     }
+    func testOnlyWorkFollowedByAnAnswerIsAnswered() throws {
+        // Geo, 11-30: "How I did it" showed before any response. Work with no answer after it (the
+        // turn still going, a task still running, or a new ask that interrupted it) is not answered.
+        let done = ReplyWorkLayout.rows(exchange)
+        XCTAssertTrue(try XCTUnwrap(done[1].work).answered)
+        let pending = ReplyWorkLayout.rows(Array(exchange.dropLast()))
+        XCTAssertFalse(try XCTUnwrap(pending.last?.work).answered)
+        let interrupted = ReplyWorkLayout.rows(Array(exchange.dropLast()) + [.init(id: "u2", kind: .user, text: "Stop")])
+        XCTAssertFalse(try XCTUnwrap(interrupted.first { $0.work != nil }?.work).answered)
+    }
+    func testRunningTaskKeepsTheChatsWorkLive() throws {
+        var job = try XCTUnwrap(WorkInfo(json: ["run_id": "r", "status": "running"]))
+        var c = HistoryConversation(id: "s", title: "Build report", source: "speakeasy", sourceLabel: "Speakeasy",
+                                    entries: Array(exchange.dropLast()), jobs: [job])
+        XCTAssertFalse(c.isWorking)
+        XCTAssertTrue(c.workInFlight)
+        XCTAssertTrue(try XCTUnwrap(ReplyWorkLayout.rows(c.entries, running: c.workInFlight).last?.work).running)
+        job.status = "completed"; c.jobs = [job]
+        XCTAssertFalse(c.workInFlight)
+    }
     func testFailedReplyNotRecoveredToolControlsWarning() throws {
         let rows = ReplyWorkLayout.rows(Array(exchange.dropLast()), failed: true)
         XCTAssertTrue(try XCTUnwrap(rows.last?.work).failed)

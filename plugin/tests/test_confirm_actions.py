@@ -162,3 +162,31 @@ def test_money_public_and_delete_wait_for_decision(tmp_path, monkeypatch):
         assert len(starts) == before
         VoiceService.card_action(svc, "run_card", {"view": 0, "action": "approve", "value": card["sha256"]})
         assert len(starts) == before + 1
+
+
+def test_home_line_and_run_stamp_follow_the_approval(tmp_path, monkeypatch):
+    """The Roborock order (Nov 30): it went through, but Home kept the Buy preview and its
+    "awaiting approval" line. Each move of the card stamps the run, and the line says what happened."""
+    svc, view, starts = service(tmp_path, monkeypatch)
+    svc.store._db.execute("ALTER TABLE runs ADD COLUMN updated REAL")
+    svc.store._db.execute("UPDATE runs SET updated=1")
+    stamps = []
+    svc.agent.events = lambda run, cb: (stamps.append(svc.store._db.execute("SELECT updated FROM runs").fetchone()[0]),
+                                        cb({"event": "run.completed", "output": receipt(view)}))
+    assert C.line(svc.store.run_result("run_card")[1]) is None, "still waiting: the headline stays"
+    A.decide(svc, "run_card", 0, view["sha256"], "approve")
+    assert stamps and stamps[0] > 1, "Approved moved the run"
+    after = svc.store._db.execute("SELECT updated FROM runs").fetchone()[0]
+    assert after >= stamps[0], "the receipt moved it again"
+    assert C.line(svc.store.run_result("run_card")[1]) == "Order confirmed · #EXAMPLE-001"
+
+
+def test_home_line_for_each_settled_state():
+    def card(**kw):
+        return {"views": [{"kind": "stats"}, {"kind": "confirm", **kw}]}
+    assert C.line(card(state="pending")) is None
+    assert C.line(card(state="approved")) == "Approved. Waiting for the confirmation."
+    assert C.line(card(state="cancelled")) == "Cancelled."
+    assert C.line(card(state="unverified", error="No confirmed receipt yet.")) == "No confirmed receipt yet."
+    assert C.line(card(state="done", receipt={"summary": "Ordered #KVQ", "reference": "KVQ"})) == "Ordered #KVQ"
+    assert C.line({"views": [{"kind": "stats"}]}) is None and C.line(None) is None
