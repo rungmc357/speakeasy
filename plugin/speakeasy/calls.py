@@ -6382,7 +6382,7 @@ class SidebandWorker:
             self.store.hide_key(idem)
         self.publish()
         if joins is None and voice_id is None:  # a split request's parts share one spoken note
-            await self.quiet("continuing:" + delegation_id, delegation_id, P.continuing_in_note(where))
+            await self.quiet("continuing:" + delegation_id, delegation_id, P.continuing_in_note(where, conv.spoken))
         if joins is None:
             self.handoff_at.pop(delegation_id, None)
         # Taken now, while it's what the user was looking at, even if this turn waits for another.

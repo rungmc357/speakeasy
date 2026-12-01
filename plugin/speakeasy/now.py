@@ -806,6 +806,7 @@ class NowModel:
                 continue
             base = {"id": f"s:{sid}", "session_id": sid, "title": _clip(s.get("title"), TITLE_CHARS),
                     "source": s.get("source"), "source_label": s.get("source_label"),
+                    **{k: s[k] for k in ("place_name", "place_detail", "platform") if s.get(k)},   # SPK-642
                     "updated_at": s.get("last_activity"), "started_at": s.get("last_activity"), "unread": False}
             if s.get("state") == "running":
                 line = self._session_line(sid) if lines_left > 0 else None
