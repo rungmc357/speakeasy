@@ -99,7 +99,7 @@ extension View {
     }
 }
 
-/// A plain sentence-case section title (\u{201C}Projects\u{201D}, \u{201C}Today\u{201D}).
+/// A plain sentence-case section title (\u{201C}Today\u{201D}).
 struct SidebarSectionTitle: View {
     var title: String
     var body: some View {
@@ -189,9 +189,6 @@ struct HistorySidebar: View {
             header.padding(.top, 34).padding(.horizontal, 16)
             search.padding(.horizontal, 12).padding(.top, 12)
             filterRow.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 8)
-            if store.supported {
-                MacProjectsSidebarSection(store: store, projects: store.projects, part: .home).padding(.horizontal, 6).padding(.bottom, 6)
-            }
             if store.supported && store.schedulesSupported {
                 ScheduledSidebarRow(store: store, schedules: store.schedules).padding(.horizontal, 6).padding(.bottom, 6)
             }
@@ -200,9 +197,6 @@ struct HistorySidebar: View {
             }
             if store.supported && store.filesSupported {
                 FilesSidebarRow(store: store, files: store.files).padding(.horizontal, 6).padding(.bottom, 6)
-            }
-            if store.supported {
-                MacProjectsSidebarSection(store: store, projects: store.projects).padding(.horizontal, 6).padding(.bottom, 6)
             }
             if !store.supported { updateNote } else { listBody }
         }
