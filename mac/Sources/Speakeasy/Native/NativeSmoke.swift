@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import AVFoundation
 import Foundation
@@ -333,3 +334,4 @@ enum PreviewFixtures {
         return (s, name == "expanded" || name == "tasklist" || name == "products" || name == "image")
     }
 }
+#endif

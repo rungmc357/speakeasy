@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import ApplicationServices
 import SwiftUI
@@ -73,3 +74,4 @@ enum ReplyWorkCheck {
         return [node] + children.flatMap { descendants($0, depth: depth + 1) }
     }
 }
+#endif

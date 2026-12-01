@@ -35,8 +35,6 @@ final class MacHomeComposerModel: ObservableObject {
     /// Home's model menu (plugins with `work` in `/voice/home/model`): the model jobs from Home run
     /// on, and the chat's own model as a secondary choice.
     @Published var homeModel: HomeModelStatus?
-    /// The window's projects (set by the app; the chip hides without them).
-    var projects: ProjectsModel?
 
     /// The profile Home's title line names (the iPhone's top line); "Hermes" until the server says.
     @Published var profileName = "Hermes"

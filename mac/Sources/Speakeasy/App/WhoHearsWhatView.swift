@@ -98,6 +98,7 @@ struct WhoHearsWhatSheet: View {
     }
 }
 
+#if DEBUG
 /// `Speakeasy --privacy-shots <dir>`: the onboarding step and the Settings sheet with invented
 /// settings, light and dark, as PNGs. Development only; no server.
 @MainActor
@@ -160,3 +161,4 @@ enum WhoHearsWhatSnapshot {
         }
     }
 }
+#endif

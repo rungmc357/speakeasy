@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 import SpeakeasyCore
@@ -1619,3 +1620,4 @@ enum PanelSmoke {
         if condition { log.append("PASS " + label) } else { fail(label) }
     }
 }
+#endif

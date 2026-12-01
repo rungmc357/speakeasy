@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import SpeakeasyCore
 import SpeakeasyClient
@@ -54,3 +55,4 @@ enum RelaySmoke {
         }
     }
 }
+#endif

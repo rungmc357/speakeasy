@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SpeakeasyCore
 import SpeakeasyClient
@@ -417,3 +418,4 @@ struct ChromeSmoke {
     /// Home's invented demo (MacDemoNow): the work strip and this call's cards have something to show.
     static var demoHome: NowHome { MacDemoNow.home() }
 }
+#endif
