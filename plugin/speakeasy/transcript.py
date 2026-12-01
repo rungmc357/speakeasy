@@ -49,16 +49,14 @@ class Fragments(deque):
             self.append(item)
 
     def append(self, fragment: dict[str, Any]) -> None:  # type: ignore[override]
+        super().append(fragment)
         speaker, text = fragment.get("speaker"), fragment.get("text") or ""
         same = bool(self.turns) and self.turns[-1]["speaker"] == speaker
         new_line = bool(fragment.get("line"))
         if same and new_line and text and not text[:1].isspace():
             last = self.turns[-1]["pieces"][-1][1] if self.turns[-1]["pieces"] else ""
             if last and not last[-1:].isspace():
-                # A separate whole line after this speaker's last one: never glued to it.
-                text = " " + text
-                fragment = {**fragment, "text": text}
-        super().append(fragment)
+                text = " " + text  # a separate whole line after this speaker's last one: never glued
         if same and not (new_line and speaker == "assistant"):
             self.turns[-1]["pieces"].append((piece_ms(fragment), text))
         else:
@@ -68,6 +66,17 @@ class Fragments(deque):
         while self.chars > self.log_chars and len(self.turns) > 1:
             old = self.turns.pop(0)
             self.chars -= sum(len(t) for _, t in old["pieces"])
+
+
+def joined(fragments: Iterable[dict[str, Any]]) -> str:
+    """The text of ``fragments`` run together, a space between whole lines (SPK-689)."""
+    out = ""
+    for f in fragments:
+        text = f.get("text") or ""
+        if f.get("line") and out and text and not out[-1:].isspace() and not text[:1].isspace():
+            out += " "
+        out += text
+    return out
 
 
 def turn_log(fragments: Any) -> list[dict[str, Any]]:

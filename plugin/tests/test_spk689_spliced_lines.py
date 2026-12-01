@@ -118,6 +118,9 @@ def test_word_by_word_pieces_still_join_into_one_line():
     assert [t["text"] for t in transcript.spoken_turns(log)] == [ASK, "Looking into it.", "Got it."]
     # Re-joined from a plain deque (some callers keep one), the same turns come back.
     assert [t["text"] for t in transcript.spoken_turns(list(log))] == [ASK, "Looking into it.", "Got it."]
+    # The live checks that read what the voice just said see the lines apart too.
+    assert transcript.joined([{"text": "Clearing them now.", "line": True}, {"text": "Still there.", "line": True}]) \
+        == "Clearing them now. Still there."
     # Unmarked pieces (older providers) join as before.
     plain = [{"speaker": "assistant", "text": "On", "end_ms": 1}, {"speaker": "assistant", "text": " it.", "end_ms": 2}]
     assert [t["text"] for t in transcript.spoken_turns(plain)] == ["On it."]

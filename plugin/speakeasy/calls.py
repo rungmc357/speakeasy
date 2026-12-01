@@ -2186,7 +2186,7 @@ class SidebandWorker:
         report?"), put the options on screen as a question card the user can tap."""
         fragments = list(getattr(self, "fragments", []))
         turn = next((i for i in range(len(fragments) - 1, -1, -1) if fragments[i]["speaker"] == "user"), -1)
-        said = "".join(f["text"] for f in fragments[turn + 1:] if f["speaker"] == "assistant")
+        said = transcript_mod.joined(f for f in fragments[turn + 1:] if f["speaker"] == "assistant")
         if said.lstrip().lower().startswith("quick question:"):
             return  # reading a task's own question card aloud: that card is already up
         found = router.spoken_choice(said)
@@ -2213,7 +2213,7 @@ class SidebandWorker:
         task's final result may say done, sent, submitted or live."""
         fragments = list(getattr(self, "fragments", []))
         turn = next((i for i in range(len(fragments) - 1, -1, -1) if fragments[i]["speaker"] == "user"), -1)
-        said = "".join(f["text"] for f in fragments[turn + 1:] if f["speaker"] == "assistant")
+        said = transcript_mod.joined(f for f in fragments[turn + 1:] if f["speaker"] == "assistant")
         if not said.rstrip().endswith((".", "!", "?")) or not re.search(r"(?i)ed\b|\bsent\b|\bbought\b", said):
             return  # mid-sentence, or no done-word at all: nothing to check yet
         fixed = getattr(self, "overclaims_fixed", None)
@@ -2341,7 +2341,7 @@ class SidebandWorker:
         turn_at = fragments[turn]["at"]
         if turn_at <= getattr(self, "ack_checked", float("-inf")):
             return
-        said = "".join(f["text"] for f in fragments[turn + 1:] if f["speaker"] == "assistant")
+        said = transcript_mod.joined(f for f in fragments[turn + 1:] if f["speaker"] == "assistant")
         if not router.acknowledges_work(said):
             return
         self.ack_checked = turn_at
