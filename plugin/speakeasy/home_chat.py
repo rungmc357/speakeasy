@@ -140,6 +140,7 @@ DONE_SENTENCES = 2
 # (line breaks kept), up to this many characters. A job with a card keeps the short summary above:
 # its full answer is in the card's panel.
 DONE_FULL_CHARS = 6000
+HISTORY_DONE_CHARS = 600      # a finish line as the coordinator's history sees it
 FINISHED = frozenset({"completed", "failed", "interrupted"})   # cancelled: you stopped it, and the reply said so
 
 _SMALL_TALK = re.compile(
@@ -2294,6 +2295,10 @@ class HomeChat:
         by_run = {run: alias for alias, run in aliases.items()}
         for row in history:
             content = row["text"] or (sent_words(row.get("files")) if row["role"] == "user" else "") or "(no words)"
+            if row["role"] != "user" and row.get("part") == PART_DONE:
+                # SPK-648: a card-less job's finish line is its whole answer; the coordinator's slim
+                # prompt keeps a short head of it (`_answer` reads the rest when it's asked about).
+                content = _clip(content, HISTORY_DONE_CHARS)
             if row["role"] != "user" and row.get("action") in _HISTORY_TOOL and row.get("run_id"):
                 # An earlier "Looking up X." came with a tool call. Shown as bare prose, the model
                 # learns that saying it is how work starts and answers the next ask with a line and
