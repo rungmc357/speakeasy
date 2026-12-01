@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import sqlite3
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -359,11 +360,38 @@ class _OverBudget(Exception):
     """A word search ran past the search budget and was stopped mid-query."""
 
 
-def _budgeted(db: sqlite3.Connection, deadline: float) -> None:
+class _Budget:
     """Stop any query on *db* that is still running at *deadline* (monotonic). The budget was only
     checked between words, so one word on cold pages of a large history ran 3-6 s by itself: the
-    first hand-off of a call waited 4.4-7.2 s on this search (SPK-442)."""
-    db.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 2000)
+    first hand-off of a call waited 4.4-7.2 s on this search (SPK-442).
+
+    Two stops. SQLite's progress handler is the cheap one, but it counts VM steps, not time: a
+    query whose time goes into few steps (a slow disk read, a row that takes long to produce) can
+    run seconds between checks, so one word ran 3-7 s past a 0.3 s budget (SPK-690). A timer
+    thread also calls ``db.interrupt()`` at the deadline, which stops the query at its next step
+    however it got slow. ``stop()`` disarms both before the connection runs anything else."""
+
+    def __init__(self, db: sqlite3.Connection, deadline: float):
+        self._db, self._lock, self._armed = db, threading.Lock(), True
+        db.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 2000)
+        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _fire(self) -> None:
+        with self._lock:
+            if self._armed:
+                self._db.interrupt()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._armed = False
+        self._timer.cancel()
+        self._db.set_progress_handler(None, 0)
+
+
+def _budgeted(db: sqlite3.Connection, deadline: float) -> _Budget:
+    return _Budget(db, deadline)
 
 
 # -- the part of the lookup that doesn't depend on the words (SPK-442) ---------------------------
@@ -442,21 +470,23 @@ def conversations_with_context(state_db: Path, request: str, *, days: int = RECE
             ids = [c.session_id for c in convs]
             deadline = time.monotonic() + SEARCH_BUDGET_S
             floor = base.floor if base else _recent_floor(db, since)
-            _budgeted(db, deadline)   # a hard stop, mid-query too (SPK-442)
-            for term in terms:
-                if time.monotonic() > deadline:
-                    break  # routing waits on this: the rarest (longest) words were searched first
-                try:
-                    found = _term_sessions(db, term, since, ids, floor)
-                except _OverBudget:
-                    logger.info("speakeasy: chat search stopped at its %.1f s budget", SEARCH_BUDGET_S)
-                    break
-                if not found or len(found) > len(ids) * 0.5:
-                    continue  # absent, or so common it says nothing about which chat
-                weight = math.log(len(ids) / len(found))
-                for sid in found:
-                    scores[sid] = scores.get(sid, 0.0) + weight
-            db.set_progress_handler(None, 0)
+            budget = _budgeted(db, deadline)   # a hard stop, mid-query too (SPK-442, SPK-690)
+            try:
+                for term in terms:
+                    if time.monotonic() > deadline:
+                        break  # routing waits on this: the rarest (longest) words were searched first
+                    try:
+                        found = _term_sessions(db, term, since, ids, floor)
+                    except _OverBudget:
+                        logger.info("speakeasy: chat search stopped at its %.1f s budget", SEARCH_BUDGET_S)
+                        break
+                    if not found or len(found) > len(ids) * 0.5:
+                        continue  # absent, or so common it says nothing about which chat
+                    weight = math.log(len(ids) / len(found))
+                    for sid in found:
+                        scores[sid] = scores.get(sid, 0.0) + weight
+            finally:
+                budget.stop()
         recent = convs[:max(1, limit - 3)]
         topical = sorted((c for c in convs if scores.get(c.session_id, 0) >= MIN_SCORE),
                          key=lambda c: (-scores[c.session_id], -c.last_active))
