@@ -642,7 +642,7 @@ struct HistorySessionView: View {
 
     var body: some View {
         let c = conversation
-        let workThread = ReplyWorkThread(entries: c.entries, running: c.isWorking, failed: c.jobs.first?.status == "failed")
+        let workThread = ReplyWorkThread(entries: c.entries, running: c.workInFlight, failed: c.jobs.first?.status == "failed")
         let thread = store.thread(workThread.conversation(c))
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
