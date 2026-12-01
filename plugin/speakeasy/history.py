@@ -267,8 +267,10 @@ _STATUS = re.compile(r"(?im)^[ \t]*STATUS:[ \t]*(.+?)[ \t]*$")
 _DETAIL = re.compile(r"(?im)^[ \t]*DETAIL:[ \t]*(.+?)[ \t]*$")
 # A voice report: "DONE: <what happened>" / "SPOKEN: <what the voice says>" lines. SPOKEN is the
 # person-facing sentence (it may run on over several lines until the next label).
-_REPORT_LABEL = re.compile(r"(?im)^[ \t]*(DONE|SPOKEN)[ \t]*:[ \t]*")
-_SPOKEN = re.compile(r"(?is)^[ \t]*SPOKEN[ \t]*:[ \t]*(.+?)(?=^[ \t]*(?:DONE|SPOKEN|STATUS|DETAIL)[ \t]*:|\Z)", re.M)
+# SPK-647: a SCREEN line (uppercase only) is the reply shown above the card; it is part of the report.
+_REPORT_LABEL = re.compile(r"(?m)^[ \t]*((?i:DONE|SPOKEN)|SCREEN)[ \t]*:[ \t]*")
+_SPOKEN = re.compile(r"(?s)^[ \t]*(?i:SPOKEN)[ \t]*:[ \t]*(.+?)(?=^[ \t]*(?:(?i:DONE|SPOKEN|STATUS|DETAIL)|SCREEN)[ \t]*:|\Z)", re.M)
+_SCREEN = re.compile(r"(?m)^[ \t]*SCREEN[ \t]*:[ \t]*(.+?)[ \t]*$")
 
 # -- gateway plumbing on user rows (Discord, Telegram, ...) ------------------------------------
 _TRIGGER_NOTE = re.compile(r"\[Triggering message id:[^\]\n]{0,300}\]\s*", re.I)
@@ -516,8 +518,8 @@ def assistant_text(text: str, *, brief: bool = False) -> str:
         said = _status_line(status.group(1) if status else "", detail.group(1) if detail else "")
         out = (said + ("\n\n" + rest if rest else "")) if said else rest
     if label := _REPORT_LABEL.search(out):
-        spoken = _SPOKEN.search(out)
-        said = spoken.group(1).strip() if spoken and spoken.group(1).strip() else ""
+        spoken, screen = _SPOKEN.search(out), _SCREEN.search(out)
+        said = (screen.group(1).strip() if screen else "") or (spoken.group(1).strip() if spoken else "")
         written = _VOICE_LINE.sub("", out[:label.start()], count=1).strip()
         if written and not brief:
             out = written

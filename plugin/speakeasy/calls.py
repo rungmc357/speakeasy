@@ -2111,7 +2111,7 @@ class SidebandWorker:
                       home=home)
         else:
             self.push("reply" if event.get("continued") else "finished", f"run:{run}", title,
-                      (result or {}).get("spoken") or "Done.", backend.run_id, home=home)
+                      (result or {}).get("screen") or (result or {}).get("spoken") or "Done.", backend.run_id, home=home)
 
     # -- provider events --------------------------------------------------------------------
     async def handle_event(self, event: dict[str, Any]) -> None:

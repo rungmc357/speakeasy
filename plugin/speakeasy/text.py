@@ -723,6 +723,94 @@ def screen_claims_backed(spoken: str, full: str, has_cards: bool) -> str:
     return " ".join(kept).strip()
 
 
+# SPK-647: the ear line. SPOKEN is said aloud to someone who may not be looking, so it carries the
+# answer itself; the line shown above the card is the task's SCREEN line (uppercase only: "Screen:" can
+# open an ordinary answer line).
+SCREEN_LINE_RE = re.compile(r"(?m)^[ \t]*SCREEN:[ \t]*(.+?)[ \t]*$")
+_EAR_TOKEN_RE = re.compile(r"\$?\d[\d,.:]*%?|\b[A-Z][a-zA-Z0-9]{2,}\b")
+_EAR_TOKEN_STOP = {"the", "and", "but", "you", "your", "this", "that", "its", "it's", "there", "here", "yes",
+                   "not", "done", "okay", "all", "both", "today", "tomorrow", "tonight"}
+COMMAND_ON_SCREEN_SPOKEN = "There's a command for you to run. It's on screen, ready to copy."
+EAR_WORDS = 30   # one or two short sentences: said in about ten seconds
+# A clause that sends the listener to the screen instead of saying the answer ("see the card for the
+# rest", "the details are in the app", "it's all on your screen").
+_DEFER_RE = re.compile(
+    r"(?i)\b(?:(?:see|check|look at|have a look at|take a look at|glance at)\s+(?:the |your |that )?"
+    r"(?:card|screen|app|home|panel)\b"
+    r"|(?:details?|rest|breakdown|full (?:list|answer|report|breakdown|picture)|everything(?: else)?|more|numbers|"
+    r"specifics|list)\s+(?:is|are|'s|’s)\s+(?:all\s+)?(?:on|in|up on)\s+(?:the |your )?(?:card|screen|app|home|panel)\b"
+    r"|(?:it's|it’s|it is|they're|they’re|they are|that's|that’s|all)\s+(?:all\s+)?(?:on|in|up on)\s+"
+    r"(?:the |your )?(?:card|screen|app|panel)\b"
+    r"|(?:on|in)\s+(?:the |your )?(?:card|screen|app)\s+(?:for|with)\s+(?:the\s+)?(?:details?|rest|more|specifics))")
+# Pointing at something they must copy or tap is the answer itself, never a deferral.
+_DEFER_OK_RE = re.compile(r"(?i)\b(?:copy|paste|approve|confirm|button|tap|check ?out|pay|send|sign)\b")
+
+
+def _without_deferral(sentence: str) -> str:
+    """*sentence* minus any clause that only points at the screen ("" when that was all of it)."""
+    if not _DEFER_RE.search(sentence) or _DEFER_OK_RE.search(sentence):
+        return sentence
+    end = sentence[-1] if sentence[-1:] in ".!?" else "."
+    clauses = re.split(r"\s*(?:[;,—–]|\s-\s|\band\b|\bbut\b|\bso\b)\s*", sentence.rstrip(".!?"))
+    kept = [c for c in clauses if c and not _DEFER_RE.search(c)]
+    if not kept or sum(len(c.split()) for c in kept) < 2:
+        return ""
+    # Rebuild from the original text up to where the first deferring clause starts.
+    first_bad = next(c for c in clauses if c and _DEFER_RE.search(c))
+    head = sentence[:sentence.find(first_bad)].rstrip(" ,;:—–-")
+    head = re.sub(r"(?i)\s+(?:and|but|so)$", "", head).rstrip(" ,;:—–-")
+    if len(head.split()) >= 2:
+        return head + end
+    return " ".join(kept).strip() + end
+
+
+def ear_line(spoken: str | None, full: str | None = None, views: list[dict[str, Any]] | None = None) -> str:
+    """What the voice says when a task finishes: the answer for someone who may not be looking. Clauses
+    that only point at the screen go; when nothing sayable is left the card's own family template
+    (``cardpick.ear_from_card``), then the written answer's opening, stand in. At most EAR_WORDS words of
+    whole sentences, keeping any heads-up over plain detail. "" when there is nothing to say."""
+    from .cardpick import ear_from_card
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", " ".join(str(spoken or "").split())) if s.strip()]
+    sentences = [s for s in (_without_deferral(s) for s in sentences) if s]
+    if not sentences:
+        for view in views or []:
+            said = ear_from_card(view)
+            if said:
+                sentences = [said]
+                break
+    if not sentences and full:
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", spoken_from(full)) if s.strip()]
+        sentences = [s for s in (_without_deferral(s) for s in sentences) if s]
+    if not sentences:
+        return ""
+    picked = list(range(len(sentences)))
+    # The answer's own figures and names (its lead): a sentence that says one of them is the answer.
+    lead = " ".join(s for _, s in _sentences(full or "")[:2])
+    answer = {t.lower() for t in _EAR_TOKEN_RE.findall(lead)} - _EAR_TOKEN_STOP
+    def carries(i: int) -> bool:
+        return bool(answer & {t.lower() for t in _EAR_TOKEN_RE.findall(sentences[i])})
+    while len(picked) > 1 and sum(len(sentences[i].split()) for i in picked) > EAR_WORDS:
+        # Drop detail first: never a heads-up ("one test still fails"), and a sentence that says the
+        # answer's own figure or name only after the ones that don't. A warning outlives the word count.
+        # A bare opener ("Yes, I checked.") never stands alone: the sentence after it is the answer.
+        keep = 2 if len(sentences[0].split()) <= 5 else 1
+        plain = [i for i in picked[keep:] if not HEADS_UP_RE.search(sentences[i])]
+        if not plain:
+            break
+        spare = [i for i in plain if not carries(i)]
+        picked.remove((spare or plain)[-1])
+    out = " ".join(sentences[i] for i in picked)
+    words = out.split()
+    if len(picked) == 1 and len(words) > EAR_WORDS:  # (a bare opener plus one run-on keeps both whole)
+        # One run-on sentence: end at the last clause break that fits, never mid-thought, and never
+        # where the rest carries a heads-up.
+        head = " ".join(words[:EAR_WORDS])
+        cut = max(head.rfind(", "), head.rfind("; "), head.rfind(" — "), head.rfind(": "))
+        if cut >= len(head) // 2 and not HEADS_UP_RE.search(out[cut:]):
+            out = head[:cut].rstrip(" ,;:—") + "."
+    return out
+
+
 def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: str = "Done. The details are in the app.",
                  asked: str | None = None) -> dict[str, Any] | None:
     """Split a final answer into the spoken register and the full display register.
@@ -744,6 +832,12 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
     if matches:
         spoken_raw = matches[-1].group(1)
         output = output[:matches[-1].start()] + output[matches[-1].end():]
+    # SPK-647: the line shown above the card, written for reading; SPOKEN is written for the ear.
+    screen_raw = None
+    screens = list(SCREEN_LINE_RE.finditer(output))
+    if screens:
+        screen_raw = screens[-1].group(1)
+        output = output[:screens[-1].start()] + output[screens[-1].end():]
     output, drafts = extract_email_drafts(output)
     output, _ = saved_data_images(output, image_roots)
     output, cards = product_cards(output)
@@ -776,7 +870,7 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
     # Artifacts must be grounded in the answer, or they go. The SPOKEN line is part of the answer
     # the user gets (often the only place a count or version is said), so it counts too.
     # A work card's title may also come from the user's own ask (``asked``: the task's request).
-    views = shape_views(views, output + ("\n" + spoken_raw if spoken_raw else ""), asked or "")
+    views = shape_views(views, output + "".join("\n" + x for x in (spoken_raw, screen_raw) if x), asked or "")
     # SPK-646: a generic card missing its required fields goes (plain text is better), fragments of one
     # room join, and every action link in the answer rides on the card.
     from .cardpick import vet as vet_cards
@@ -793,16 +887,25 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
         if missing:
             full = ((full or "") + "".join(f"\n\n```\n{c}\n```" for c in missing)).strip()
         if any(k == "command" for k, _ in split_commands(full or "")):
-            spoken = "There's a command for you to run. It's on screen, ready to copy."
+            spoken = COMMAND_ON_SCREEN_SPOKEN
         else:
             spoken = safe_user_text(spoken_from(full).replace("`", ""), 500) if full else None
             if spoken and SHELL_MARK_RE.search(spoken):
                 spoken = None   # the fallback line: the details are in the app
+    # What the task wrote to say, minus "see the card" clauses (before the ear pass): the headline's source.
+    said_by_task = " ".join(x for x in (_without_deferral(s) for s in re.split(r"(?<=[.!?])\s+", spoken or "") if s.strip())
+                            if x) or None
+    if (spoken or views) and spoken != COMMAND_ON_SCREEN_SPOKEN:
+        # SPK-647: said for the ear: the answer itself, short, never "see the card" in its place.
+        spoken = safe_user_text(ear_line(spoken, full, views), 500) or None
     if spoken:
         spoken = screen_claims_backed(spoken, full or "", bool(views or cards)) or None
     if not spoken:
         spoken = fallback_spoken
-    said_first = spoken
+    screen = safe_user_text(screen_raw, 300) if screen_raw else None
+    if screen and (SHELL_MARK_RE.search(screen) or "`" in screen):
+        screen = None
+    said_first = screen or (said_by_task if said_by_task and spoken != fallback_spoken else spoken)
     if question:
         # The decision is the point: a one-line status, then the question, so the user answers it.
         lead = re.split(r"(?<=[.!?])\s+", spoken.strip())[0] if spoken != fallback_spoken else ""
@@ -818,6 +921,8 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
                            for i, o in enumerate(question["options"]))
         full = ((full or "") + f"\n\n**{question['question']}**\n{listed}").strip()
     result: dict[str, Any] = {"spoken": spoken, "full": full or spoken}
+    if screen:
+        result["screen"] = screen   # shown above the card (Home's line, notifications); spoken is for the ear
     if points := summary_points(full):
         result["summary_points"] = points  # the job page's key points; "full" stays behind Details
     if question:
@@ -835,7 +940,7 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
         result["_email_drafts"] = drafts
     if label:
         result["label"] = label
-    if not question and (headline := outcome_headline(spoken if spoken != fallback_spoken else None, full)):
+    if not question and (headline := outcome_headline(screen or (said_by_task if spoken != fallback_spoken else None), full)):
         result["headline"] = headline  # what came of it, never the voice's opener; the side model may refine it
     elif question and (reply := outcome_headline(said_first if said_first != fallback_spoken else None)):
         # A question's Home line is the question itself; the verdict said before asking ("Misi's my

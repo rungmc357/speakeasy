@@ -706,12 +706,14 @@ def finish_line(status: str | None, result: Any = None, summary: Any = None, *, 
             # SPK-648: no card, no panel: the whole answer on Home, never a two-sentence clip. The
             # written answer, unless the spoken one says more (a terse written line, a fuller voice one).
             full, spoken = (_clip_keeping_lines(result.get(k), DONE_FULL_CHARS) for k in ("full", "spoken"))
+            spoken = _clip_keeping_lines(result.get("screen"), DONE_FULL_CHARS) or spoken
             for text in ((full if len(full) >= len(spoken) else spoken), summary, result.get("headline")):
                 whole = _clip_keeping_lines(text, DONE_FULL_CHARS)
                 if whole:
                     return whole
             return _clip(f"{name} is done.", DONE_CHARS) if name else "Done."
-        for text in (result.get("spoken"), summary, result.get("headline")):
+        # SPK-647: the task's SCREEN line is written to sit beside its card; the spoken line is for the ear.
+        for text in (result.get("screen"), result.get("spoken"), summary, result.get("headline")):
             said = " ".join(_sentences(" ".join(str(text or "").split()))[:DONE_SENTENCES])
             if said:
                 return _clip(said, DONE_CHARS)
