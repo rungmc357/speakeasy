@@ -28,7 +28,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-from . import channels, continuity, failures, liveness, recap, router, threads
+from . import channels, continuity, failures, liveness, readback, recap, router, threads
 from . import runstate as RS
 from . import messages as messages_mod
 from .devices import client_label
@@ -4125,6 +4125,8 @@ class SidebandWorker:
         if (router.is_show_me(last_request) and (not showing or router.about_task_view(last_request))
                 and await self.show_me(delegation_id, last_request)):
             return
+        if not showing and await self.read_back(delegation_id, last_request, marked):
+            return  # SPK-697: "read it out" / "tell me more" about an answer that already exists
         if router.asks_about_task(last_request):
             target = self._status_target(marked)
             if target is not None:
@@ -4563,6 +4565,96 @@ class SidebandWorker:
             if line and (not out or out[-1] != line):
                 out.append(line)
         return out[-5:]
+
+    # -- read-backs (readback.py, SPK-697) ------------------------------------------------------
+    def _stored_answer(self, key: str | None) -> tuple[str, str, float] | None:
+        """(name, full answer, settled at) of a finished task, or None when it has nothing to read."""
+        if not key:
+            return None
+        work = self.store.work(idem_key=key) or {}
+        result = work.get("result") or {}
+        if work.get("status") != "completed" or not isinstance(result, dict):
+            return None
+        full = str(result.get("full") or result.get("spoken") or "").strip()
+        if not full:
+            return None
+        name = (notice_text(self.store.title(key), 80) or notice_text(_first_ask(self.store.request_text(key) or ""), 80)
+                or "that")
+        return name, full, float(work.get("settled_at") or 0)
+
+    def read_back_target(self, marked: Any = None, latest_only: bool = False) -> tuple[str, str, str] | None:
+        """(key, name, full answer) a "read it out" is about: the task they named, the one on screen, the
+        one just talked about, else the newest answer of this call, else the newest recent one (an earlier
+        call's, or Home's). Only finished tasks with a stored answer count. ``latest_only`` (\"tell me more\"):
+        only the task named, on screen or just talked about; more of some older answer would be a non sequitur."""
+        with self.interaction.lock:
+            runs = {tid: r.idem_key for tid, r in self.interaction.runs.items() if r.status == "completed"}
+            live = {tid for tid, r in self.interaction.runs.items() if r.status not in TERMINAL}
+        focused, _ = self.focus()
+        named = [t for t in (marked if isinstance(marked, str) else None, focused) if t]
+        if any(t in live for t in named):
+            return None  # the task they mean is still working: nothing finished to read yet
+        for tid in (*named, self.replied_task):
+            key = runs.get(tid) if tid else None
+            found = self._stored_answer(key)
+            if key and found:
+                return key, found[0], found[1]
+        if latest_only:
+            return None
+        newest = None
+        for key in runs.values():
+            found = self._stored_answer(key)
+            if found and (newest is None or found[2] >= newest[1][2]):
+                newest = (key, found)
+        if newest:
+            return newest[0], newest[1][0], newest[1][1]
+        try:
+            earlier = self.store.recent_subject_tasks(readback.LOOKBACK_S, limit=10)
+        except Exception:
+            return None
+        for e in earlier:
+            found = self._stored_answer(e.key) if e.status == "completed" else None
+            if found:
+                return e.key, found[0], found[1]
+        return None
+
+    async def read_back(self, delegation_id: str, request: str, marked: Any = None) -> bool:
+        """\"Read it out\" / \"tell me more\" about an answer that already exists: read now from the stored
+        answer, a part at a time, never a new task (that said \"on it\", took minutes and came back with
+        another short line). False when it isn't a read-back or there's nothing stored to read."""
+        state = self.__dict__.setdefault("read_backs", {})   # key -> parts already read
+        last = self.__dict__.get("read_back_last")
+        reading = bool(last and last in state and state[last][0] < state[last][1])
+        kind = readback.ask_kind(request, reading=reading)
+        if kind is None:
+            return False
+        t0 = time.monotonic()
+        if kind == readback.MORE and reading and not isinstance(marked, str):
+            target = (last, *(self._stored_answer(last) or ("", "", 0))[:2])
+        else:
+            target = await asyncio.to_thread(self.read_back_target, marked, kind == readback.MORE)
+        if not target or not target[2]:
+            return False
+        key, name, full = target
+        parts = readback.parts(readback.speakable(full))
+        if not parts:
+            return False
+        done = state.get(key, (0, len(parts)))[0] if kind == readback.MORE else 0
+        self.handoff_at.pop(delegation_id, None)
+        with self.interaction.lock:
+            tid = next((t for t, r in self.interaction.runs.items() if r.idem_key == key), None)
+        if tid:
+            self.replied_task = tid
+        if done >= len(parts):
+            logger.info("speakeasy: read-back asked for more after the whole answer was read; no task started")
+            await self.append("session.commentary.append", delegation_id, P.READ_BACK_DONE)
+            return True
+        state[key] = (done + 1, len(parts))
+        self.read_back_last = key
+        logger.info("speakeasy: read back part %d of %d from the stored answer in %d ms; no task started",
+                    done + 1, len(parts), int((time.monotonic() - t0) * 1000))
+        await self.append("session.commentary.append", delegation_id, P.read_back(name, parts[done], done + 1, len(parts)))
+        return True
 
     # -- repeat status / recap asks (recap.py) ------------------------------------------------
     async def reuse_earlier(self, delegation_id: str, revision: int, context: str, request: str) -> bool:
