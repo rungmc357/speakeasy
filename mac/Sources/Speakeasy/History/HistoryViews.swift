@@ -1875,6 +1875,7 @@ struct HistoryComposer: View {
                     Text(finishing ? "Finishing" : asking ? "Waiting" : VoiceMessageFlow.clock(flow.elapsed(now: store.now) ?? 0))
                         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(finishing || asking ? Color.secondary : Live.red)
+                        .lineLimit(1).fixedSize()
                 }
                 LevelBars(level: store.level, active: flow.isRecording, now: store.now).frame(height: 18)
                 Spacer(minLength: 6)
@@ -2044,6 +2045,8 @@ struct MacVoiceNoteBubble<S: Shape>: View {
                 if let d = message.voiceDuration {
                     Text(VoiceMessageFlow.clock(playing ? d * player.progress : d))
                         .font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(ChatInk.onBrass.opacity(0.8))
+                        // SPK-672: a short note's "0:01" must never wrap to "0:" / "01" beside the waveform.
+                        .lineLimit(1).fixedSize().layoutPriority(1)
                 }
             }
             if !message.text.isEmpty {

@@ -546,6 +546,7 @@ struct MacHomeComposerBar: View {
                     TimelineView(.periodic(from: since, by: 1)) { ctx in
                         Text(VoiceMessageFlow.clock(ctx.date.timeIntervalSince(since)))
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundStyle(Live.red)
+                            .lineLimit(1).fixedSize()
                     }
                 } else {
                     Text("Waiting").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
