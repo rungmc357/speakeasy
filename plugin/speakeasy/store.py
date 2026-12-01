@@ -2244,17 +2244,16 @@ class StateStore:
                                    (client_id,)).fetchone()
         return dict(zip(self._STEERED_COLS.split(","), row)) if row else None
 
-    def run_status(self, run_id: str) -> str | None:
-        """A run's status by its id (or an id it was handed out under), else None."""
+    def status_of_run(self, run_id: str) -> str | None:
+        """A run's status by its run id (or an id it was handed out under), else None (card_press)."""
         key = self.key_for_run(run_id)
-        row = self.run_row(key) if key else None
-        return row["status"] if row else None
+        return self.run_status(key) if key else None
 
     def press_progress(self, result: Any) -> Any:
         """A stored result with each card button the user pressed carrying its ``progress`` (SPK-686)."""
         from .card_press import resolve, with_progress
         return with_progress(result, lambda press: resolve(
-            press, queued=self.queued_message, steered=self.steered_message, run_status=self.run_status))
+            press, queued=self.queued_message, steered=self.steered_message, run_status=self.status_of_run))
 
     def settle_steered(self, client_id: str, state: str, seen_at: float | None = None,
                        follow_up_run: str | None = None) -> bool:
