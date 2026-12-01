@@ -7,6 +7,7 @@
  "call": null,
  "call_summary": null,
  "counts": {
+  "drafts_waiting": 0,
   "finished_unread": 1,
   "needs_you": 1,
   "on_its_own_running": 0,
