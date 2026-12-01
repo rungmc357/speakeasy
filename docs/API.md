@@ -909,9 +909,27 @@ a link, copy, chart scrubbing) need no server call.
 Next steps on work cards (`pr`, `issue`, `rows`, `status`, `metric`, `timeline`, `preview`, `site`,
 `places`): the agent may offer up to two buttons, which the server ids `do_0`, `do_1`
 (`{"id": "do_0", "label": "Rerun failed", "style": "primary", "confirm": false}`). Pressing one sends
-the task its label and the card's subject as a typed message ("Rerun failed (PR #418).") and returns
-`"Sent to the task."`. Only look/fetch/prepare steps (Check, Show, Pull, Draft, Rerun…) skip the
-confirm; anything else has `confirm: true`, and restart/stop/delete/revert are `destructive`. Such
+the task its label and the card's subject as a typed message ("Rerun failed (PR #418).").
+
+**The card is the receipt (SPK-686).** These buttons (and a `pr` card's own `fix`) go without a
+pop-up: only a button that interrupts or destroys something (restart, stop, delete, revert, cancel,
+refund…: `destructive`) or spends money (buy, pay, order, subscribe, book…) has `confirm: true`.
+A press is sent once and remembered: pressing the same button again, from any device, sends nothing
+and returns where the first press is. The reply is `200 {"ok": true, "message": "<label>", "progress":
+{...}}`, and from then on every read of the task (`result.views[i].actions[j]`) carries the same
+`progress` on that button, which apps draw on the button itself instead of a toast or a sheet:
+
+| `state` | `label` | when |
+|---|---|---|
+| `sent` | Sent | the task has it (steered into the running task, not read yet) |
+| `queued` | Queued · starts when the current step ends | held behind the task's current step |
+| `started` | Working on it | the task read it, or the follow-up it started is running (`run_id`: open it) |
+| `done` | Done | that work finished (`run_id`: its result) |
+| `failed` | a plain reason ("Didn't go through", "The task stopped before reading this") | it didn't go through; the button can be pressed again (a new attempt) |
+
+`progress` may also carry `at` (when it was pressed). Apps show "Sending…" on the button while the
+request is in flight. Look/fetch/prepare steps (Check, Show, Pull, Draft, Rerun…) are told apart only
+for their tint. Such
 cards may also carry `"links": [{"label": "Logs", "url": "https://…"}]` (at most two, https only),
 which apps open directly. Phones show at most two buttons per card: the task's steps, then these
 links, then the card's own links.

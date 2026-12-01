@@ -465,6 +465,12 @@ public final class ServerClient: @unchecked Sendable {
     /// Runs a card's action (contract §2): in a call through the interaction, else on the run.
     /// Returns the server's short message for a toast.
     public func cardAction(interactionID: String?, runID: String, view: Int, action: String, value: Any?) async throws -> String? {
+        try await cardActionReply(interactionID: interactionID, runID: runID, view: view, action: action, value: value)["message"] as? String
+    }
+
+    /// The whole reply to a card button: `message`, and for a step the agent offered (SPK-686) the
+    /// press's `progress` (Sent, Queued, Started…), which the button draws in place.
+    public func cardActionReply(interactionID: String?, runID: String, view: Int, action: String, value: Any?) async throws -> [String: Any] {
         var body: [String: Any] = ["view": view, "action": action]
         if let value { body["value"] = value }
         let reply: [String: Any]
@@ -474,7 +480,7 @@ public final class ServerClient: @unchecked Sendable {
         } else {
             reply = try await post("/voice/work/\(escape(runID))/card-action", body)
         }
-        return reply["message"] as? String
+        return reply
     }
 
     public func answer(interactionID: String, taskID: String, text: String) async throws {

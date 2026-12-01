@@ -2712,11 +2712,58 @@ class VoiceService(SecureInputMixin):
                 raise ServiceError(409, str(exc)) from None
         from .views import follow_up
         words = follow_up(view, action)
+        if words and (action.startswith("do_") or (view.get("kind") == "pr" and action == "fix")):
+            # The agent's next step (Start the fix): the button follows its own work (SPK-686).
+            return self._press(run_id, key, index, action, words)
         if words:
             # The agent does the sending (a draft) or carries on (a pick); nothing goes out from here.
             self.task_message(run_id, {"text": words, "source": "typed"})
             return {"ok": True, "message": "Sent to the task."}
         raise ServiceError(400, "this server doesn't do that action yet")
+
+    _press_lock = threading.Lock()
+
+    def _press(self, run_id: str, key: str, index: int, action: str, words: str) -> dict[str, Any]:
+        """A card button the agent offered, pressed: sent to its task once and remembered on the
+        result, so every device draws the same Sent / Working / Done on the button (card_press).
+        A press that hasn't failed is never sent again (a second tap, another device)."""
+        from . import card_press as CP
+        with self._press_lock:
+            found = self.store.run_result(run_id)
+            result = found[1] if found else {}
+            earlier = (result.get(CP.PRESSES) or {}).get(CP.press_key(index, action))
+            if isinstance(earlier, dict):
+                progress = self._press_progress(earlier)
+                if progress["state"] != "failed":
+                    return {"ok": True, "message": progress["label"], "progress": progress}
+            attempt = int(earlier.get("attempt") or 0) + 1 if isinstance(earlier, dict) else 0
+            cid = CP.client_id(run_id, index, action, attempt)
+            press: dict[str, Any] = {"client_id": cid, "at": time.time(), "attempt": attempt}
+            try:
+                got = self.task_message(run_id, {"text": words, "source": "typed", "client_id": cid})
+            except ServiceError as exc:
+                press["error"] = str(exc) or "That didn't go through"
+                self._save_press(key, index, action, press)
+                raise
+            press["delivered_as"] = got.get("delivered_as")
+            if got.get("run_id"):
+                press["run_id"] = got["run_id"]
+            self._save_press(key, index, action, press)
+        progress = self._press_progress(press)
+        return {"ok": True, "message": progress["label"], "progress": progress}
+
+    def _press_progress(self, press: dict[str, Any]) -> dict[str, Any]:
+        from .card_press import resolve
+        return resolve(press, queued=self.store.queued_message, steered=self.store.steered_message,
+                       run_status=self.store.run_status)
+
+    def _save_press(self, key: str, index: int, action: str, press: dict[str, Any]) -> None:
+        from .card_press import record
+        found = self.store.run_result_by_key(key)
+        if found is None:
+            return
+        self.store.set_result(key, record(found, index, action, press))
+        self.publish_all(key)
 
     def _email_card_action(self, view: dict[str, Any], action: str, value: Any) -> dict[str, Any]:
         """The email card's own buttons, on the stored draft it was drawn from. Each carries the

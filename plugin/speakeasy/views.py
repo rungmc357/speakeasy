@@ -1200,9 +1200,10 @@ def grounded(view: dict[str, Any], answer: str, asked: str = "") -> bool:
             and all(_grounded_value(v, nums) for v in values))
 
 
-# A button whose words change something outside the card asks first (the phone shows the label in a
-# confirm dialog). Only steps that look, fetch or prepare (Check, Show, Pull stack trace, Draft a reply,
-# Rerun failed checks) go straight to the task; anything else (Restart, Rebase, Redeploy, Add a fix) confirms.
+# SPK-686 (Geo, Dec 1): the card is the receipt. A button the agent offered goes straight to its task
+# and shows its own progress on the card (Sending, Sent, Working on it, Done); no pop-up asks first.
+# Only a button that interrupts or destroys something (_HARMFUL) or spends money (_MONEY) still asks.
+# _READ_ONLY is kept for what reads as a look (no warning tint) and older callers.
 _READ_ONLY = re.compile(
     r"(?i)^(?:check|show|see|view|find|get|pull|fetch|read|inspect|open|look|list|compare|explain|summari[sz]e|"
     r"draft|preview|test|diagnose|investigate|trace|watch|track|search|re-?run|retry|refresh|recheck|load|"
@@ -1214,6 +1215,8 @@ _LOOK_ONLY = re.compile(r"(?i)\b(?:just tell me|don'?t (?:change|touch|fix|do) a
 # Interrupts or destroys something: drawn in the warning tint, always confirmed.
 _HARMFUL = re.compile(r"(?i)^(?:restart|reboot|stop|kill|delete|remove|drop|roll\s*back|rollback|revert|cancel|"
                       r"disable|turn\s+off|refund)\b")
+# Spends money: always asks, naming what it is.
+_MONEY = re.compile(r"(?i)^(?:buy|pay|purchase|order|check\s*out|subscribe|upgrade|renew|book|reserve|donate|tip)\b")
 
 
 def _offered(view: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1230,7 +1233,7 @@ def _offered(view: dict[str, Any]) -> list[dict[str, Any]]:
         primary = a.get("style") == "primary" and not any(o["style"] == "primary" for o in out)
         harmful = bool(_HARMFUL.match(a["label"]))
         out.append({**a, "style": "primary" if primary and not harmful else "destructive" if harmful else "secondary",
-                    "confirm": a.get("confirm") is True or harmful or not _READ_ONLY.match(a["label"])})
+                    "confirm": a.get("confirm") is True or harmful or bool(_MONEY.match(a["label"]))})
     if out and not any(o["style"] == "primary" for o in out):
         # One button leads, as the designs end a card; never one that interrupts or destroys something.
         first = next((o for o in out if o["style"] == "secondary"), None)

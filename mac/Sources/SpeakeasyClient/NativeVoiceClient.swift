@@ -2025,9 +2025,13 @@ public final class NativeVoiceClient: VoiceCallClient {
         let value: Any? = { if case .null = action.value { return nil }; return action.value.foundation }()
         Task {
             do {
-                let message = try await api.cardAction(interactionID: interaction, runID: run, view: card.viewIndex,
-                                                       action: action.id, value: value)
-                done(true, message ?? "Done")
+                let reply = try await api.cardActionReply(interactionID: interaction, runID: run, view: card.viewIndex,
+                                                          action: action.id, value: value)
+                if let raw = reply["progress"], let press = CardPress(json: JSONValue(any: raw)) {
+                    // SPK-686: the button says where it is; the card is the receipt.
+                    await MainActor.run { model.cardPresses[CardAction.pressKey(run: taskID, view: card.viewIndex, action: action.id)] = press }
+                }
+                done(true, reply["message"] as? String ?? "Done")
             } catch let http as ServerClient.HTTPError {
                 NSLog("Speakeasy: card action refused: HTTP %d %@", http.status, http.message)
                 done(false, "That didn't go through. Try again.")

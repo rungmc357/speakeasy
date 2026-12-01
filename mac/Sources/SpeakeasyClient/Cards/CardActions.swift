@@ -71,10 +71,19 @@ public struct CardActionBar: View {
         let server = Self.serverActions(card, model: model)
             ForEach(server) { action in
                 let busy = model.cardActionBusy.contains("\(taskID)|\(card.viewIndex)|\(action.id)")
-                CardButton(title: action.label, style: action.style, busy: busy, natural: natural) {
-                    if action.confirm { confirming = action } else { model.runCardAction(taskID: taskID, card: card, action: action) }
+                if let press = model.press(taskID: taskID, card: card, action: action) {
+                    // SPK-686: the card is the receipt. The button says where its work is, with a
+                    // short line under it; Started and Done open the work, a failure tries again.
+                    PressedCardButton(label: action.label, press: press, natural: natural) {
+                        if press.opensWork, let run = press.runID { model.openRun(run) }
+                        else if press.canRetry { model.runCardAction(taskID: taskID, card: card, action: action) }
+                    }
+                } else {
+                    CardButton(title: action.label, style: action.style, busy: busy, natural: natural) {
+                        if action.confirm { confirming = action } else { model.runCardAction(taskID: taskID, card: card, action: action) }
+                    }
+                    .disabled(busy)
                 }
-                .disabled(busy)
             }
             ForEach(CardLinks.links(card)) { link in
                 CardButton(title: link.label, icon: link.symbol, style: .secondary, natural: natural) { openURL(link.url) }
@@ -158,6 +167,35 @@ struct CardButton: View {
         case .destructive: return look.capsHeaders ? JobStyle.stopRed.opacity(0.3) : look.bad.opacity(0.16)
         case .secondary: return look.quietFill
         }
+    }
+}
+
+/// SPK-686: a card button after its press: "Sending…", "✓ Sent", "✓ Fix started", "✓ Done · See
+/// result" or "Try again", in the quiet fill (the gold is for what's still to do), with the line
+/// under it that says more ("Queued · starts when the current step ends", "Working on it · Open",
+/// "Didn't go through · Couldn't reach Hermes").
+struct PressedCardButton: View {
+    var label: String
+    var press: CardPress
+    var natural = false
+    var action: () -> Void
+    @Environment(\.cardStyle) private var look
+
+    var body: some View {
+        VStack(alignment: look.capsHeaders ? .leading : .center, spacing: 4) {
+            CardButton(title: press.title(for: label), icon: press.checked ? "checkmark" : press.canRetry ? "arrow.clockwise" : nil,
+                       style: press.canRetry ? .destructive : .secondary, busy: press.state == .sending, natural: natural,
+                       action: action)
+                .disabled(press.waiting)
+                .accessibilityIdentifier("card-press-\(press.state.rawValue)")
+            if let line = press.line {
+                Text(line).cardFont(look.capsHeaders ? 10.5 : 12.5, weight: .regular)
+                    .foregroundStyle(press.canRetry ? look.bad : look.quietInk.opacity(0.8))
+                    .lineLimit(2).multilineTextAlignment(look.capsHeaders ? .leading : .center)
+                    .accessibilityIdentifier("card-press-line")
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
