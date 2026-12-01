@@ -361,6 +361,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             if MacNowPresentation.shared.callExpanded { self.collapseCall() } else { self.expandCall() }
         }
+        commands.toggleWorkPanel = { [weak self] in
+            guard let self else { return }
+            self.showHistory()
+            self.history.store.toggleWorkPanel += 1
+        }
         commands.showWindow = { [weak self] in self?.showMainWindow() }
         commands.checkForUpdates = { [weak self] in self?.checkForUpdatesFromMenu() }
         commands.openSettings = { [weak self] in self?.openSettings() }
