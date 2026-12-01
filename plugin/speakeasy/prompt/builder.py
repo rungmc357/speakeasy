@@ -708,6 +708,30 @@ def plugin_update_focus(request: str | None) -> str:
 SHOW_ME_ON_SCREEN = "It's on your screen."
 SHOW_IT_FOCUS = (" (They want to SEE this, not just hear about it: include a picture of it, an image of the "
                  "product, place or thing, or a render or screenshot of the work, as MEDIA:<absolute path>.)")
+# SPK-695: the long register. Asked to hear something in full ("read it out", "walk me through it"),
+# the task writes the whole thing for the ear; the 30-word ear limit in status_rule is for lookups.
+READ_OUT_FOCUS = (" (They asked to HEAR this in full, not a summary. For this task the SPOKEN line has no word "
+                  "limit, overriding the 30-word limit below: write it as a script for the ear that covers the whole "
+                  "answer, every step, item or point in order, in plain spoken sentences, as long as it needs, all on "
+                  "that one line. Say what each thing is or does; never put a command, code, file path, URL or secret "
+                  "in it. The SCREEN line stays one short sentence.)")
+
+def read_out_note(label: str, parts: int) -> str:
+    """Fact for the voice before a read-out's first part: how to read it (SPK-695)."""
+    rest = (f"The other {parts - 1} part{'s' if parts > 2 else ''} follow{'' if parts > 2 else 's'} as notes: when "
+            "they say go on (or next, keep going, yes), read the next part word for word, then stop again. If they "
+            "ask something else, answer that and offer to carry on. ") if parts > 1 else ""
+    return (f"Fact, not to read aloud: they asked to hear \"{label}\" in full. Read it word for word, a part at a "
+            "time: say only the part you are given now, then stop. " + rest +
+            "No progress filler and no summary in its place, and never read a part twice unless they ask.")
+
+
+def read_out_part(label: str, index: int, total: int, text: str) -> str:
+    """A later part of a read-out, held as a note until they say go on (SPK-695)."""
+    return (f"Read-out of \"{label}\", part {index} of {total}: read it word for word when they say go on, "
+            f"not before: {text}")[:2000]
+
+
 SHOW_ME_REQUESTED = ("There's no picture yet. I've asked for a screenshot of what it's looking at; "
                      "it will open in the app when it arrives.")
 
@@ -1789,8 +1813,8 @@ def earlier_task_finished(names: Names, request: str, spoken: str) -> str:
 
 
 def result_notes(name: str | None, full: str | None, spoken: str | None) -> list[str]:
-    """The finished task's whole answer as background notes the voice answers follow-ups from
-    (not read aloud), split to fit live-call appends. Code fences are unwrapped and only lines that
+    """The finished task's whole answer as background notes the voice answers follow-ups and requests
+    for detail from (never read out unprompted), split to fit live-call appends. Code fences are unwrapped and only lines that
     look like secrets are dropped: rejecting the whole answer (one code block or "token:" did it)
     left the voice nothing to recall, so it re-ran the task for every question about the report."""
     from ..text import MAX_RESULT_FULL, SENSITIVE_TEXT_RE, without_commands
@@ -1801,8 +1825,10 @@ def result_notes(name: str | None, full: str | None, spoken: str | None) -> list
     if not text or text == (spoken or "").strip():
         return []
     label = notice_text(name, 80) or "that task"
-    head = (f"Background notes, not to read aloud. Full report from the task \"{label}\"; answer questions "
-            f"about it from these notes without starting new work")
+    # SPK-695: these are what the voice speaks from when they ask for detail ("not to read aloud" left
+    # it nothing it felt allowed to say past the short line).
+    head = (f"Background notes: speak from these when they ask for detail. Full report from the task \"{label}\"; "
+            f"answer questions about it from these notes without starting new work")
     room = RESULT_BACKGROUND_CHARS - len(head) - 16
     chunks = [text[i:i + room] for i in range(0, len(text), room)]
     if len(chunks) == 1:
