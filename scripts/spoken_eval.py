@@ -17,6 +17,10 @@ Two sources:
   --cases   a fixed set of invented final answers (old one-line style and the new SCREEN/SPOKEN style)
             run through the real result parser; no store needed.
 
+Read-out cases (SPK-695, ``--cases``): the user asked to hear the whole thing ("read the plan out loud").
+Here a short line is the failure: ``complete`` means every item of the answer is said, untrimmed, and
+``unsafe`` means a command, path, URL or secret reached the voice.
+
 Usage: spoken_eval.py [--db PATH] [--cases] [--json OUT] [--max-over F --min-answer F --max-defers F]
 Exit 1 only when a threshold is given and the after score misses it.
 """
@@ -131,6 +135,41 @@ CASES: list[tuple[str, str]] = [
 ]
 
 
+_PLAN_STEPS = ["Book the venue for the team offsite by Friday.", "Send the agenda to everyone on Monday.",
+               "Order lunch for twenty people from the usual place.", "Set up the projector and the spare microphones.",
+               "Collect the feedback forms at the end of the day."]
+_PLAN = ("Here's the offsite plan.\n\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(_PLAN_STEPS, 1))
+         + "\n\nThe sheet is at https://example.com/offsite.\nDONE: Plan written\nSCREEN: Five steps; venue first.\n")
+_RECIPE = ["Heat the oven to 400 degrees.", "Toss the squash with olive oil and a pinch of salt.",
+           "Roast it for thirty minutes, turning once.", "Blend it with the stock until smooth.",
+           "Season with pepper and a squeeze of lemon."]
+# (case, final answer, items that must all be said)
+READ_OUT_CASES: list[tuple[str, str, list[str]]] = [
+    ("read-out: only a lead-in written", _PLAN + "SPOKEN: Here's the plan; it has five steps.", _PLAN_STEPS),
+    ("read-out: whole script written", _PLAN + "SPOKEN: " + " ".join(_PLAN_STEPS), _PLAN_STEPS),
+    ("read-out: walk me through the recipe", "Squash soup, five steps.\n\n" + "\n".join(f"- {s}" for s in _RECIPE)
+     + "\n\n```\nopen ~/Recipes/soup.md\n```\nDONE: Recipe found\nSPOKEN: It's a five-step soup; see the card.", _RECIPE),
+]
+_UNSAFE = re.compile(r"https?://|example\.com|~/|`|&&|\bsk-")
+
+
+def grade_read_out(ear: str, items: list[str]) -> dict:
+    said = (ear or "").lower()
+    missing = [i for i in items if i.rstrip(".").lower() not in said]
+    return {"words": len((ear or "").split()), "complete": not missing, "missing": len(missing),
+            "unsafe": bool(_UNSAFE.search(ear or ""))}
+
+
+def run_read_out_cases() -> list[dict]:
+    out = []
+    for name, answer, items in READ_OUT_CASES:
+        result = T.split_result(answer, (), long=True) or {}
+        row = grade_read_out(result.get("spoken") or "", items)
+        row["case"], row["spoken"] = name, result.get("spoken")
+        out.append(row)
+    return out
+
+
 def run_cases() -> list[dict]:
     out = []
     for name, answer in CASES:
@@ -157,6 +196,11 @@ def main() -> int:
             print(f"{r['case']:<32} {r['words']:>3}w answer={r['answer']} defers={r['defers']} | {r['spoken']}")
         report["cases"] = summarize(rows)
         after = report["cases"]
+        reads = run_read_out_cases()
+        for r in reads:
+            print(f"{r['case']:<32} {r['words']:>3}w complete={r['complete']} unsafe={r['unsafe']}")
+        report["read_out"] = {"n": len(reads), "complete": round(sum(r["complete"] for r in reads) / len(reads), 3),
+                              "unsafe": round(sum(r["unsafe"] for r in reads) / len(reads), 3)}
     else:
         results = load(Path(a.db).expanduser())
         before = [grade(r.get("spoken") or "", r.get("full") or "") for r in results]

@@ -61,7 +61,7 @@ HANDOFF_TOOL = {
 GROK_RULES = (
     "\n\n# Your work tool\nWhenever these rules say to delegate, hand off, or start work, call the `handoff` "
     "function with the request (and `task_id` for a follow-up to an open task). Call it in the same turn, "
-    "before or while you acknowledge. Background notes arrive as system messages: use them, never read them out."
+    "before or while you acknowledge. Background notes arrive as system messages: use them, never read them out unprompted; speak from them when they ask for detail, and read a read-out's next part when they say go on."
 )
 
 

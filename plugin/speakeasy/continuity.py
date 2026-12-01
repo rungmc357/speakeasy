@@ -403,6 +403,51 @@ def _budgeted(db: sqlite3.Connection, deadline: float) -> _Budget:
 
 BASE_TTL_S = 120.0       # a call's prepared chat list is reused this long, then read again
 BASE_SNIPPETS = 8        # chats whose latest lines are read ahead (the always-offered recent ones)
+HUMAN_MAX = 200_000      # more of the person's own messages than this: search the old way
+HUMAN_BUDGET_S = 3.0     # reading them is off the user's wait at call start; never let it run on
+
+
+def _human_messages(db: sqlite3.Connection, sessions: list[str], since: float,
+                    floor: int) -> tuple[dict[int, str] | None, int]:
+    """What ``_term_sessions`` filters each word's hits down to, read once: the person's own
+    recent messages in *sessions* (id -> session), plus the newest message id at the time.
+    ``(None, 0)`` when it can't be read (or is too big): each word then searches the old way."""
+    if not sessions:
+        return {}, 0
+    budget = _budgeted(db, time.monotonic() + HUMAN_BUDGET_S)
+    try:
+        top = int(db.execute("SELECT MAX(id) FROM messages").fetchone()[0] or 0)
+        marks = ",".join("?" * len(sessions))
+        rows = db.execute(
+            f"""SELECT m.id, m.session_id FROM messages m WHERE m.session_id IN ({marks}) AND m.id >= ?
+                  AND m.timestamp > ? AND m.role = 'user' {_HUMAN} LIMIT ?""",
+            (*sessions, floor, since, HUMAN_MAX + 1)).fetchall()
+    except (sqlite3.Error, TypeError, ValueError):
+        return None, 0
+    finally:
+        budget.stop()
+    if len(rows) > HUMAN_MAX:
+        return None, 0
+    return {int(i): s for i, s in rows}, top
+
+
+def _indexed_term_sessions(db: sqlite3.Connection, term: str, base: "Base", sessions: list[str]) -> set[str]:
+    """``_term_sessions`` for a prepared chat list: the word's recent hits from the full-text index
+    (rowids only, no message rows read), kept when they are one of the person's own messages read
+    at call start; messages newer than that read are searched the old way (a handful at most)."""
+    assert base.human is not None
+    try:
+        hits = db.execute("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? AND rowid >= ?",
+                          ('"' + term.replace('"', "") + '"', base.floor)).fetchall()
+    except sqlite3.Error as exc:
+        if _interrupted(exc):
+            raise _OverBudget from exc
+        return _term_sessions(db, term, base.since, sessions, base.floor)  # no full-text index
+    human = base.human
+    found = {human[r[0]] for r in hits if r[0] in human}
+    if any(r[0] > base.top for r in hits):
+        found |= _term_sessions(db, term, base.since, sessions, base.top + 1)
+    return found
 
 
 @dataclasses.dataclass
@@ -413,6 +458,13 @@ class Base:
     days: int
     made: float                                   # time.monotonic() when read
     snippets: dict[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    # SPK-694: the person's own messages in these chats since ``floor`` (message id -> chat session),
+    # read once with the rest. A word is then matched from the full-text index alone (rowids only)
+    # and looked up here; joining every hit back to its message row is what made one common word
+    # cost 0.5-1.3 s on a large history and kept every hand-off at the 1.2 s search budget.
+    # ``top`` is the newest message id when read; newer messages are searched the old way.
+    human: dict[int, str] | None = None
+    top: int = 0
 
     def fresh(self, max_age: float = BASE_TTL_S) -> bool:
         return time.monotonic() - self.made < max_age
@@ -432,6 +484,7 @@ def prepare(state_db: Path, *, days: int = RECENT_DAYS, now: float | None = None
         base = Base(convs, since, _recent_floor(db, since), days, time.monotonic())
         for c in convs[:snippets]:
             base.snippets[c.session_id] = _snippets(db, c.session_id)
+        base.human, base.top = _human_messages(db, [c.session_id for c in convs], since, base.floor)
         return base
     except sqlite3.Error:
         return None
@@ -476,7 +529,10 @@ def conversations_with_context(state_db: Path, request: str, *, days: int = RECE
                     if time.monotonic() > deadline:
                         break  # routing waits on this: the rarest (longest) words were searched first
                     try:
-                        found = _term_sessions(db, term, since, ids, floor)
+                        if base is not None and base.human is not None:
+                            found = _indexed_term_sessions(db, term, base, ids)
+                        else:
+                            found = _term_sessions(db, term, since, ids, floor)
                     except _OverBudget:
                         logger.info("speakeasy: chat search stopped at its %.1f s budget", SEARCH_BUDGET_S)
                         break
