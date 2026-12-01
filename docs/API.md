@@ -122,9 +122,14 @@ it says only `{"ok": true, "platform": "voice"}`; the fields below are for apps 
   "ok": true,
   "platform": "voice",
   "version": "0.2.0",
-  "provider": "openai"
+  "provider": "openai",
+  "server": {"mode": "child", "pid": 4242, "connector_version": "0.2.0"}
 }
 ```
+`server.mode` is `child` (the server runs in its own process; `connector_version` is the plugin
+version the gateway side loaded) or `inprocess` (inside the gateway: `configured` says what
+config.yaml asked for, and `fallback` says why the server process couldn't start, empty when
+`inprocess` was chosen).
 
 ## POST /voice/pair
 

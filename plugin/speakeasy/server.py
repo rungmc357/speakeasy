@@ -124,6 +124,15 @@ def _is_own_address(ip: str) -> bool:
         return False
 
 
+def _server_mode(service: Any) -> dict[str, Any]:
+    """``/health``'s server line (SPK-682): ``child`` (its own process, with the gateway connector's
+    version) or ``inprocess`` (and why, when the server process couldn't start)."""
+    info = getattr(service, "run_mode", None)
+    out = dict(info) if isinstance(info, dict) else {"mode": "inprocess"}
+    out.setdefault("connector_version", __version__ if out.get("mode") == "inprocess" else "")
+    return out
+
+
 def same_machine(peer: str, headers: Any) -> bool:
     """The request came from an app on this machine: a direct loopback connection, or one through a
     local proxy (Tailscale serve) whose forwarded client address is this machine's own."""
@@ -691,7 +700,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(200, {"ok": True, "platform": "voice", "version": __version__,
                                   "provider": self.service.settings.get()["voice"]["provider"],
                                   # setup checks it found its own profile's server (profiles.py)
-                                  "home_id": home_id(self.service.home), "profile": profile_name(self.service.home)})
+                                  "home_id": home_id(self.service.home), "profile": profile_name(self.service.home),
+                                  # SPK-682: own process or inside the gateway, and the gateway side's version
+                                  "server": _server_mode(self.service)})
                 return
             push_event = re.fullmatch(r"/voice/push/events/([A-Za-z0-9_-]{16,64})", path)
             if push_event:  # the notification extension: not a sign the app is open

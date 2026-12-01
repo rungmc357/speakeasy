@@ -14,6 +14,10 @@ import offline_model
 import process_state
 import temp_homes
 import thread_hygiene
+
+# SPK-682: the gateway reloader starts the server in its own process by default. Tests drive the
+# in-process server unless they ask for the child (test_server_process.py does).
+os.environ.setdefault("SPEAKEASY_SERVER_MODE", "inprocess")
 from fakes import FakeHermesServer, FakeLiveWorker, FakeTransport, make_home, http  # noqa: F401
 from speakeasy import delivery as _delivery
 from speakeasy import duck as _duck

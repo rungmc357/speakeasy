@@ -30,7 +30,8 @@ class SecureInputMixin:
     def _init_secure(self, wire: bool) -> None:
         self.secure = S.SecureInputs(notify=self._secure_notify, settled=self._secure_settled)
         self.secure_wired = {"secret": False, "sudo": False, "login": False}
-        if wire:
+        from .child import in_child
+        if wire and not in_child():  # in the server process the gateway hooks the prompts (child.py)
             self.wire_secure_input()
 
     def wire_secure_input(self) -> dict[str, bool]:

@@ -1,7 +1,9 @@
-"""The ``voice`` gateway platform: runs the Speakeasy HTTP server inside the Hermes gateway.
+"""The ``voice`` gateway platform: starts the Speakeasy HTTP server and keeps it running.
 
-No separate process. ``connect`` starts the loopback server (``server.py``) and ``disconnect``
-stops it. Real work does not flow through gateway messages: each voice task is a Hermes run on the
+By default the server runs in its own process (connector.py / child.py, SPK-682) so a busy gateway
+can't slow the apps down; ``speakeasy.server_mode: inprocess`` keeps it inside the gateway, as it
+was before. ``connect`` starts it and ``disconnect`` stops it. Real work does not flow through gateway
+messages: each voice task is a Hermes run on the
 user's own API server (``/v1/runs``) in its own session, so it runs with the user's model, tools,
 memory, skills and approvals. See docs/ARCHITECTURE.md and docs/API.md.
 """

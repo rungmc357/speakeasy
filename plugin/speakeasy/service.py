@@ -1963,7 +1963,8 @@ class VoiceService(SecureInputMixin):
             parent, parent_request = self.store.title_context(key)
             try:
                 title = drop_names(titler(title_input(task["request"], parent=parent, parent_request=parent_request,
-                                                      names=(user, assistant))), user, assistant)
+                                                      names=(user, assistant), asked=self.store.asked_text(key))),
+                                   user, assistant)
             except Exception as exc:
                 logger.info("speakeasy: title sweep skipped a task (%s)", type(exc).__name__)
                 title = None

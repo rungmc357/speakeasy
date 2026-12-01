@@ -133,7 +133,9 @@ def is_disk_io_error(exc: BaseException) -> bool:
 
 class LiveReloader:
     def __init__(self, package: str, plugin_dir: Path, home: Path, host: str, port: int,
-                 check_s: float = CHECK_S):
+                 check_s: float = CHECK_S, allow_child: bool = True):
+        self.allow_child = allow_child  # False: always in-process (tests that drive modules directly)
+        self.mode, self.fallback = "", ""
         self.package, self.plugin_dir, self.home = package, Path(plugin_dir), Path(home)
         self.host, self.port, self.check_s = host, port, check_s
         self.server: Any = None
@@ -286,11 +288,25 @@ class LiveReloader:
         version = manifest_version(self.plugin_dir)
         setattr(package, "__version__", version)  # server/service read it at import
         importlib.import_module(f"{self.package}.router").bind_home(self.home)
+        # SPK-682: the server runs in its own process unless config says otherwise or it can't start.
+        fallback = ""
+        connector = importlib.import_module(f"{self.package}.connector") if self.allow_child else None
+        mode = connector.choose_mode(self.home) if connector is not None else "inprocess"
+        if connector is not None and mode == "child":
+            server = connector.ChildServer(self.home, self.host, self.port, self.package, self.plugin_dir, version)
+            try:
+                server.start()
+                self.version, self.mode, self.fallback = version, "child", ""
+                return server
+            except Exception as exc:
+                fallback = f"the server process couldn't start ({type(exc).__name__}: {exc})"[:300]
+                logger.error("speakeasy: %s; running the server inside the gateway instead", fallback)
         service_mod = importlib.import_module(f"{self.package}.service")
         server_mod = importlib.import_module(f"{self.package}.server")
         server = server_mod.SpeakeasyServer(service_mod.VoiceService(self.home), self.host, self.port)
+        setattr(server.service, "run_mode", {"mode": "inprocess", "configured": mode, "fallback": fallback})
         server.start()
-        self.version = version
+        self.version, self.mode, self.fallback = version, "inprocess", fallback
         return server
 
     # -- lifecycle -----------------------------------------------------------------------------
