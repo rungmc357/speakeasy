@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 import SpeakeasyCore
@@ -279,3 +280,4 @@ extension FilmFrames {
         return out
     }
 }
+#endif

@@ -50,6 +50,7 @@ RECENT_KEPT_S = 14 * 86400      # Recent looks back this far
 BACKGROUND_ITEMS = 5
 LIVE_LINES = 8                  # Hermes conversations (not Speakeasy tasks) given a live line per build
 LINE_CHARS = 90
+UPDATED_LINE_S = 90             # SPK-645: a running card reads "Updated: <change>" this long after Home steered it
 TITLE_CHARS = 80
 # SPK-526: under load (a busy Mac serving Speakeasy) a read of Hermes' history or Home's stack can
 # fail for a moment. Home then serves the last good one instead of none, for at most this long.
@@ -479,6 +480,22 @@ class NowModel:
         return line
 
     # -- one Speakeasy task ----------------------------------------------------------------------
+    def _home_update(self, key: str, now: float) -> dict[str, Any] | None:
+        """The last change Home passed into this running job ({text, at}), or None (home_chat
+        ``_mark_updated``)."""
+        try:
+            raw = self.store.get_meta(f"home_updated:{key}")
+            got = json.loads(raw) if raw else None
+        except Exception:
+            return None
+        if not isinstance(got, dict) or not isinstance(got.get("text"), str) or not got["text"].strip():
+            return None
+        try:
+            at = float(got.get("at") or 0)
+        except (TypeError, ValueError):
+            return None
+        return {"text": got["text"].strip(), "at": at} if at <= now + 5 else None
+
     def _work_model(self, key: str) -> dict[str, Any] | None:
         """The job's model for Home's card: what Hermes served once known, else what the job was
         started on (a pick, or the Hermes default it was sent to). None when nothing is known."""
@@ -548,6 +565,13 @@ class NowModel:
                     line, kind = "Stopping", "think"
                 elif status in RS.WORKING:
                     line, kind = live_status.START_LINE, "think"
+            updated = self._home_update(row["key"], now)
+            if updated is not None:
+                # SPK-645: Home passed a change into this running job. The card says so ("Updated:
+                # nonstop only") for a while, over its live line, and keeps the change as a field.
+                item["updated"] = updated["text"]
+                if now - updated["at"] < UPDATED_LINE_S:
+                    line, kind = "Updated: " + updated["text"], "think"
             item.update(kind=WORKING, line=_clip(line, LINE_CHARS))
             if line and kind:
                 item["step_kind"] = kind
@@ -725,11 +749,6 @@ class NowModel:
             if key:
                 approvals[key] = a
         name = svc.settings.get()["assistant_name"]
-        projects = getattr(svc, "projects", None)
-        # SPK-254: a job card says its project once filed, else offers the one project its words name.
-        known_projects = projects._read() if projects is not None else []
-        project_links = projects._links() if known_projects else {}
-        project_selected = projects.selected(known_projects) if known_projects else None
         by_place: dict[str, dict[str, Any]] = {}
         by_thread: dict[str, dict[str, Any]] = {}
         items: list[dict[str, Any]] = []
@@ -749,10 +768,6 @@ class NowModel:
                 continue
             item["_thread"] = threads.get(row["key"]) or place
             item["_run_key"] = row["key"]
-            if known_projects:
-                item.update(projects.card_fields(
-                    row["key"], (item.get("title") or "", self.store.request_text(row["key"]) or ""),
-                    known_projects, project_links, project_selected))
             if row.get("answered"):
                 answered_keys.add(row["key"])
             held = by_place.get(place)

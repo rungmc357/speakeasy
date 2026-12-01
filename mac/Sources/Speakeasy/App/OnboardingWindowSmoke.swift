@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SpeakeasyCore
 import SwiftUI
@@ -119,3 +120,4 @@ enum OnboardingWindowSmoke {
         return found
     }
 }
+#endif

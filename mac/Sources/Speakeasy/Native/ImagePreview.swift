@@ -5,68 +5,6 @@ import SpeakeasyClient
 
 // MARK: - Image result cards
 
-/// Thumbnail for one image a task produced. Bytes come only from the authenticated
-/// api route for this exact run and card number; clicking opens the full image.
-struct ImageResultCard: View {
-    let runID: String
-    let card: ImageCard
-    /// Every image in the task, so the full-size window can step through them with arrow keys.
-    var all: [ImageCard] = []
-    @ObservedObject var model: VoicePanelModel
-    @State private var image: NSImage?
-    @State private var failed = false
-
-    var body: some View {
-        Button {
-            if let image { openFullSize(image) }
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                ZStack {
-                    Color.primary.opacity(0.05)
-                    if let image {
-                        Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
-                    } else {
-                        Image(systemName: failed ? "photo.badge.exclamationmark" : "photo")
-                            .font(.system(size: 22)).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity).frame(height: 150)
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                HStack(spacing: 6) {
-                    Text("\(card.number). \(card.name)").font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 10))
-                }
-                .foregroundStyle(.secondary)
-            }
-            .padding(8)
-            .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.06)))
-        }
-        .buttonStyle(.plain)
-        .disabled(image == nil)
-        .help(image == nil ? (failed ? "Image unavailable" : "Loading image") : "Open full size")
-        .accessibilityLabel("Image \(card.number): \(card.name), open full size")
-        .task(id: "\(runID)/\(card.number)") {
-            image = nil; failed = false
-            if let data = await model.loadProductImage(runID, card.number), let loaded = NSImage(data: data) {
-                image = loaded
-            } else {
-                failed = true
-            }
-        }
-    }
-
-    private func openFullSize(_ image: NSImage) {
-        let images = all.isEmpty ? [card] : all, runID = runID, load = model.loadProductImage
-        let start = images.firstIndex(where: { $0.number == card.number }) ?? 0
-        ImagePreviewWindow.shared.show(image, title: card.name, index: start, count: images.count) { i in
-            guard images.indices.contains(i), let data = await load(runID, images[i].number),
-                  let loaded = NSImage(data: data) else { return nil }
-            return (loaded, images[i].name)
-        }
-    }
-}
-
 // MARK: - Live view
 
 /// What a running task is looking at right now. Refetched whenever the server's `seq` moves;

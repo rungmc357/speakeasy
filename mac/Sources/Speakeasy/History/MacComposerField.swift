@@ -109,6 +109,15 @@ struct MacComposerField: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    /// One line up to `maxLines` tall: SwiftUI would otherwise stretch the scroll view to fill.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ComposerScroll, context: Context) -> CGSize? {
+        if let width = proposal.width, width.isFinite, let tv = nsView.textView, abs(tv.frame.width - width) > 0.5 {
+            tv.frame.size.width = width
+        }
+        let height = nsView.intrinsicContentSize.height
+        return CGSize(width: proposal.width ?? 200, height: height)
+    }
+
     func makeNSView(context: Context) -> ComposerScroll {
         let scroll = ComposerScroll()
         let view = ComposerTextView(frame: .zero)

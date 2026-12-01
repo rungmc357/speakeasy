@@ -31,8 +31,6 @@ public struct HistorySession: Equatable, Sendable, Identifiable, Hashable {
     public var automated: Bool
     /// Servers with `agents`: the Hermes profile this chat talks to, when it isn't Speakeasy's own.
     public var agent: AgentInfo?
-    /// Servers with `projects` (SPK-254): the project this conversation is in, if any.
-    public var project: ProjectRef?
     /// SPK-642: the Telegram topic / Discord channel or thread / DM person it lives in; nil = no name
     /// of its own (or an older plugin): the row shows `title` as before.
     public var place: ChatPlace?
@@ -67,7 +65,6 @@ public struct HistorySession: Equatable, Sendable, Identifiable, Hashable {
                   automated: o["automated"] as? Bool ?? false)
         if automated && state == .needsYou { state = .idle }
         agent = AgentInfo(json: o["agent"])
-        project = ProjectRef(json: o["project"])
         place = ChatPlace(json: o)
     }
 

@@ -45,6 +45,7 @@ struct GrokSignInRequestButton: View {
     }
 }
 
+#if DEBUG
 /// `--settings-voice-snapshot <dir>`: the Voice tab's sign-in rows with invented statuses (an older
 /// plugin's Codex row with Update, a signed-out Grok row) as PNGs, in the current appearance
 /// (`SPEAKEASY_APPEARANCE=light|dark`). Development only; no server.
@@ -85,3 +86,4 @@ enum VoiceSignInSnapshot {
         }
     }
 }
+#endif

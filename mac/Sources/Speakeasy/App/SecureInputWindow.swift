@@ -76,6 +76,7 @@ final class SecureInputWindowController: NSObject, NSWindowDelegate {
     }
 }
 
+#if DEBUG
 /// `--secure-input-shots DIR`: the key and sudo cards in light and dark, as PNGs (fixtures only).
 @MainActor
 enum SecureInputShots {
@@ -119,3 +120,4 @@ enum SecureInputShots {
         exit(0)
     }
 }
+#endif

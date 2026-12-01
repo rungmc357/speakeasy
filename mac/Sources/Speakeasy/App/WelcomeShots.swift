@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 import SpeakeasyCore
@@ -160,3 +161,4 @@ enum WelcomeShots {
         print("welcome shot \(path)")
     }
 }
+#endif

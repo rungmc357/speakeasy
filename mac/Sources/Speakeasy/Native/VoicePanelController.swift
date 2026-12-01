@@ -341,6 +341,14 @@ struct TranscriptGrip: NSViewRepresentable {
 
 @MainActor
 final class VoicePanelController {
+    /// Filming resizes without animation (Debug-only film harness; always false in Release).
+    static var filming: Bool {
+        #if DEBUG
+        return FilmFrames.filming
+        #else
+        return false
+        #endif
+    }
     let model: VoicePanelModel
     private let panel: VoicePanel
     private let hosting: PanelHostingView<MacNowVoiceSurface>
@@ -576,7 +584,7 @@ final class VoicePanelController {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             resizeScheduled = false
-            resize(animated: panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !FilmFrames.filming)
+            resize(animated: panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !Self.filming)
         }
     }
 
