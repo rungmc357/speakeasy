@@ -4,6 +4,41 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 102 · one thing at a time on the Mac, cards that open properly, fewer surprise calls
+iPhone build 102, plugin 0.3.65 and Mac app 0.3.28.
+
+### You'll notice
+- **The Mac shows one thing in the middle.** Opening a chat replaces Home in the main area, with a Back to Home button, and your running and finished work sits in a Work panel on the right. You can drop, paste or upload screenshots and files straight into a chat.
+- **Cards open a panel, then the conversation.** On the iPhone and the Mac, tapping any card, widget or running job opens its panel with the whole written answer. From there the conversation opens at the top of that reply, not at the bottom of the chat.
+- **Chats from Telegram and Discord carry their channel or thread name** instead of a guessed topic title, on the iPhone and the Mac.
+- **Typed questions on Home get quick answers.** A short question you type is answered right away, the way a spoken one is, and your own instructions for Hermes apply on every path.
+- **A clarification steers the job it's about.** If you add detail on Home about something already running, that job takes it on instead of a second job starting. When it isn't clear which job you mean, Home asks.
+- **Better cards.** The card is picked after the research is done, always has the fields it needs, and keeps its links.
+- **Pictures you send show on Home** and open full size with a tap.
+- **iPhone Duo:** a Back button sits in the right-hand column while a chat is open, a swipe in from the right edge closes the chat, and there's a one-page option while it's open.
+- **Copy on a comparison card copies the whole table.**
+- **The Mac's bigger call view** has Share screen, Pause and Resume, Listen and attachments, like the iPhone's call screen.
+- **Mac Home matches the iPhone** down to the top bar, message box, empty Home, finding cards and the email widget.
+
+### Fixed
+- **No more surprise calls.** Every button and gesture that can start a call now only does so when you meant to call.
+- **No stale "Needs you".** The island, Lock Screen and widget no longer flag old jobs you've already seen, and "Not now" on an email draft puts it off without throwing it away.
+- **Buy asks once.** A checkout asks for your OK one time, and its card shows the order once it goes through instead of offering Buy again.
+- **Chats don't show "How I did it" before there's an answer.**
+- **Swiping up from Home's chat takes you back to Home.**
+- **On the Mac, closing the window keeps a voice message you're recording.**
+- **On the Mac, a short voice message's length fits on one line.**
+- **On the Mac, typing in a long chat no longer lags.**
+
+### Under the hood
+- A card-quality check now runs with every release.
+- Test-only helpers are left out of the shipped app.
+- Old branches and test copies were tidied away.
+
+### Removed
+- **Projects**, which had been retired, along with the old prototype screens, the old voice relay and unused Watch and helper code.
+- **The lone Copy button on Home cards** that only copied a title.
+
 ## Mac app 0.3.27 · a menu bar, a bigger call view, and Settings that opens
 Mac app 0.3.27. Works with plugin 0.3.64; no plugin change.
 
