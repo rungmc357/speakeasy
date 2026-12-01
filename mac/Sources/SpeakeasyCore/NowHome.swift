@@ -672,6 +672,9 @@ public struct NowStream: Equatable, Sendable {
         public var part: Part? = nil
         /// home-ack: your message whose acknowledgement is up and whose answer/job isn't yet.
         public var pending = false
+        /// SPK-644 (`home_quick`): an assistant reply the quick lane produced, with its label and
+        /// whether Go deeper (the full job for the same question) is still offered.
+        public var lane: QuickLane? = nil
         public init(id: String, kind: Kind, at: Date, text: String? = nil, itemID: String? = nil, widget: Widget? = nil,
                     line: String? = nil, itemIDs: [String] = [], role: Role? = nil, attribution: ReplyAttribution? = nil,
                     voiceDuration: TimeInterval? = nil, runID: String? = nil, clientID: String? = nil,
@@ -703,6 +706,20 @@ public struct NowStream: Equatable, Sendable {
             answer = o["answer"] as? Bool ?? false
             part = (o["part"] as? String).flatMap(Part.init(rawValue:))
             pending = o["pending"] as? Bool ?? false
+            lane = role == .assistant ? QuickLane(json: o["lane"]) : nil
+        }
+    }
+    /// SPK-644: how a Home reply was produced when it didn't take a full job: "Quick · from the web".
+    public struct QuickLane: Equatable, Sendable {
+        /// The quiet line under the answer ("Quick · from the web").
+        public var label: String
+        /// Go deeper is still offered (false once its full job started).
+        public var deeper: Bool
+        public init(label: String, deeper: Bool = true) { self.label = label; self.deeper = deeper }
+        public init?(json: Any?) {
+            guard let o = json as? [String: Any], (o["kind"] as? String) == "quick" else { return nil }
+            let label = (o["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.init(label: label.isEmpty ? "Quick answer" : label, deeper: o["deeper"] as? Bool ?? true)
         }
     }
     public var entries: [Entry]
