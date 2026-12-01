@@ -47,6 +47,7 @@ import time
 from typing import Any, Callable
 
 from . import host as host_mod
+from . import instructions as instructions_mod
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ MAX_TEXT = 4000
 REPLY_CHARS = 1500
 RESULT_CHARS = 1600           # a finished job's answer, for "what did it find?"
 JOBS = 8
-ACTIONS = {"none", "start", "follow_up", "cancel"}
+ACTIONS = {"none", "start", "follow_up", "cancel", "quick"}
 EXTRA_JOBS = 3                # "two asks in one message are two jobs": at most this many more per message
 CHOICE_META = "home_model"    # the coordinator's model pick, a catalog id ("provider/model"); unset = Auto
 WORK_META = "home_work_model"  # the Home chip's pick: the model jobs started from Home run on; unset = Hermes' default
@@ -126,6 +127,11 @@ ACK_TOKENS = 40
 # with a small prompt; the fallback line covers the rest.
 ACK_TIMEOUT_S = 8.0
 INTERRUPTED_S = 3600          # a turn cut off by a restart this recent gets a line saying so
+LANE_QUICK = "quick"   # SPK-644: home_messages.lane kind for an answer from the quick lookup lane
+# Go deeper on a quick answer: the full job's ask (the label's question, plus what Home already said).
+P_DEEPER = ("{question}\n\n(Home already gave a quick answer from one search: \u201c{answer}\u201d. Go deeper than "
+            "that: check it properly with fuller sources and add what a quick answer leaves out; say plainly if it "
+            "was wrong.)")
 PART_ACK, ANSWER = "ack", "answer"  # home_messages.part: the acknowledgement (above the capsule) / what follows it
 # SPK-407: a job Home's chat started says in the thread when it is done ("done": one per run, not part
 # of any exchange). It waits DONE_GRACE_S after the job settles: an answer opened or heard on a call by
@@ -552,8 +558,15 @@ When you answer about a job's status or result, lead with the useful thing, then
 tonight."
 
 Use a tool instead when the message needs doing or live or personal information: searching, booking, \
-buying, files, code, email, calendar, messages, the user's machines or accounts, weather, prices, news, \
-or anything about the user you don't already know. Anything the user wants shown or made (a card, a ticket, a \
+buying, files, code, email, calendar, messages, the user's machines or accounts, or anything about the \
+user you don't already know.
+- quick_lookup for one short public fact that changes and a quick search answers in a sentence: the \
+weather somewhere, a game's score, a stock or crypto price, today's top headline, the time somewhere, \
+a simple current fact ("who won the game last night", "what's bitcoin at"). "question" is the question in \
+self-contained words (name the place, team or thing); "reply" is a short line that shows you heard it. \
+Never for the user's own things (their files, accounts, calendar, machines), anything to do, make or \
+show, research that needs reading several sources, or a comparison: those are start_job. If you're \
+not sure a quick search settles it, start_job. Anything the user wants shown or made (a card, a ticket, a \
 pull request, a chart, a draft, a document, a picture, a list to keep) is a job too: jobs draw cards, \
 your reply can't.
 - start_job for new work. "request" is the task in self-contained words (resolve "it", "that", "the one \
@@ -641,12 +654,21 @@ TOOLS = [
             "job": _JOB, "request": {"type": "string", "description": "The new instruction in self-contained words."},
             "reply": _REPLY}, "required": ["job", "request", "reply"]}}},
     {"type": "function", "function": {
+        "name": "quick_lookup",
+        "description": "Answer one short public fact that changes (weather, a score, a price, a headline) with "
+                       "a quick search, in seconds. Not for the user's own things, doing or making anything, "
+                       "or research: those are start_job.",
+        "parameters": {"type": "object", "properties": {
+            "question": {"type": "string", "description": "The question in self-contained words (name the place, "
+                                                          "team or thing)."},
+            "reply": _REPLY}, "required": ["question", "reply"]}}},
+    {"type": "function", "function": {
         "name": "cancel_job",
         "description": "Stop a running job.",
         "parameters": {"type": "object", "properties": {"job": _JOB, "reply": _REPLY},
                        "required": ["job", "reply"]}}},
 ]
-_TOOL_ACTION = {"start_job": "start", "message_job": "follow_up", "cancel_job": "cancel"}
+_TOOL_ACTION = {"start_job": "start", "message_job": "follow_up", "cancel_job": "cancel", "quick_lookup": "quick"}
 # How an earlier reply's tool call shows in the coordinator's history (see ``_decide``).
 _HISTORY_TOOL = {"start": "start_job called: job", "follow_up": "message_job called: job",
                  "cancel": "cancel_job called: job"}
@@ -757,7 +779,7 @@ def parse(raw: Any, aliases: dict[str, str], titles: dict[str, str] | None = Non
         if action is None:
             return None
         data = {"action": action, "reply": args.get("reply") or raw.get("text") or "",
-                "job": args.get("job"), "request": args.get("request")}
+                "job": args.get("job"), "request": args.get("question") if action == "quick" else args.get("request")}
         extra = []
         for words in (args.get("more_jobs") or []) if name == "start_job" and isinstance(args.get("more_jobs"), list) else []:
             if isinstance(words, str) and words.strip():
@@ -795,6 +817,8 @@ def parse(raw: Any, aliases: dict[str, str], titles: dict[str, str] | None = Non
     request = data.get("request")
     request = " ".join(request.split()) if isinstance(request, str) and request.strip() else None
     if action in {"follow_up", "cancel"} and not run_id:
+        return None
+    if action == "quick" and not request:
         return None
     if action == "none" and not reply:
         return None
@@ -839,6 +863,10 @@ class HomeChat:
         self._busy: dict[str, threading.Event] = {}
         self._titles: dict[str, str] = {}
         self._ack_call: Callable[..., Any] | None = None   # tests script the acknowledgement writer
+        # SPK-644 quick lane: tests script its parts (None = the real instant answer, sources and writer).
+        self._instant: Callable[[str], str | None] | None = None
+        self._quick_facts: Callable[[str, str], tuple[list[dict[str, Any]], str]] | None = None
+        self._quick_writer: Callable[[list[dict[str, str]]], str | None] | None = None
         self.deadline_s = ACK_DEADLINE_S
         self._inflight: dict[str, _Turn] = {}
         self._decide_s: float | None = None   # running estimate of how long the coordinator takes
@@ -856,6 +884,8 @@ class HomeChat:
                 self.store._db.execute("ALTER TABLE home_messages ADD COLUMN quote TEXT")
             if "part" not in columns:   # home-ack: "ack" / "answer" on an assistant row of a turn
                 self.store._db.execute("ALTER TABLE home_messages ADD COLUMN part TEXT")
+            if "lane" not in columns:   # SPK-644: how a reply was produced ({"kind": "quick", ...})
+                self.store._db.execute("ALTER TABLE home_messages ADD COLUMN lane TEXT")
             self.store._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS home_messages_client "
                                    "ON home_messages(client_id) WHERE client_id IS NOT NULL")
             # Further jobs one message started ("two asks, two jobs"); the first is home_messages.run_id.
@@ -1128,13 +1158,13 @@ class HomeChat:
     def _rows(self, where: str = "", args: tuple = (), limit: int = SHOWN_MAX) -> list[dict[str, Any]]:
         with self.store._lock:
             rows = self.store._db.execute(
-                "SELECT id, client_id, role, text, at, model, run_id, action, voice, reply_to, files, quote, part "
+                "SELECT id, client_id, role, text, at, model, run_id, action, voice, reply_to, files, quote, part, lane "
                 f"FROM home_messages {where} ORDER BY at DESC, rowid DESC LIMIT ?", (*args, limit)).fetchall()
         names = ("id", "client_id", "role", "text", "at", "model", "run_id", "action", "voice", "reply_to", "files", "quote",
-                 "part")
+                 "part", "lane")
         out: list[dict[str, Any]] = [dict(zip(names, r)) for r in rows]
         for r in out:
-            for k in ("model", "voice", "files", "quote"):
+            for k in ("model", "voice", "files", "quote", "lane"):
                 try:
                     r[k] = json.loads(r[k]) if r[k] else None
                 except ValueError:
@@ -1143,15 +1173,15 @@ class HomeChat:
 
     def _add(self, role: str, text: str, at: float, client_id: str | None = None, model: dict | None = None,
              voice: dict | None = None, reply_to: str | None = None, files: list[dict] | None = None,
-             quote: dict | None = None, part: str | None = None) -> str:
+             quote: dict | None = None, part: str | None = None, lane: dict | None = None) -> str:
         mid = ("hu_" if role == "user" else "ha_") + secrets.token_hex(8)
         with self.store._lock, self.store._db:
             self.store._db.execute(
-                "INSERT INTO home_messages (id, client_id, role, text, at, model, voice, reply_to, files, quote, part) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO home_messages (id, client_id, role, text, at, model, voice, reply_to, files, quote, part, lane) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (mid, client_id, role, text, at, json.dumps(model) if model else None,
                  json.dumps(voice) if voice else None, reply_to, json.dumps(files) if files else None,
-                 json.dumps(quote) if quote else None, part))
+                 json.dumps(quote) if quote else None, part, json.dumps(lane) if lane else None))
         # Profile switching: a Home message belongs to the profile it was typed on (a reply to the
         # message it answers), so each profile's Home shows its own exchange.
         try:
@@ -1422,6 +1452,12 @@ class HomeChat:
             out["client_id"] = row["client_id"]   # the app swaps its own "sending" bubble for this one
         if row.get("pending") and row["role"] == "user":
             out["pending"] = True   # home-ack: the status capsule shows under its acknowledgement
+        lane = row.get("lane")
+        if isinstance(lane, dict) and row["role"] == "assistant" and lane.get("kind") == LANE_QUICK:
+            # SPK-644: how the answer was produced ("Quick · from the web") and whether Go deeper is
+            # still offered (it goes once its full job started).
+            out["lane"] = {"kind": LANE_QUICK, "label": str(lane.get("label") or ""),
+                           "deeper": not lane.get("deeper_run")}
         return out
 
     # -- the coordinator turn --------------------------------------------------------------------
@@ -1430,7 +1466,8 @@ class HomeChat:
         """``POST /voice/home/message {text, client_id?, attachments?, model?, reasoning?, agent?}``.
         Idempotent on client_id: a retry gets the first reply and never starts a second job."""
         if not isinstance(body, dict) or "text" not in body or not set(body) <= {
-                "text", "client_id", "attachments", "model", "reasoning", "agent", "source", "focus", "reply_to"}:
+                "text", "client_id", "attachments", "model", "reasoning", "agent", "source", "focus", "reply_to",
+                "deeper"}:
             raise self._error(400, "Send the message as text.")
         arrived = time.monotonic()   # F5: the turn's clock starts on arrival, not after Home's build
         text, client_id = body.get("text"), body.get("client_id")
@@ -1725,7 +1762,7 @@ class HomeChat:
         if files:
             newest = (newest + " " if newest else "") + "(with a picture or file attached)"
         parts.append("Newest message: " + _clip(newest or "(no words)", 1200))
-        return [{"role": "system", "content": _ACK_PROMPT.format(name=name)},
+        return [{"role": "system", "content": _ACK_PROMPT.format(name=name) + self.told()},
                 {"role": "user", "content": "\n\n".join(parts)}]
 
     def _write_ack(self, asked: str, last: str | None, history: list[dict[str, Any]] | None = None,
@@ -1760,20 +1797,21 @@ class HomeChat:
         return said, model, kind
 
     def _post_reply(self, turn: _Turn | None, said: str, action: str, model: dict | None,
-                    user_id: str) -> str | None:
+                    user_id: str, lane: dict | None = None) -> str | None:
         """The coordinator's reply into the thread. After an acknowledgement it is the answer part:
-        only what the acknowledgement didn't already say (nothing at all for a job's bare ack)."""
+        only what the acknowledgement didn't already say (nothing at all for a job's bare ack). A
+        quick-lane answer (*lane*) is kept whole: it is the answer, never an acknowledgement."""
         if turn is None:
-            return self._add("assistant", said, self.clock(), model=model, reply_to=user_id)
+            return self._add("assistant", said, self.clock(), model=model, reply_to=user_id, lane=lane)
         with turn.lock:
             if turn.ack is not None:
-                rest = after_ack(said, action, turn.ack)
+                rest = said if lane else after_ack(said, action, turn.ack)
                 return self._add("assistant", rest, self.clock(), model=model, reply_to=user_id,
-                                 part=ANSWER) if rest else None
+                                 part=ANSWER, lane=lane) if rest else None
             turn.visible = True
             turn.first_words_s = time.monotonic() - turn.started
             turn.first_kind = "reply"
-            return self._add("assistant", said, self.clock(), model=model, reply_to=user_id)
+            return self._add("assistant", said, self.clock(), model=model, reply_to=user_id, lane=lane)
 
     def _rest(self, turn: _Turn, text: str, client_id: str | None, ids: list[str], body: dict[str, Any],
               device_id: str | None, voice: dict | None, job_text: str | None, history: list[dict[str, Any]],
@@ -1785,8 +1823,16 @@ class HomeChat:
             focus = quote["run_id"]   # replying to a job card: "this"/"it" is that job
         context_text = self._with_quote(text, quote)
         turn.decide_started = time.monotonic()
-        decided, model = self._decide(context_text, history, (jobs, aliases), len(ids), focus=focus)
-        if decided is not None:
+        deeper = self._deeper(body.get("deeper"))
+        if deeper is not None:
+            # SPK-644 Go deeper on a quick answer: the full job for the same question, no coordinator turn.
+            last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
+            decided = {"action": "start", "run_id": None, "reply": pick_ack(deeper["question"], avoid=last),
+                       "request": P_DEEPER.format(question=deeper["question"], answer=deeper["answer"])}
+            model = None
+        else:
+            decided, model = self._decide(context_text, history, (jobs, aliases), len(ids), focus=focus)
+        if decided is not None and deeper is None:
             self._noted_decide(time.monotonic() - turn.decide_started)
         if decided is not None and decided["action"] == "none" and claims_work(decided["reply"]):
             # "Looking for a rain jacket." with no tool call starts nothing (seen live on a fast model):
@@ -1809,8 +1855,10 @@ class HomeChat:
                        if small_talk(text) and not ids else
                        {"reply": "", "action": "start", "run_id": None, "request": None})
             model = None
-        if ids and decided["action"] in {"none", "cancel"}:
+        if ids and decided["action"] in {"none", "cancel", "quick"}:
             decided = {**decided, "action": "start", "run_id": None}  # pictures always reach a job
+        if decided["action"] == "quick":
+            decided = self._lanes(turn, decided)
         if decided["action"] == "start" and decided["reply"]:
             # Never the same canned line twice in a row, and never a bare "On it." (Geo: chattier Home).
             last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
@@ -1837,7 +1885,8 @@ class HomeChat:
         reply_row = None
         if decided["reply"]:
             turn.decided.set()
-            reply_row = self._post_reply(turn, decided["reply"], decided["action"], model, user_id)
+            reply_row = self._post_reply(turn, decided["reply"], decided["action"], model, user_id,
+                                         lane=decided.get("lane"))
             if decided["action"] in {"none", "cancel"}:
                 # The reply IS the answer (no job follows to answer later): a closed phone hears it.
                 # A job's reply is only its acknowledgement; the job's own result notifies (calls.push).
@@ -1887,8 +1936,9 @@ class HomeChat:
                 # it and says so plainly when its answer differs (SPK-563).
                 earlier = " ".join(x for x in (turn.ack, decided.get("reply")) if x and answers_beyond_ack(x))
                 # Named from what the user typed, unless that message holds more than this one job.
-                started = self._start(job_body, device_id, text or job_text or "",
-                                      named_by=None if decided.get("extra") else (text or job_text or ""),
+                asked_words = deeper["question"] if deeper is not None else (text or job_text or "")
+                started = self._start(job_body, device_id, asked_words,
+                                      named_by=None if decided.get("extra") else asked_words,
                                       earlier=earlier[:EARLIER_LINE_CHARS] or None)
                 run_id = started.get("run_id")
                 self._chip_filed(chip, run_id)
@@ -1936,6 +1986,8 @@ class HomeChat:
             self.svc._now_changed()
             raise
         self._link(user_id, run_id, action)
+        if deeper is not None and run_id:
+            self._mark_deepened(deeper["id"], run_id)
         if action == "start" and isinstance(started, dict) and started.get("held"):
             # Held behind another job on the same project: the reply says when it starts, warmly
             # (no extra model call), and its card in the thread says "Waiting · after ...".
@@ -1974,6 +2026,88 @@ class HomeChat:
         logger.info("speakeasy: Home message handled (%s; first words %.1fs, %s; done %.1fs)", action,
                     turn.first_words_s or 0, turn.first_kind or "-", time.monotonic() - turn.started)
         return self._reply(user, reply, started=started)
+
+    # -- SPK-644: fast lanes for a typed question ------------------------------------------------
+    def told(self) -> str:
+        """The user's own instructions block for this profile's prompts ("" when none)."""
+        try:
+            extra = str((self.svc.settings.get() or {}).get("instructions_extra") or "")
+        except Exception:  # noqa: BLE001 - a stand-in service without settings
+            extra = ""
+        return instructions_mod.prompt_block(getattr(self.svc, "home", None), extra)
+
+    def fast_lanes(self) -> list[Callable[[str], dict[str, Any] | None]]:
+        """The lanes a question the coordinator marked as a quick lookup tries, in order, before a full
+        job. Each takes the question and returns its answer (``{"text", "label", ...}``) or None. Today
+        only the quick lookup; a slim-agent tier (one fast turn with a few read-only tools) goes after
+        it here, with no change to the coordinator or the thread."""
+        return [self._quick_lookup]
+
+    def _lanes(self, turn: _Turn, decided: dict[str, Any]) -> dict[str, Any]:
+        question = decided.get("request") or ""
+        for lane in self.fast_lanes():
+            try:
+                got = lane(question)
+            except Exception as exc:  # noqa: BLE001 - the next lane, then a full job
+                logger.info("speakeasy: a Home fast lane failed (%s)", type(exc).__name__)
+                got = None
+            if got and got.get("text"):
+                return {**decided, "action": "none", "run_id": None, "request": None, "reply": got["text"],
+                        "lane": {k: got[k] for k in ("kind", "label", "source", "question", "answer_ms") if k in got}}
+        # No fast lane could answer it for sure: the full job, with the coordinator's line as its ack.
+        logger.info("speakeasy: Home quick lookup passed to a full job")
+        return {**decided, "action": "start", "run_id": None}
+
+    def _quick_lookup(self, question: str) -> dict[str, Any] | None:
+        """The voice's quick-answer lane (calls.quick_answer) for a typed question: the clock, a date or
+        a sum computed here; else live prices, scores, the weather feed or one web search, plus one short
+        answer from the user's routing model. None when the results don't clearly answer it."""
+        from . import instant as instant_mod
+        from . import quick as quick_mod
+        settings = self.svc.settings.get() or {}
+        fast = settings.get("fast_routing") or {}
+        if not fast.get("quick_answers", True) or not quick_mod.eligible(question):
+            return None
+        started = time.monotonic()
+        home = getattr(self.svc, "home", None)
+        extra = str(settings.get("instructions_extra") or "")
+        told = instructions_mod.prompt_block(home, extra)
+        source = quick_mod.SOURCE_COMPUTED
+        spoken = (self._instant or instant_mod.answer)(question)
+        if spoken:
+            if told and instructions_mod.language(home, extra):
+                spoken = quick_mod.restyle(spoken, told, self._quick_writer)
+        else:
+            results, source = (self._quick_facts or quick_mod.sourced_facts)(question, fast.get("home_place") or "")
+            spoken = quick_mod.answer(question, time.strftime("%A, %B %d, %Y", time.localtime(self.clock())),
+                                      None, self._quick_writer, results, told)
+        took = int((time.monotonic() - started) * 1000)
+        if not spoken:
+            logger.info("speakeasy: Home quick lookup unsure after %d ms", took)
+            return None
+        logger.info("speakeasy: Home quick lookup answered in %d ms (%s)", took, source)
+        return {"kind": LANE_QUICK, "label": quick_mod.label(source), "source": source, "question": question,
+                "text": us_units_first(spoken)[:REPLY_CHARS], "answer_ms": took}
+
+    def _deeper(self, ref: Any) -> dict[str, str] | None:
+        """The quick answer a Go deeper tap is about (``m:ha_…`` or ``ha_…``): its id, question and text."""
+        if not isinstance(ref, str) or not ref.strip():
+            return None
+        mid = ref.strip().removeprefix("m:")
+        rows = self._rows("WHERE id=?", (mid,), limit=1)
+        lane = rows[0].get("lane") if rows else None
+        if not isinstance(lane, dict) or lane.get("kind") != LANE_QUICK or not lane.get("question"):
+            return None
+        return {"id": mid, "question": str(lane["question"]), "answer": _clip(rows[0].get("text"), 400)}
+
+    def _mark_deepened(self, mid: str, run_id: str) -> None:
+        rows = self._rows("WHERE id=?", (mid,), limit=1)
+        lane = rows[0].get("lane") if rows else None
+        if not isinstance(lane, dict):
+            return
+        lane["deeper_run"] = run_id
+        with self.store._lock, self.store._db:
+            self.store._db.execute("UPDATE home_messages SET lane=? WHERE id=?", (json.dumps(lane), mid))
 
     def _start(self, job_body: dict[str, Any], device_id: str | None, asked: str,
                named_by: str | None = None, earlier: str | None = None) -> dict[str, Any]:
@@ -2259,6 +2393,7 @@ class HomeChat:
                 "(\"Looking now.\"); never say you can't see them or explain how jobs work.\n") if attachments else ""
         system = _PROMPT.format(name=name, now=time.strftime("%A %B %-d, %-I:%M %p", time.localtime(self.clock())),
                                 jobs=job_lines, attachments=note, focus=self._focus_line(focus, aliases))
+        system += self.told()   # SPK-644: the user's own standing instructions ("always answer in Spanish")
         messages: list[dict[str, str]] = [{"role": "system", "content": system}]
         by_run = {run: alias for alias, run in aliases.items()}
         for row in history:
