@@ -4,6 +4,28 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 103 · buttons that show their progress, a voice that reads you the answer, a steadier server
+iPhone build 103, plugin 0.3.66 and Mac app 0.3.29.
+
+### You'll notice
+- **A card's next step shows its own progress.** Tapping a step like Start the fix no longer opens a pop-up. The button itself says Sending, then Sent (or that it's queued while the job is busy), then Fix started with what the job is doing and an Open button, then Done with a link to the result, or Try again. The iPhone and the Mac agree, even after a relaunch, and VoiceOver announces each change.
+- **On a call, the voice reads you the answer itself** at the end of a job, instead of the headline printed above the card.
+- **Drop a file or paste an image onto the Mac panel before a call starts.** It waits and goes with your next call instead of being refused.
+
+### Fixed
+- **Approving a card no longer throws an Undo bar across the screen.** The countdown and Undo sit inside the card, and on the iPhone Duo's two panes the app's Undo bar stays in the pane you used.
+- **Home and your chat list keep loading while several jobs run.**
+- **The call transcript no longer joins two of the voice's replies into one sentence,** so jobs started on a call see what was actually said.
+- **Job names keep the app names you said** instead of swapping in another one.
+
+### Under the hood
+- Speakeasy's server now runs in its own process next to Hermes, so a busy Hermes no longer slows Home and your chats or shows "Couldn't reach your Hermes." Same address and pairing.
+- Looking up which chat a request belongs to always stops at its time limit, so a large history can't hold up the start of a job.
+- Test runs and long sessions no longer leave stray Speakeasy server processes behind.
+
+### Removed
+- Nothing.
+
 ## Build 102 · one thing at a time on the Mac, cards that open properly, fewer surprise calls
 iPhone build 102, plugin 0.3.65 and Mac app 0.3.28.
 
