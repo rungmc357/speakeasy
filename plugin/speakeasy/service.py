@@ -195,6 +195,9 @@ CAPABILITIES["slash_skills"] = True
 # device-code login (codex_login.py). The plugin first looks for a working sign-in in every Codex
 # copy on the machine, and installs Codex when there is none; the app asks only when nothing works.
 CAPABILITIES["codex_login"] = True
+# SPK-678: POST /voice/drafts/{id} takes action "later" ("Not now": kept, sendable, no longer needs
+# you), and work rows carry ``drafts_waiting`` (does a pending draft here need you right now).
+CAPABILITIES["draft_later"] = True
 # Decision cards: POST /voice/tasks/{run_id}/question/{dismiss|undo}, history messages may name the
 # question they answer ("answers": run_id), and work carries question_closed (dismissed | moved_on).
 CAPABILITIES["question_actions"] = True
@@ -5816,9 +5819,9 @@ class VoiceService(SecureInputMixin):
         """approve | deny | revise one draft, bound to the exact hash the user saw."""
         action, digest, instructions = body.get("action"), body.get("sha256"), body.get("instructions")
         if (not set(body) <= {"action", "sha256", "instructions", "edit"}
-                or action not in {"approve", "deny", "revise", "edit", "save"}
+                or action not in {"approve", "deny", "revise", "edit", "save", "later"}
                 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
-            raise ServiceError(400, "action (approve|deny|revise|edit|save) and sha256 are required")
+            raise ServiceError(400, "action (approve|deny|revise|edit|save|later) and sha256 are required")
         if ("edit" in body) != (action == "edit"):
             raise ServiceError(400, "edit carries the changed fields, and only for action edit")
         if action == "revise":
@@ -5837,6 +5840,8 @@ class VoiceService(SecureInputMixin):
             return self._edit_draft(draft, body["edit"])
         if action == "save":
             return self._save_draft(draft)
+        if action == "later":
+            return self._later_draft(draft)
         target = {"approve": "approved", "deny": "denied", "revise": "revising"}[action]
         # Idempotent: repeating a decision already taken returns the current state, never re-sends.
         already = {"approve": {"approved", "sent", "failed"}, "deny": {"denied"}, "revise": {"revising"}}[action]
@@ -5893,6 +5898,21 @@ class VoiceService(SecureInputMixin):
         self.store.progress(draft["_key"], "milestone", "You edited the email draft")
         self.publish_all(draft["_key"])
         return self._draft_view(fresh)
+
+    def _later_draft(self, draft: dict[str, Any]) -> dict[str, Any]:
+        """"Not now" (SPK-678): the draft stays pending and sendable from its job page and Work, but
+        stops needing you: no amber orb, no Lock Screen or widget row, no call-board carry, no Home
+        recommendation. Nothing runs in Hermes. Idempotent; only a pending draft can be put off."""
+        if draft["status"] != "pending":
+            raise ServiceError(409, f"draft is {draft['status']}")
+        self.store.later_draft(draft["draft_id"])
+        home = getattr(self, "home_state", None)
+        if home is not None:
+            home.invalidate()
+        self.publish_all(draft["_key"])
+        view = self._draft_view(self.store.draft(draft["draft_id"]) or draft)
+        view["draft"]["later"] = True
+        return view
 
     def _save_draft(self, draft: dict[str, Any]) -> dict[str, Any]:
         """Save draft: the task puts exactly this email in the mail account's Drafts (or updates the

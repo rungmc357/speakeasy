@@ -854,6 +854,12 @@ class NowModel:
                   "waiting": sum(i["kind"] == WAITING for i in items),
                   "finished_unread": sum(i["kind"] == NEW_ANSWER for i in items),
                   "on_its_own_running": len(background)}
+        try:
+            # SPK-678: email drafts that need you now (fresh, unopened since written, not put off). Not
+            # Home items (a draft is its job's result card), but the orb and Lock Screen count them.
+            counts["drafts_waiting"] = len(self.store.keys_needing_drafts(now))
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).debug("speakeasy: could not count waiting drafts", exc_info=True)
         tiers: dict[str, int] = {}
         for i in items:
             tiers[str(i["tier"])] = tiers.get(str(i["tier"]), 0) + 1

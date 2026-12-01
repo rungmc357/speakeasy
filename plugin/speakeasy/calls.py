@@ -1759,7 +1759,7 @@ class SidebandWorker:
                 interaction.spoken_tasks[task_id] = now
         try:
             if spoke and key and status == "completed" and not self.store.is_seen(key):
-                self.store.mark_seen(key)  # told on the call: read, like opening it
+                self.store.mark_seen(key, opened=False)  # told on the call: read, like opening it (a draft still waits)
         except Exception:
             logger.debug("speakeasy: could not mark a spoken answer seen", exc_info=True)
         hook = getattr(self.rt, "now_changed", None)

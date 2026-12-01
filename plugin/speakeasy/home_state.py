@@ -187,6 +187,101 @@ def _cand(item: dict[str, Any], kind: str, ref: str, run: Any) -> dict[str, Any]
             "at": float(item.get("finished_at") or item.get("updated_at") or item.get("started_at") or 0)}
 
 
+
+def waiting_drafts(store: Any, now: float, *, needs_you: bool = False) -> list[dict[str, Any]]:
+    """Email drafts genuinely waiting on you, each with ``why``. A draft qualifies only when it is
+    pending (not sent, saved, denied or being revised), younger than ``DRAFT_FRESH_S``, the newest
+    draft on its thread (no later draft there, whatever became of it), no job has touched it since
+    (no later step of its own job, no later job in its Hermes session or whose request names its
+    subject), its job's result was not replied to or cleared from Work, and nobody said "Not now"
+    to it. When in doubt: not.
+
+    ``needs_you`` (SPK-678) is the stricter test behind the orb, the Lock Screen and the call board:
+    on top of the above, nobody has opened its job since the draft was written, and its result was
+    not dismissed from Home or expired there. Recommendations keep the plain test."""
+    try:
+        with store._lock:
+            db = store._db
+            dcols = {r[1] for r in db.execute("PRAGMA table_info(email_drafts)").fetchall()}
+            rcols = {r[1] for r in db.execute("PRAGMA table_info(runs)").fetchall()}
+            not_later = "AND d.later_at IS NULL " if "later_at" in dcols else ""
+            seen_cols = ("r.seen" if "seen" in rcols else "NULL") + ", " + ("r.seen_at" if "seen_at" in rcols else "NULL")
+            rows = db.execute(
+                "SELECT d.draft_id, d.idem_key, d.session_id, d.draft_json, d.created, d.updated, r.run_id, "
+                f"{seen_cols} FROM email_drafts d LEFT JOIN runs r ON r.idem_key=d.idem_key WHERE d.status='pending' "
+                f"{not_later}AND d.created >= ? ORDER BY d.created DESC LIMIT 10", (now - DRAFT_FRESH_S,)).fetchall()
+            if not rows:
+                return []
+            since = min(float(r[4] or 0) for r in rows)
+            keys = sorted({r[1] for r in rows})
+            marks = ",".join("?" * len(keys))
+            drafts = db.execute(
+                "SELECT draft_id, draft_json, created FROM email_drafts WHERE created > ? AND status != 'superseded'",
+                (since,)).fetchall()
+            events = db.execute(f"SELECT idem_key, created FROM work_events WHERE created > ? AND idem_key IN ({marks})",
+                                (since, *keys)).fetchall()
+            requests = db.execute(
+                "SELECT e.idem_key, e.text, e.created, r.session_id FROM work_events e LEFT JOIN runs r "
+                "ON r.idem_key=e.idem_key WHERE e.kind='request' AND e.created > ?", (since,)).fetchall()
+            try:
+                stack_rows = db.execute(
+                    "SELECT run_id, state, home_dismissed_at FROM home_stack WHERE run_id IS NOT NULL AND kind=?",
+                    (RESULT,)).fetchall()
+            except Exception:  # noqa: BLE001  (no Home stack yet: nothing was dismissed there)
+                stack_rows = []
+    except Exception:  # noqa: BLE001  (no drafts table yet)
+        return []
+    stack: dict[str, str] = {}
+    home_dismissed: set[str] = set()
+    for run_id, state, dismissed_at in stack_rows:
+        # A run can have more than one result row: any one cleared counts.
+        if stack.get(run_id) not in {DONE, GONE, EXPIRED}:
+            stack[run_id] = state
+        if dismissed_at:
+            home_dismissed.add(run_id)
+
+    def load(body: Any) -> dict[str, Any]:
+        try:
+            out = json.loads(body) or {}
+        except ValueError:
+            return {}
+        return out if isinstance(out, dict) else {}
+
+    def thread(d: dict[str, Any]) -> tuple[str, str]:
+        ctx = d.get("context")
+        ctx = ctx if isinstance(ctx, dict) else {}
+        return str(d.get("reply_to_message_id") or ""), _subject_key(ctx.get("thread_subject") or d.get("subject"))
+
+    later = [(did, thread(load(body)), float(created or 0)) for did, body, created in drafts]
+    out = []
+    for draft_id, key, session_id, body, created, updated, run_id, was_seen, seen_at in rows:
+        d = load(body)
+        created = float(created or 0)
+        touched = max(created, float(updated or 0))
+        reply_to, subject = thread(d)
+        if any(did != draft_id and at > created and ((reply_to and t[0] == reply_to) or (subject and t[1] == subject))
+               for did, t, at in later):
+            continue   # a later draft on the same thread (sent, saved, or another one waiting)
+        if any(k == key and at > touched + DRAFT_WORK_SLACK_S for k, at in events):
+            continue   # its own job did more after it
+        if any(k != key and at > created and ((session_id and sess == session_id)
+                                             or (len(subject) >= SUBJECT_MATCH_CHARS
+                                                 and subject in _subject_key(text)))
+               for k, text, at, sess in requests):
+            continue   # another job worked on it (or its thread) since
+        if run_id and stack.get(run_id) in {DONE, GONE}:
+            continue   # its result was replied to, or cleared from Work
+        if needs_you:
+            if run_id and (run_id in home_dismissed or stack.get(run_id) == EXPIRED):
+                continue   # dismissed from Home, or Home already let it go
+            if was_seen and (seen_at is None or float(seen_at) >= created):
+                continue   # opened since it was written (an older plugin's seen has no time: opened)
+        out.append({"draft_id": draft_id, "key": key, "subject": d.get("subject"), "at": created,
+                    "run_id": run_id,
+                    "why": "unsent draft, newest on its thread, no reply or job on it since it was written"})
+    return out
+
+
 class HomeState:
     """The stack and recommendations, persisted in the plugin's store (``home_stack``,
     ``home_recs_dismissed``, meta ``home_recs``)."""
@@ -516,71 +611,8 @@ class HomeState:
             return {r[0] for r in self.store._db.execute("SELECT id FROM home_recs_dismissed").fetchall()}
 
     def _pending_drafts(self, now: float) -> list[dict[str, Any]]:
-        """Email drafts genuinely waiting on you, each with ``why``. A draft qualifies only when it is
-        pending (not sent, saved, denied or being revised), younger than ``DRAFT_FRESH_S``, the newest
-        draft on its thread (no later draft there, whatever became of it), no job has touched it since
-        (no later step of its own job, no later job in its Hermes session or whose request names its
-        subject), and its job's result was not replied to or cleared from Work. When in doubt: not."""
-        try:
-            with self.store._lock:
-                db = self.store._db
-                rows = db.execute(
-                    "SELECT d.draft_id, d.idem_key, d.session_id, d.draft_json, d.created, d.updated, r.run_id "
-                    "FROM email_drafts d LEFT JOIN runs r ON r.idem_key=d.idem_key WHERE d.status='pending' "
-                    "AND d.created >= ? ORDER BY d.created DESC LIMIT 10", (now - DRAFT_FRESH_S,)).fetchall()
-                if not rows:
-                    return []
-                since = min(float(r[4] or 0) for r in rows)
-                keys = sorted({r[1] for r in rows})
-                marks = ",".join("?" * len(keys))
-                drafts = db.execute(
-                    "SELECT draft_id, draft_json, created FROM email_drafts WHERE created > ? AND status != 'superseded'",
-                    (since,)).fetchall()
-                events = db.execute(f"SELECT idem_key, created FROM work_events WHERE created > ? AND idem_key IN ({marks})",
-                                    (since, *keys)).fetchall()
-                requests = db.execute(
-                    "SELECT e.idem_key, e.text, e.created, r.session_id FROM work_events e LEFT JOIN runs r "
-                    "ON r.idem_key=e.idem_key WHERE e.kind='request' AND e.created > ?", (since,)).fetchall()
-                stack = {r[0]: r[1] for r in db.execute(
-                    "SELECT run_id, state FROM home_stack WHERE run_id IS NOT NULL AND kind=?", (RESULT,)).fetchall()}
-        except Exception:  # noqa: BLE001  (no drafts table yet)
-            return []
-
-        def load(body: Any) -> dict[str, Any]:
-            try:
-                out = json.loads(body) or {}
-            except ValueError:
-                return {}
-            return out if isinstance(out, dict) else {}
-
-        def thread(d: dict[str, Any]) -> tuple[str, str]:
-            ctx = d.get("context")
-            ctx = ctx if isinstance(ctx, dict) else {}
-            return str(d.get("reply_to_message_id") or ""), _subject_key(ctx.get("thread_subject") or d.get("subject"))
-
-        later = [(did, thread(load(body)), float(created or 0)) for did, body, created in drafts]
-        out = []
-        for draft_id, key, session_id, body, created, updated, run_id in rows:
-            d = load(body)
-            created = float(created or 0)
-            touched = max(created, float(updated or 0))
-            reply_to, subject = thread(d)
-            if any(did != draft_id and at > created and ((reply_to and t[0] == reply_to) or (subject and t[1] == subject))
-                   for did, t, at in later):
-                continue   # a later draft on the same thread (sent, saved, or another one waiting)
-            if any(k == key and at > touched + DRAFT_WORK_SLACK_S for k, at in events):
-                continue   # its own job did more after it
-            if any(k != key and at > created and ((session_id and sess == session_id)
-                                                 or (len(subject) >= SUBJECT_MATCH_CHARS
-                                                     and subject in _subject_key(text)))
-                   for k, text, at, sess in requests):
-                continue   # another job worked on it (or its thread) since
-            if run_id and stack.get(run_id) in {DONE, GONE}:
-                continue   # its result was replied to, or cleared from Work
-            out.append({"draft_id": draft_id, "key": key, "subject": d.get("subject"), "at": created,
-                        "run_id": run_id,
-                        "why": "unsent draft, newest on its thread, no reply or job on it since it was written"})
-        return out
+        """Email drafts genuinely waiting on you (``waiting_drafts``), for recommendations."""
+        return waiting_drafts(self.store, now)
 
     def _inputs(self, now: float) -> dict[str, Any]:
         rows = self._rows("WHERE state IN ('open','skipped') AND added_at >= ?", (now - UNFINISHED_S,))
