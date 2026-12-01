@@ -179,6 +179,7 @@ struct SetupCheckHost: View {
     }
 }
 
+#if DEBUG
 /// `Speakeasy --setup-check-snapshot <file.png> [light|dark] [fix|ready]`: the Setup check with
 /// invented rows, offscreen (no server, no network), for review as an image.
 enum SetupCheckSnapshot {
@@ -206,3 +207,4 @@ enum SetupCheckSnapshot {
         exit(0)
     }
 }
+#endif

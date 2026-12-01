@@ -129,6 +129,7 @@ extension AppModel {
     }
 }
 
+#if DEBUG
 /// `Speakeasy --codex-login-snapshot <file.png> [light|dark] [pending|signed_in]`: the sheet,
 /// offscreen with the demo backend (no server, no network), for review as an image.
 enum CodexLoginSnapshot {
@@ -157,3 +158,4 @@ enum CodexLoginSnapshot {
         exit(0)
     }
 }
+#endif

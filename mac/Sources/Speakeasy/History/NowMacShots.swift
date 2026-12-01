@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SpeakeasyClient
 import SpeakeasyCore
@@ -368,3 +369,4 @@ enum NowMacShots {
         return image
     }
 }
+#endif

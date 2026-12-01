@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 import SpeakeasyCore
@@ -68,3 +69,4 @@ enum CardsSmoke {
         exit(skipped.isEmpty ? 0 : 1)
     }
 }
+#endif

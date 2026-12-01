@@ -68,6 +68,14 @@ struct OrbBar: View {
 // MARK: - Board
 
 struct JobBoardView: View {
+    /// Website screenshots hide the keyboard hints (Debug-only film harness; always false in Release).
+    static var cleanShots: Bool {
+        #if DEBUG
+        return FilmFrames.cleanShots
+        #else
+        return false
+        #endif
+    }
     @ObservedObject var model: VoicePanelModel
 
     /// Where each tile sits in the scrolling content, so the keyboard focus scrolls into view.
@@ -133,7 +141,7 @@ struct JobBoardView: View {
                         }
                     }
                 }
-                if !FilmFrames.cleanShots {
+                if !Self.cleanShots {
                     Text(hint(sections)).font(.system(size: 11)).foregroundStyle(.tertiary).padding(.top, 4)
                 }
             }

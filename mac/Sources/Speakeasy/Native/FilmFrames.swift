@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 import SpeakeasyCore
@@ -568,3 +569,4 @@ enum FilmFrames {
         return t
     }
 }
+#endif
