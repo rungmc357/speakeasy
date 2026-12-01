@@ -219,7 +219,22 @@ final class HistoryStore: ObservableObject {
         board.stopRefreshing()
         pollTask?.cancel(); pollTask = nil
         feed?.stop()
-        cancelVoice()
+        holdVoice()
+    }
+
+    static let heldVoiceText = "Not sent: window closed"
+
+    /// The window is closing (SPK-670): a voice message being recorded is kept, never thrown away and
+    /// never sent unasked. A voice note stays on the page as an unsent bubble with Retry (play it
+    /// first); dictated words stop and land in the field for review.
+    func holdVoice() {
+        guard voice.flow.isRecording else { cancelVoice(); return }
+        if voice.sendsOnStop {
+            _ = voice.handle(.micTapped(now: Date()))   // back to idle; the clip is kept, not sent
+            sendVoiceNote(hold: true)
+        } else {
+            tapMic()   // stop: the recognizer's words go into the draft, as when you press Stop
+        }
     }
 
     func refresh() { run(list.reset()) }
@@ -937,10 +952,11 @@ final class HistoryStore: ObservableObject {
 
     /// Stop = sent: the whole recording goes to the session as a voice note. The bubble shows at
     /// once (play, waveform, length); Hermes writes it down on arrival and the words appear under it.
-    private func sendVoiceNote() {
+    private func sendVoiceNote(hold: Bool = false) {
         level = 0
         guard let clip = recorder.finishClip(), clip.duration >= 0.4 else {
-            apply(voice.handle(.failed(VoiceMessageFlow.nothingHeardText))); return
+            if !hold { apply(voice.handle(.failed(VoiceMessageFlow.nothingHeardText))) }
+            return
         }
         guard let session = target?.sessionID, let backend else { return }
         let answers = replyingTo.flatMap { r in conversations[session].map { thread($0) }?
@@ -953,6 +969,7 @@ final class HistoryStore: ObservableObject {
                             meta: .init(duration: clip.duration, levels: VoiceClipStore.bars(clip.levels)))
         replyingTo = nil
         outbox.add(voiceNote: note, session: session, at: Date())
+        if hold { outbox.mark(note.clientID, .failed(Self.heldVoiceText)); return }
         transmit(voiceNote: note, session: session, backend)
     }
 
