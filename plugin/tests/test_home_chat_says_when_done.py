@@ -73,7 +73,8 @@ def test_a_home_job_that_finishes_says_so_once_in_the_thread(server, service, he
     new = wait_for(lambda: [r for r in assistant_rows(service, run_id) if r["id"] not in {b["id"] for b in before}])
     assert len(new) == 1, new
     line = new[0]
-    assert line["text"] == "Riverside Beans opens at 6 and stays quiet until nine. Second sentence here."
+    # SPK-648: the job sent no card, so its whole answer (here the fuller spoken one) is the line.
+    assert line["text"] == SPOKEN
     assert line["reply_to"] == user_id                     # under the message that started it
     # A repeated final event, a second listener call and a restart never add a second line.
     service.store.settle(key, "completed", result={"spoken": "Something else."})
@@ -106,7 +107,7 @@ def test_a_newer_message_while_it_ran_still_gets_one_line_at_the_bottom(server, 
     bottom = [e for e in entries if e.get("run_id") == run_id and e.get("answer")]
     # One line: the stored one (the job's spoken words), in place of SPK-314's made-up one (its headline).
     assert len(bottom) == 1 and bottom[0]["id"] == f"d:{run_id}", bottom
-    assert bottom[0]["text"].endswith("Second sentence here.")
+    assert bottom[0]["text"].endswith("A third one.")   # SPK-648: the whole answer (no card)
     assert entries[-1]["id"] == bottom[0]["id"]
 
 
@@ -303,9 +304,10 @@ def test_a_retried_send_still_gets_the_coordinators_reply_not_the_finish_line(se
 
 
 def test_finish_line_words():
-    assert HC.finish_line("completed", {"spoken": "A. B. C."}) == "A. B."
-    assert HC.finish_line("completed", {}, "The summary.") == "The summary."
-    assert HC.finish_line("completed", {"headline": "Three found"}) == "Three found"
+    card = [{"kind": "list", "items": [{"text": "x"}]}]
+    assert HC.finish_line("completed", {"spoken": "A. B. C.", "views": card}) == "A. B."
+    assert HC.finish_line("completed", {"views": card}, "The summary.") == "The summary."
+    assert HC.finish_line("completed", {"headline": "Three found", "views": card}) == "Three found"
     assert HC.finish_line("completed", {}, title="Cafe search") == "Cafe search is done."
     assert HC.finish_line("completed", {"spoken": "x"}, asking="Which day?") == "One question before it goes on: Which day?"
     assert (HC.finish_line("completed", {}, title="Cafe search", asking="Which day?")
@@ -316,7 +318,22 @@ def test_finish_line_words():
     from speakeasy.failures import NO_REASON
     assert HC.finish_line("failed", {}, reason=NO_REASON) == "It stopped before finishing."
     assert HC.finish_line("cancelled", {"spoken": "x"}) is None
-    assert len(HC.finish_line("completed", {"spoken": "word " * 200}) or "") <= HC.DONE_CHARS
+    assert len(HC.finish_line("completed", {"spoken": "word " * 200, "views": card}) or "") <= HC.DONE_CHARS
+
+
+def test_an_answer_with_no_card_says_all_of_it_on_home():
+    """SPK-648: no card means no panel to open, so Home's line is the whole answer, its paragraphs
+    and lists kept; a card's answer keeps the short summary (the whole answer is in its panel)."""
+    full = ("The bus runs every 12 minutes until 9 PM. After that it runs every 30 minutes.\n\n"
+            "- Last bus: 12:40 AM\n- First bus: 5:15 AM\n\nWeekends start an hour later.")
+    assert HC.finish_line("completed", {"spoken": "Every 12 minutes.", "full": full}) == full
+    assert HC.finish_line("completed", {}, "The summary.") == "The summary."
+    long = "word " * 400
+    assert HC.finish_line("completed", {"full": long}) == long.strip()      # far past the old 280
+    assert len(HC.finish_line("completed", {"full": "w " * 5000}) or "") <= HC.DONE_FULL_CHARS
+    with_card = HC.finish_line("completed", {"spoken": "A. B. C.", "full": full, "images": [{"url": "x"}]})
+    assert with_card == "A. B."
+    assert HC.has_card({"views": [{}]}) and not HC.has_card({"spoken": "x", "full": "y"})
 
 
 def _state(service, run_id):

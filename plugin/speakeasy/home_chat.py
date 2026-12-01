@@ -136,6 +136,10 @@ DONE_CALL_GRACE_S = 45.0
 DONE_STALE_S = 3600           # a line still undelivered this long after it was due (the plugin was down) is dropped
 DONE_CHARS = 280
 DONE_SENTENCES = 2
+# SPK-648: a job that sent no card has nothing to open, so its finish line on Home is its whole answer
+# (line breaks kept), up to this many characters. A job with a card keeps the short summary above:
+# its full answer is in the card's panel.
+DONE_FULL_CHARS = 6000
 FINISHED = frozenset({"completed", "failed", "interrupted"})   # cancelled: you stopped it, and the reply said so
 
 _SMALL_TALK = re.compile(
@@ -667,6 +671,15 @@ def finish_line(status: str | None, result: Any = None, summary: Any = None, *, 
             lead = f"{name} has a question before it goes on" if name else "One question before it goes on"
             return _clip(f"{lead}: {' '.join(asking.split())}", DONE_CHARS)
         result = result if isinstance(result, dict) else {}
+        if not has_card(result):
+            # SPK-648: no card, no panel: the whole answer on Home, never a two-sentence clip. The
+            # written answer, unless the spoken one says more (a terse written line, a fuller voice one).
+            full, spoken = (_clip_keeping_lines(result.get(k), DONE_FULL_CHARS) for k in ("full", "spoken"))
+            for text in ((full if len(full) >= len(spoken) else spoken), summary, result.get("headline")):
+                whole = _clip_keeping_lines(text, DONE_FULL_CHARS)
+                if whole:
+                    return whole
+            return _clip(f"{name} is done.", DONE_CHARS) if name else "Done."
         for text in (result.get("spoken"), summary, result.get("headline")):
             said = " ".join(_sentences(" ".join(str(text or "").split()))[:DONE_SENTENCES])
             if said:
@@ -701,6 +714,24 @@ def look_words(files: Any) -> str:
     """The job's ask when the user sent only attachments and the coordinator wrote none."""
     noun = _sent_noun(files)
     return f"Take a look at {'what I sent' if noun == 'something' else 'the ' + noun.split(' ', 1)[1] + ' I sent'}."
+
+
+def has_card(result: Any) -> bool:
+    """Whether a finished job's result carries something Home draws as a card (and so opens a panel):
+    a view, a card, pictures or files."""
+    result = result if isinstance(result, dict) else {}
+    return any(result.get(k) for k in ("views", "cards", "images", "files", "products", "question"))
+
+
+def _clip_keeping_lines(text: Any, limit: int) -> str:
+    """*text* with its paragraphs, lists and code kept (at most one blank line between paragraphs),
+    cut at *limit* characters with an ellipsis."""
+    raw = str(text or "").replace("\r\n", "\n").strip()
+    if not raw:
+        return ""
+    lines = [line.rstrip() for line in raw.split("\n")]   # code and lists keep their indents
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return out if len(out) <= limit else out[: limit - 1].rstrip() + "\u2026"
 
 
 def _clip(text: Any, limit: int) -> str:
