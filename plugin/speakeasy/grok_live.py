@@ -473,8 +473,14 @@ class GrokRelayWorker(SidebandWorker):
             delta = event.get("delta")
             if isinstance(delta, str) and delta:
                 now = self.now_ms()
+                # SPK-689: the first words of a new response start a new line, never glued to the
+                # end of the last one (a cut-off progress line ran straight into the next reply).
+                rid = event.get("response_id")
+                new_line = rid is not None and rid != getattr(self, "transcript_response", None)
+                if rid is not None:
+                    self.transcript_response = rid
                 await self.handle_event({"type": "session.output_transcript.delta", "delta": delta,
-                                         "start_ms": now, "end_ms": now})
+                                         "start_ms": now, "end_ms": now, **({"line": True} if new_line else {})})
         elif kind == "conversation.item.input_audio_transcription.completed":
             await self._user_words(event.get("transcript"))
         elif kind == "input_audio_buffer.speech_started":

@@ -2122,8 +2122,11 @@ class SidebandWorker:
                 return
             self.touch()
             speaker = "user" if kind.startswith("session.input") else "assistant"
-            self.fragments.append({"speaker": speaker, "text": delta, "at": time.monotonic(),
-                                   "start_ms": int(event.get("start_ms", 0)), "end_ms": int(event.get("end_ms", 0))})
+            fragment = {"speaker": speaker, "text": delta, "at": time.monotonic(),
+                        "start_ms": int(event.get("start_ms", 0)), "end_ms": int(event.get("end_ms", 0))}
+            if event.get("line"):
+                fragment["line"] = True  # SPK-689: a whole line of its own, never glued to the last
+            self.fragments.append(fragment)
             if self.rt.duck is not None and speaker == "assistant" and self.interaction.local:
                 # The assistant talking on this Mac: duck its volume until the voice goes quiet.
                 self.rt.duck.note(speaker, self.interaction.interaction_id)

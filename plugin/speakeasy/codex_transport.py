@@ -492,7 +492,8 @@ class CodexSidebandWorker(SidebandWorker):
                             logger.info("speakeasy: the voice repeated a typed turn; not shown as its line")
                             continue
                         await self.handle_event({"type": "session.output_transcript.delta", "delta": params["text"],
-                                                 "start_ms": self.offset, "end_ms": self.offset})
+                                                 "start_ms": self.offset, "end_ms": self.offset,
+                                                 "line": True})  # SPK-689: one whole reply
                 elif method == "thread/realtime/closed":
                     if self.transport.stop_requested or self.interaction.paused:
                         await self.handle_event({"type": "session.closed"})
@@ -533,7 +534,7 @@ class CodexSidebandWorker(SidebandWorker):
             return  # Codex's transcript of a turn already recorded as typed
         self.offset += 1
         await self.handle_event({"type": "session.input_transcript.delta", "delta": text,
-                                 "start_ms": self.offset, "end_ms": self.offset})
+                                 "start_ms": self.offset, "end_ms": self.offset, "line": True})
 
     def _typed_echo(self, text: str) -> bool:
         """Is this user transcript Codex's echo of a typed turn? Bounded three ways, because a wrong

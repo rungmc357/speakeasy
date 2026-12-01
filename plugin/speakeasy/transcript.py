@@ -6,6 +6,13 @@ ten minutes into a call saw the last three or four exchanges, cut mid-reply ("As
 I'll"). ``Fragments`` still keeps the newest pieces for the live checks that look at what was just
 said, and joins every piece into whole turns as it arrives; tasks and the router get those turns,
 capped by characters with the oldest turns dropped whole, so the context never starts mid-sentence.
+
+SPK-689: a piece marked ``line`` is a whole line the provider finished on its own (Codex sends each
+reply and each user utterance whole; Grok marks the first piece of a new response). Joined with no
+gap, two of the voice's replies read as one spliced sentence in the call log, the task context and
+the replay grader ("I'm digging throughGot it, checking that"). A voice line marked ``line`` starts
+its own assistant turn; a user line joins the user's turn with a space, so one ask said with a pause
+stays one turn for routing.
 """
 
 from __future__ import annotations
@@ -42,13 +49,21 @@ class Fragments(deque):
             self.append(item)
 
     def append(self, fragment: dict[str, Any]) -> None:  # type: ignore[override]
-        super().append(fragment)
         speaker, text = fragment.get("speaker"), fragment.get("text") or ""
-        if self.turns and self.turns[-1]["speaker"] == speaker:
+        same = bool(self.turns) and self.turns[-1]["speaker"] == speaker
+        new_line = bool(fragment.get("line"))
+        if same and new_line and text and not text[:1].isspace():
+            last = self.turns[-1]["pieces"][-1][1] if self.turns[-1]["pieces"] else ""
+            if last and not last[-1:].isspace():
+                # A separate whole line after this speaker's last one: never glued to it.
+                text = " " + text
+                fragment = {**fragment, "text": text}
+        super().append(fragment)
+        if same and not (new_line and speaker == "assistant"):
             self.turns[-1]["pieces"].append((piece_ms(fragment), text))
         else:
             self.turns.append({"speaker": speaker, "at": fragment.get("at", 0.0),
-                               "pieces": [(piece_ms(fragment), text)]})
+                               "pieces": [(piece_ms(fragment), text)], "line": new_line})
         self.chars += len(text)
         while self.chars > self.log_chars and len(self.turns) > 1:
             old = self.turns.pop(0)
@@ -66,13 +81,16 @@ def turn_log(fragments: Any) -> list[dict[str, Any]]:
 def spoken_turns(fragments: Any, before_ms: int | None = None) -> list[dict[str, Any]]:
     """Cleaned turns ``{"role", "text", "at"}``, oldest first. ``before_ms``: only the words said up
     to that point on the call's clock (a handoff's boundary). Turns left empty are skipped, and
-    turns of one speaker that end up next to each other are joined."""
+    turns of one speaker that end up next to each other are joined, except a voice turn that began
+    as its own whole line (SPK-689): that stays its own turn."""
     out: list[dict[str, Any]] = []
     for turn in turn_log(fragments):
         raw = "".join(t for ms, t in turn["pieces"] if before_ms is None or ms <= before_ms)
         if not raw:
             continue
-        if out and out[-1]["role"] == turn["speaker"]:
+        if out and out[-1]["role"] == turn["speaker"] and not (turn.get("line") and turn["speaker"] == "assistant"):
+            if out[-1]["raw"] and not out[-1]["raw"][-1:].isspace() and not raw[:1].isspace() and turn.get("line"):
+                raw = " " + raw
             out[-1]["raw"] += raw
         else:
             out.append({"role": turn["speaker"], "raw": raw, "at": turn["at"]})
