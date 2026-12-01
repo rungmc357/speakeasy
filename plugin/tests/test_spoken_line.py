@@ -4,6 +4,7 @@ Invented data only."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
@@ -74,26 +75,10 @@ def test_a_pointer_with_only_a_card_says_the_card_in_its_family_shape():
     assert r["spoken"] == "Spent $412, Budget left $60."
 
 
-def test_long_lines_are_trimmed_to_whole_sentences_keeping_the_heads_up():
-    said = T.ear_line("The build passed on every phone and tablet we tried, including the smallest one. "
-                      "The Mac app built cleanly too, in about four minutes on the build box. "
-                      "One test still fails on the folding phone's outer screen.")
-    assert said == ("The build passed on every phone and tablet we tried, including the smallest one. "
-                    "One test still fails on the folding phone's outer screen.")
-    assert len(T.ear_line("word " * 10 + ". " + "more " * 40 + ".").split()) <= T.EAR_WORDS
-
-
 def test_a_bare_opener_keeps_the_answer_after_it():
     said = T.ear_line("Yes, I checked. The login vault already types the password into the page without the "
                       "model seeing it, so the card can use it today. The last step is wiring it to the app.")
     assert said.startswith("Yes, I checked. The login vault already types")
-
-
-def test_a_run_on_sentence_ends_at_a_clause_that_fits():
-    said = T.ear_line("The Oakline wins at $289, it's quieter than the Pinecrest at $329 and the Harbor at $310, "
-                      "it has the longer warranty, it ships faster, and the reviews mention fewer returns than "
-                      "either of the others in the last year.")
-    assert said.endswith("it ships faster.") and len(said.split()) <= T.EAR_WORDS
 
 
 def test_the_command_line_is_left_alone():
@@ -114,7 +99,7 @@ def test_every_card_family_has_a_spoken_template_and_the_prompt_teaches_it():
     rule = P.status_rule(P.Names())
     for fam, (what, example) in cardpick.SPOKEN_TEMPLATES.items():
         assert f"{fam}: {what}" in rule and example in rule
-    assert "SCREEN:" in rule and "SPOKEN:" in rule and "at most 30 words" in rule
+    assert "SCREEN:" in rule and "SPOKEN:" in rule and "Its length is your judgment" in rule
     assert "a count the card shows" not in rule        # the ear line must be able to say the count
 
 
@@ -143,7 +128,7 @@ def test_each_family_says_its_key_facts_from_the_card():
     }
     for fam, (raw, must) in cards.items():
         said = cardpick.ear_from_card(_pick(raw))
-        assert said and len(said.split()) <= T.EAR_WORDS, fam
+        assert said and len(re.findall(r"[.!?](?:\s|$)", said + " ")) <= 2, fam   # a card says one line
         for word in must:
             assert word in said, (fam, word, said)
     assert cardpick.ear_from_card({"kind": "question", "question": "Which one?", "options": ["A", "B"]}) == ""
@@ -156,7 +141,7 @@ def test_spoken_eval_cases_meet_the_bar():
     summary = spoken_eval.summarize(rows)
     assert summary["defers"] == 0 and summary["generic"] == 0
     assert summary["answer"] == 1.0
-    assert summary["over_cap"] == 0
+    assert summary["over_minute"] == 0   # these are all quick answers
     assert spoken_eval.grade("See the card.", "Five need review.")["defers"] is True
 
 

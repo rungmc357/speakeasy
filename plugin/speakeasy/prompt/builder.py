@@ -36,8 +36,8 @@ CONFIRM_RULE = (
 
 PROMPT_DIR = Path(__file__).parent
 # ~12,500 tokens at ~4 chars/token (+1000 for SPK-561's plain-outcomes rule, so a full listening room
-# still fits beside the largest brief).
-MAX_INSTRUCTION_CHARS = 50_000
+# still fits beside the largest brief; +1000 on 12-01 for the spoken-length rule and SPK-697's read-back line).
+MAX_INSTRUCTION_CHARS = 51_000
 MAX_BRIEF_CHARS = 10_000
 RESULT_BACKGROUND_CHARS = 1900  # live-call appends over 2,000 characters are dropped
 
@@ -708,28 +708,22 @@ def plugin_update_focus(request: str | None) -> str:
 SHOW_ME_ON_SCREEN = "It's on your screen."
 SHOW_IT_FOCUS = (" (They want to SEE this, not just hear about it: include a picture of it, an image of the "
                  "product, place or thing, or a render or screenshot of the work, as MEDIA:<absolute path>.)")
-# SPK-695: the long register. Asked to hear something in full ("read it out", "walk me through it"),
-# the task writes the whole thing for the ear; the 30-word ear limit in status_rule is for lookups.
-READ_OUT_FOCUS = (" (They asked to HEAR this in full, not a summary. For this task the SPOKEN line has no word "
-                  "limit, overriding the 30-word limit below: write it as a script for the ear that covers the whole "
-                  "answer, every step, item or point in order, in plain spoken sentences, as long as it needs, all on "
-                  "that one line. Say what each thing is or does; never put a command, code, file path, URL or secret "
-                  "in it. The SCREEN line stays one short sentence.)")
-
-def read_out_note(label: str, parts: int) -> str:
-    """Fact for the voice before a read-out's first part: how to read it (SPK-695)."""
-    rest = (f"The other {parts - 1} part{'s' if parts > 2 else ''} follow{'' if parts > 2 else 's'} as notes: when "
-            "they say go on (or next, keep going, yes), read the next part word for word, then stop again. If they "
-            "ask something else, answer that and offer to carry on. ") if parts > 1 else ""
-    return (f"Fact, not to read aloud: they asked to hear \"{label}\" in full. Read it word for word, a part at a "
-            "time: say only the part you are given now, then stop. " + rest +
-            "No progress filler and no summary in its place, and never read a part twice unless they ask.")
+# Pacing, not length (12-01): an answer over about a minute aloud reaches the voice a part at a time
+# (text.spoken_parts); it says one part, checks in, and reads the next when they want more.
+def spoken_parts_note(label: str, parts: int) -> str:
+    """Fact for the voice before a long answer's first part: how to pace it."""
+    return (f"Fact, not to read aloud: the answer to \"{label}\" runs past a minute aloud, so it comes in {parts} \
+parts. Say only the part you are given now, then check in briefly and naturally (\"want the rest?\", \"shall I keep \
+going?\"). The other {parts - 1} part{'s' if parts > 2 else ''} follow{'' if parts > 2 else 's'} as notes: when they \
+say go on (or tell me more, keep going, yes), say the next part as written, then check in again. If they ask \
+something else, answer that and offer to carry on. No progress filler, no summary in its place, and never say a part \
+twice unless they ask.")
 
 
-def read_out_part(label: str, index: int, total: int, text: str) -> str:
-    """A later part of a read-out, held as a note until they say go on (SPK-695)."""
-    return (f"Read-out of \"{label}\", part {index} of {total}: read it word for word when they say go on, "
-            f"not before: {text}")[:2000]
+def spoken_part(label: str, index: int, total: int, text: str) -> str:
+    """A later part of a long answer, held as a note until they want more."""
+    return (f"Answer to \"{label}\", part {index} of {total}: say it as written when they want more, \
+not before: {text}")[:2000]
 
 
 SHOW_ME_REQUESTED = ("There's no picture yet. I've asked for a screenshot of what it's looking at; "
@@ -754,6 +748,25 @@ SCREENSHOT_STEER = ("The user wants to see what you are looking at. Take a scree
                     "in your next message, then carry on with the task.")
 
 
+# What the voice says when a job finishes (the SPOKEN line). Its length is the task's judgment, set by the
+# content and the moment, never a word cap and never a phrase the user has to say (Geo, 12-01).
+SPOKEN_LENGTH = (
+    "what the voice says aloud, all on this one line, for someone who may not be looking at the screen, worded to "
+    "sound natural aloud. Its length is your judgment and follows the content: a fact, a yes or no, a time or a "
+    "status gets one or two short sentences that say it, with the count, figure, time or name that answers it; when "
+    "the answer IS the content they wanted (a summary, a draft, an explanation, a list or comparison they asked "
+    "about), say that content itself at its natural length in plain spoken sentences, not a one-line pointer to it "
+    "(the voice reads a long one in parts and checks in, so never cut it short to fit). Never pad, never recite the "
+    "names and numbers a card already shows when the card is the answer (say what they mean), and never send them "
+    "to the card or screen instead of saying it (no See the card for details). For example: What time is my "
+    "dentist tomorrow -> At 9, at the Elm Street office.; Did the build pass -> Yes, all green, and it's on your "
+    "phone.; Summarize the three reviews of the Oakline -> each review's main point and how it felt about the "
+    "Oakline, a few sentences each; Draft a reply to the landlord about the leak -> the draft itself, as it would "
+    "be sent; Compare the two purifiers on my shortlist -> the differences that matter, then which one wins and "
+    "why; Which pull requests need me (with a list card) -> Five; start with the login fix, it blocks the release."
+)
+
+
 def status_rule(names: Names) -> str:
     from ..cardpick import spoken_guide
     # Goal terms, the wording validated on GPT, DeepSeek, Qwen and Sonnet (SPK-200): about half the
@@ -775,10 +788,8 @@ def status_rule(names: Names) -> str:
         "this change. It must agree with the card (no Nothing is erroring over red rows), with counts in digits and the "
         "same figures and ages the card shows (never over a month above rows reading 10d). Never a bare verdict (It's "
         "bad.), a preamble (I've pulled up the spec.), a status or count the card already shows, or a recital of the "
-        "names and numbers on the card> then SPOKEN: <what the voice says aloud, for someone who may not be looking "
-        "at the screen: one or two short sentences, at most 30 words, that say the answer itself, with the count, "
-        "figure, time or name that answers it, worded to sound natural aloud. Never send them to the card or screen "
-        "instead of saying it (no See the card for details). Shape it by what the answer is: " + spoken_guide() + ">; "
+        "names and numbers on the card> then SPOKEN: <" + SPOKEN_LENGTH + " Shape a short answer by what it is: "
+        + spoken_guide() + ">; "
         "the full answer above them is shown on screen and may include links and detail; you always write it, and "
         "it is what keeps your cards on screen. "
         "Anything {user_name} must paste or type (a terminal command, code, a config line) goes in its own fenced "

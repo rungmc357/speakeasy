@@ -727,11 +727,8 @@ def screen_claims_backed(spoken: str, full: str, has_cards: bool) -> str:
 # answer itself; the line shown above the card is the task's SCREEN line (uppercase only: "Screen:" can
 # open an ordinary answer line).
 SCREEN_LINE_RE = re.compile(r"(?m)^[ \t]*SCREEN:[ \t]*(.+?)[ \t]*$")
-_EAR_TOKEN_RE = re.compile(r"\$?\d[\d,.:]*%?|\b[A-Z][a-zA-Z0-9]{2,}\b")
-_EAR_TOKEN_STOP = {"the", "and", "but", "you", "your", "this", "that", "its", "it's", "there", "here", "yes",
-                   "not", "done", "okay", "all", "both", "today", "tomorrow", "tonight"}
 COMMAND_ON_SCREEN_SPOKEN = "There's a command for you to run. It's on screen, ready to copy."
-EAR_WORDS = 30   # one or two short sentences: said in about ten seconds
+COMMAND_ALSO_SPOKEN = "There's a command on screen too, ready to copy."
 # A clause that sends the listener to the screen instead of saying the answer ("see the card for the
 # rest", "the details are in the app", "it's all on your screen").
 _DEFER_RE = re.compile(
@@ -764,68 +761,24 @@ def _without_deferral(sentence: str) -> str:
     return " ".join(kept).strip() + end
 
 
-# SPK-695: two registers for the ear, set by the ask. A lookup, or a result that arrives unasked, gets the
-# short ear line above. When they ask to HEAR something ("read it out", "walk me through it", "in depth",
-# "your answers are very short") the task writes a script covering the whole thing and nothing trims it.
-# The newest ask wins and holds for the rest of the call, until they ask for short again.
-# One ask to hear this one thing in full ("read it out", "walk me through it", "in depth").
-READ_OUT_ASK_RE = re.compile(
-    r"(?i)\b(?:read\s+(?:(?:it|that|this|them|those|everything|all\s+of\s+it|(?:the|my|your|our)\s+[\w'-]+(?:\s+[\w'-]+)?)\s+)?"
-    r"(?:out|aloud|back)\b|read\s+(?:me|us)\s+(?:the|it|that|this|everything|all)\b"
-    r"|walk\s+(?:me|us|them)\s+through|talk\s+(?:me|us)\s+through|talk\s+(?:it|this|that)\s+through"
-    r"|spell\s+(?:it|that|this|them|everything)\s+out|spell\s+out"
-    r"|in\s+(?:more\s+)?(?:depth|detail)|go\s+into\s+(?:more\s+|the\s+)?detail|(?:the\s+)?(?:long|longer|full)\s+version"
-    r"|(?:tell|give)\s+me\s+(?:everything|all\s+of\s+it|the\s+whole\s+thing))")
-# A change of register for the rest of the call ("your answers are very short", "meeting mode").
-_LONG_ASK_RE = re.compile(
-    r"(?i)\b(?:meeting\s+mode|(?:longer|fuller|more\s+detailed)\s+(?:answers?|replies|responses)"
-    r"|(?:answers?|replies|responses)\s+(?:are|were|have\s+been|seem|feel)\s+(?:\w+\s+)?(?:too\s+|very\s+|really\s+|so\s+|way\s+too\s+)?"
-    r"(?:short|brief|clipped|thin)"
-    r"|(?:don't|do\s+not|stop)\s+(?:be\s+|being\s+)?(?:so\s+)?(?:brief|short|cutting\s+(?:it|yourself|me)\s+off))")
-_SHORT_ASK_RE = re.compile(
-    r"(?i)\b(?:keep\s+(?:it|them|answers?|replies|things|it\s+all)\s+(?:short|brief|tight)"
-    r"|(?:shorter|short|brief)\s+(?:answers?|replies|responses|version)|be\s+(?:brief|quick)"
-    r"|(?:just|only)\s+(?:the\s+)?(?:headline|gist|short\s+version|bottom\s+line)"
-    r"|(?:that's|that\s+is)\s+(?:too\s+long|plenty|enough)|too\s+long|tl;?\s?dr"
-    r"|(?:exit|leave|end|stop|out\s+of)\s+meeting\s+mode|stop\s+reading|back\s+to\s+short)")
-READ_OUT_MIN_WORDS = 60     # a read-out script shorter than this, beside a longer written answer, is a lead-in
-READ_OUT_MAX_CHARS = 12000  # about fifteen minutes of speech: past this it's no longer a read-out
-READ_OUT_COMMAND_SPOKEN = "There's a command on screen too, ready to copy."
+# Spoken length is the agent's judgment (12-01, revises SPK-695's phrase-triggered registers): nothing here
+# trims what the task wrote to say. A short answer stays short because the task wrote it short; a summary,
+# draft or walkthrough is said at the length it needs. Only safety filters apply (``sayable``), plus pacing:
+# a long answer is handed to the voice in parts of about a minute (``spoken_parts``) so it can check in.
+SPOKEN_MAX_CHARS = 12000      # runaway guard only (about fifteen minutes aloud), never a length rule
+SPOKEN_PART_WORDS = 150       # about a minute aloud: past this the voice stops and checks in
 _SPOKEN_PATH_RE = re.compile(r"(?<![\w/])~?/(?:[\w.@-]+/)+(?:[\w@-]+(?:\.[\w@-]+)*)?")
 _SPOKEN_LINK = "\u2060LINK\u2060"   # a URL's place, held through the sentence split so its sentence goes
 
 
-def answer_register(said: Any) -> str | None:
-    """The register for the rest of the call: "long" or "short" from the newest of *said* (the user's turns,
-    oldest first, or one string) that asks for either, else None. Within one turn the later ask wins
-    ("longer answers please... actually keep it short"). One read-out ask is ``wants_read_out``, not this."""
-    turns = [said] if isinstance(said, str) else list(said or [])
-    for turn in reversed(turns):
-        text = str(turn or "")
-        # By where each ask ends: "exit meeting mode" holds "meeting mode" and ends with it, and short wins.
-        found = [(m.end(), 0, "long") for m in _LONG_ASK_RE.finditer(text)]
-        found += [(m.end(), 1, "short") for m in _SHORT_ASK_RE.finditer(text)]
-        if found:
-            return max(found)[2]
-    return None
-
-
-def wants_read_out(said: str | None) -> bool:
-    """This ask is to hear the thing in full ("read the plan out loud", "walk me through it")."""
-    text = str(said or "")
-    hits = [m.end() for m in READ_OUT_ASK_RE.finditer(text)]
-    shorts = [m.end() for m in _SHORT_ASK_RE.finditer(text)]
-    return bool(hits) and (not shorts or max(hits) > max(shorts))
-
-
 def _script_sentences(text: str) -> list[str]:
     """Sentences fit to say aloud: no secrets, URLs, paths, commands or code (a sentence that needs one
-    goes; a path inside an otherwise sayable sentence becomes "a file")."""
+    goes; it is on screen)."""
     text = re.sub(r"(?m)^\s*\|?\s*:?-{3,}.*$", "", text)                     # table rules
     text = re.sub(r"(?m)^\s*\|(.*)\|\s*$", lambda m: m.group(1).replace("|", ", ") + ".", text)
     text = URL_RE.sub(_SPOKEN_LINK, text)
     text = re.sub(r"(?i)\b(?:www\.)?[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|ai|dev|app|co)(?:/\S*)?", _SPOKEN_LINK, text)
-    text = _SPOKEN_PATH_RE.sub("a file", text)
+    text = _SPOKEN_PATH_RE.sub(_SPOKEN_LINK, text)
     out: list[str] = []
     for _, sentence in _sentences(text):
         if _SPOKEN_LINK in sentence:
@@ -840,50 +793,44 @@ def _script_sentences(text: str) -> list[str]:
     return out
 
 
-def ear_script(spoken: str | None, full: str | None = None) -> str:
-    """The long register (SPK-695): what the voice reads when they asked to hear the whole thing. The
-    task's SPOKEN script, untrimmed and with no word cap; a script that is only a lead-in ("Here's the
-    plan.") beside a longer written answer gets the written answer read after it. Never a secret,
-    command, path, URL or code. Each sentence is said once. "" when there is nothing sayable."""
-    said = _script_sentences(str(spoken or ""))
-    if full:
-        body = _script_sentences(without_commands(full, ""))
-        if len(" ".join(said).split()) < READ_OUT_MIN_WORDS and \
-                len(" ".join(body).split()) > len(" ".join(said).split()):
-            said = said + body
+def sayable(text: str | None) -> str:
+    """*text* fit to say aloud, whatever its length: sentences that need a secret, URL, command or code go;
+    a sentence said twice is said once.
+    Nothing is trimmed for length (past SPOKEN_MAX_CHARS, a runaway, it ends at a sentence)."""
     kept, seen = [], set()
-    for sentence in said:
+    for sentence in _script_sentences(str(text or "")):
         key = re.sub(r"[^a-z0-9]+", " ", sentence.lower()).strip()
         if key and key not in seen:
             seen.add(key)
             kept.append(sentence)
-    if full and any(k == "command" for k, _ in split_commands(full)) and kept:
-        kept.append(READ_OUT_COMMAND_SPOKEN)
     out, size = [], 0
     for sentence in kept:
-        if size + len(sentence) + 1 > READ_OUT_MAX_CHARS:
+        if size + len(sentence) + 1 > SPOKEN_MAX_CHARS:
             break
         out.append(sentence)
         size += len(sentence) + 1
     return re.sub(r"\s+([.,;:!?])", r"\1", " ".join(out)).strip()
 
 
-def read_out_chunks(script: str, sentences_per: int = 4, max_chars: int = 1800) -> list[str]:
-    """A read-out in parts of three or four sentences, each short enough for one live-call message: the
-    voice says one part and stops, so the user can cut in or say "go on"."""
+def spoken_parts(script: str, part_words: int = SPOKEN_PART_WORDS, max_chars: int = 1500) -> list[str]:
+    """Pacing, not length: a spoken answer in parts of about a minute each, at sentence breaks, each short
+    enough for one live-call message. The voice says one part and checks in before the next, so the user can
+    cut in or say "go on". A short answer is one part."""
     sentences = [s for s in re.split(r"(?<=[.!?])\s+", " ".join(str(script or "").split())) if s]
     chunks: list[str] = []
     part: list[str] = []
     for sentence in sentences:
         sentence = sentence[:max_chars]
-        if part and (len(part) >= sentences_per or len(" ".join(part + [sentence])) > max_chars):
+        if part and (len(" ".join(part + [sentence]).split()) > part_words
+                     or len(" ".join(part + [sentence])) > max_chars):
             chunks.append(" ".join(part))
             part = []
         part.append(sentence)
     if part:
-        # A lone last sentence rides with the part before it when it fits (never a one-line tail).
-        if chunks and len(part) == 1 and len(chunks[-1]) + len(part[0]) + 1 <= max_chars:
-            chunks[-1] += " " + part[0]
+        # A short tail rides with the part before it when it fits (never a one-line last part).
+        if chunks and len(" ".join(part).split()) < part_words // 3 and \
+                len(chunks[-1]) + len(" ".join(part)) + 1 <= max_chars:
+            chunks[-1] += " " + " ".join(part)
         else:
             chunks.append(" ".join(part))
     return chunks
@@ -892,8 +839,9 @@ def read_out_chunks(script: str, sentences_per: int = 4, max_chars: int = 1800) 
 def ear_line(spoken: str | None, full: str | None = None, views: list[dict[str, Any]] | None = None) -> str:
     """What the voice says when a task finishes: the answer for someone who may not be looking. Clauses
     that only point at the screen go; when nothing sayable is left the card's own family template
-    (``cardpick.ear_from_card``), then the written answer's opening, stand in. At most EAR_WORDS words of
-    whole sentences, keeping any heads-up over plain detail. "" when there is nothing to say."""
+    (``cardpick.ear_from_card``), then the written answer's opening, stand in. Its length is the task's:
+    nothing is trimmed here (a fact comes back short because the task wrote it short; a summary they
+    asked for comes back whole). "" when there is nothing to say."""
     from .cardpick import ear_from_card
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", " ".join(str(spoken or "").split())) if s.strip()]
     sentences = [s for s in (_without_deferral(s) for s in sentences) if s]
@@ -906,42 +854,15 @@ def ear_line(spoken: str | None, full: str | None = None, views: list[dict[str, 
     if not sentences and full:
         sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", spoken_from(full)) if s.strip()]
         sentences = [s for s in (_without_deferral(s) for s in sentences) if s]
-    if not sentences:
-        return ""
-    picked = list(range(len(sentences)))
-    # The answer's own figures and names (its lead): a sentence that says one of them is the answer.
-    lead = " ".join(s for _, s in _sentences(full or "")[:2])
-    answer = {t.lower() for t in _EAR_TOKEN_RE.findall(lead)} - _EAR_TOKEN_STOP
-    def carries(i: int) -> bool:
-        return bool(answer & {t.lower() for t in _EAR_TOKEN_RE.findall(sentences[i])})
-    while len(picked) > 1 and sum(len(sentences[i].split()) for i in picked) > EAR_WORDS:
-        # Drop detail first: never a heads-up ("one test still fails"), and a sentence that says the
-        # answer's own figure or name only after the ones that don't. A warning outlives the word count.
-        # A bare opener ("Yes, I checked.") never stands alone: the sentence after it is the answer.
-        keep = 2 if len(sentences[0].split()) <= 5 else 1
-        plain = [i for i in picked[keep:] if not HEADS_UP_RE.search(sentences[i])]
-        if not plain:
-            break
-        spare = [i for i in plain if not carries(i)]
-        picked.remove((spare or plain)[-1])
-    out = " ".join(sentences[i] for i in picked)
-    words = out.split()
-    if len(picked) == 1 and len(words) > EAR_WORDS:  # (a bare opener plus one run-on keeps both whole)
-        # One run-on sentence: end at the last clause break that fits, never mid-thought, and never
-        # where the rest carries a heads-up.
-        head = " ".join(words[:EAR_WORDS])
-        cut = max(head.rfind(", "), head.rfind("; "), head.rfind(" — "), head.rfind(": "))
-        if cut >= len(head) // 2 and not HEADS_UP_RE.search(out[cut:]):
-            out = head[:cut].rstrip(" ,;:—") + "."
-    return out
+    return " ".join(sentences)
 
 
 def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: str = "Done. The details are in the app.",
-                 asked: str | None = None, long: bool = False) -> dict[str, Any] | None:
+                 asked: str | None = None) -> dict[str, Any] | None:
     """Split a final answer into the spoken register and the full display register.
 
-    *long* (SPK-695): they asked to hear the whole thing, so the ear line is the task's full script
-    (``ear_script``), never trimmed to EAR_WORDS; the result carries ``register: "long"``.
+    The spoken line is the task's own, at the length it wrote (no word cap); only what must never be said
+    aloud (secrets, commands, paths, URLs, code) is taken out (``sayable``).
 
     Also strips `product-cards` and `email-draft` fenced payloads (drafts go to `_email_drafts`).
     """
@@ -1003,12 +924,12 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
     # room join, and every action link in the answer rides on the card.
     from .cardpick import vet as vet_cards
     views = vet_cards(views, output)
-    # SPK-695: a read-out they asked for: the whole script, said once, nothing trimmed; secrets,
-    # commands, paths and URLs never reach it (``ear_script``). A question still asks its question.
-    script = ear_script(spoken_raw, full) if long and not question else ""
-    spoken = safe_user_text(spoken_raw, 500) if spoken_raw else None
+    if spoken_raw and SENSITIVE_TEXT_RE.search(spoken_raw):
+        # A secret in one sentence costs that sentence, not the whole answer.
+        spoken_raw = " ".join(s for s in re.split(r"(?<=[.!?])\s+", spoken_raw) if not SENSITIVE_TEXT_RE.search(s))
+    spoken = safe_user_text(spoken_raw, SPOKEN_MAX_CHARS) if spoken_raw else None
     if not spoken and full:
-        spoken = safe_user_text(spoken_from(full), 500)
+        spoken = safe_user_text(spoken_from(full), SPOKEN_MAX_CHARS)
     if spoken and (any(k == "command" for k, _ in split_commands(spoken)) or SHELL_MARK_RE.search(spoken)
                    or "`" in spoken):
         # Never hand the voice a command to read out; the pasteable copy goes on screen (added to
@@ -1017,23 +938,26 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
         missing = [c for c in dict.fromkeys(c.strip() for c in missing) if c and c not in (full or "")]
         if missing:
             full = ((full or "") + "".join(f"\n\n```\n{c}\n```" for c in missing)).strip()
-        if any(k == "command" for k, _ in split_commands(full or "")):
+        rest = sayable(spoken)
+        has_command = any(k == "command" for k, _ in split_commands(full or ""))
+        if len(re.findall(r"[.!?](?:\s|$)", rest)) >= 2:
+            # A longer answer that also mentions a command keeps everything else it says (a recipe read
+            # out loses only the sentence with the file in it), and points at the command.
+            spoken = rest + (" " + COMMAND_ALSO_SPOKEN if has_command else "")
+        elif has_command:
             spoken = COMMAND_ON_SCREEN_SPOKEN
         else:
-            spoken = safe_user_text(spoken_from(full).replace("`", ""), 500) if full else None
+            spoken = safe_user_text(spoken_from(full).replace("`", ""), SPOKEN_MAX_CHARS) if full else None
             if spoken and SHELL_MARK_RE.search(spoken):
                 spoken = None   # the fallback line: the details are in the app
     # What the task wrote to say, minus "see the card" clauses (before the ear pass): the headline's source.
     said_by_task = " ".join(x for x in (_without_deferral(s) for s in re.split(r"(?<=[.!?])\s+", spoken or "") if s.strip())
                             if x) or None
-    if script:
-        # The headline comes from the short ear line; the voice gets the whole script.
-        said_by_task = safe_user_text(ear_line(spoken, full, views), 500) or said_by_task
-        spoken = screen_claims_backed(script, full or "", bool(views or cards)) or script
-    elif (spoken or views) and spoken != COMMAND_ON_SCREEN_SPOKEN:
-        # SPK-647: said for the ear: the answer itself, short, never "see the card" in its place.
-        spoken = safe_user_text(ear_line(spoken, full, views), 500) or None
-    if spoken and not script:
+    if (spoken or views) and spoken != COMMAND_ON_SCREEN_SPOKEN:
+        # SPK-647: said for the ear: the answer itself, never "see the card" in its place, and never a
+        # URL, path, command or secret, at whatever length the task wrote it.
+        spoken = sayable(safe_user_text(ear_line(spoken, full, views), SPOKEN_MAX_CHARS)) or None
+    if spoken:
         spoken = screen_claims_backed(spoken, full or "", bool(views or cards)) or None
     if not spoken:
         spoken = fallback_spoken
@@ -1056,8 +980,6 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
                            for i, o in enumerate(question["options"]))
         full = ((full or "") + f"\n\n**{question['question']}**\n{listed}").strip()
     result: dict[str, Any] = {"spoken": spoken, "full": full or spoken}
-    if script:
-        result["register"] = "long"   # the voice reads it in parts (calls: read_out_chunks)
     if screen:
         result["screen"] = screen   # shown above the card (Home's line, notifications); spoken is for the ear
     if points := summary_points(full):
