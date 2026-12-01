@@ -24,6 +24,10 @@ sys.path.insert(0, str(TESTS))
 
 home = Path(tempfile.mkdtemp(prefix="speakeasy-home-"))
 os.environ["HERMES_HOME"] = str(home)
+# This script reaches into the service object (pairing codes, fake negotiate/worker), which only
+# exists inside the gateway in the in-process mode. The server-process mode (the default since
+# SPK-682) is covered end to end by tests/test_server_process.py.
+os.environ["SPEAKEASY_SERVER_MODE"] = "inprocess"
 shutil.copytree(PLUGIN_SRC, home / "plugins/speakeasy", ignore=shutil.ignore_patterns("__pycache__"))
 (home / "config.yaml").write_text(  # what `hermes plugins enable` writes, plus a Telegram home channel
     "plugins:\n  enabled:\n    - speakeasy\n"
