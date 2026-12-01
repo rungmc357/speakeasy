@@ -79,6 +79,9 @@ def guarded_children(monkeypatch):
 
     monkeypatch.setattr(connector.ChildServer, "_env", env)
     monkeypatch.setattr(connector, "START_TIMEOUT_S", 300)  # a loaded test host can take a while
+    yield
+    for srv in list(connector._LIVE):  # SPK-688: a failed or interrupted test still leaves nothing running
+        srv.stop()
 
 
 @pytest.fixture
@@ -153,7 +156,9 @@ def test_a_gateway_that_dies_leaves_no_server_process(openai_home, tmp_path):
     """Kill -9 the process that started the server (as a crashed gateway): the server process sees
     its stdin close and exits on its own."""
     port = _free_port()
-    script = tmp_path / "gateway.py"
+    # Not gateway.py: where Hermes is installed as a plain path entry (some test machines) that file
+    # shadows Hermes' gateway package here and in every server process (SPK-688).
+    script = tmp_path / "standin_gateway.py"
     script.write_text(textwrap.dedent(f"""
         import sys, time
         sys.path[:0] = {[str(SRC.parent), str(TESTS)]!r}
