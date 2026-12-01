@@ -1971,9 +1971,15 @@ def thread_follow_up(names: Names, request: str, show: bool = False) -> str:
                      "you asked {user_name}, act on the answer.", names))
 
 
-def continuing_in_note(where: str) -> str:
+def continuing_in_note(where: str, place: str | None = None) -> str:
     """Silent background for continuing an earlier Hermes conversation. The conversation's name is an
-    auto-generated title: never read it aloud."""
+    auto-generated title: never read it aloud. SPK-642: a chat with a real name of its own (*place*,
+    "Life admin on Telegram") may be named when asked where it went."""
+    if place:
+        return (f"Background, do not read this aloud: this continues an earlier conversation in {place} ({where}), "
+                "and its answer lands there too. If you acknowledge it, a few words of your own about the subject are "
+                f"enough; don't read the conversation's topic or mention sessions. If asked where it went, say it went "
+                f"to {place}.")
     return (f"Background, do not read this aloud: this continues an earlier conversation ({where}), and its answer "
             "lands there too. If you acknowledge it, a few words of your own about the subject are enough; never read "
             "the conversation's name, and don't mention threads or sessions. "
