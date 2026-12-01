@@ -165,7 +165,6 @@ def test_a_repeat_status_ask_with_a_different_count_reuses_the_task_that_knows(e
 PUSH_IT = "I'm fine with us pushing that to public now"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="SPK-172: 'two different jobs' starts no task yet")
 def test_saying_they_are_two_different_jobs_gives_the_publish_its_own_task(home, hermes):
     """After the publish was glued onto the release-42 task, "those are two different jobs" must
     start the publish as a task of its own (the voice said "separating them now"). The publish
@@ -510,7 +509,6 @@ def test_the_publish_is_never_lined_up_with_a_running_release_42_task(home, herm
 
 # -- 4. spliced speech -------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="SPK-172: a task's progress line is spoken over the voice's acknowledgement")
 def test_a_progress_line_waits_while_the_voice_acknowledges_a_new_request(service):
     """The person just asked for the publish and the voice is saying "Got it, checking that publish
     now" when the release-42 task reports a step. The call pulse holds back in that moment
@@ -531,8 +529,6 @@ def test_a_progress_line_waits_while_the_voice_acknowledges_a_new_request(servic
 
 # -- 5. unanswered question --------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="SPK-172: a question said during the settle wait is absorbed into the "
-                                       "publish and never answered")
 def test_a_question_said_right_after_the_publish_is_not_lost_inside_it(home, hermes, monkeypatch):
     """"Go ahead and push forty-one" (rightly a follow-up to the release-41 task), then straight away
     "what's the error message that's waiting on me?". The settle wait joins the question onto the
@@ -568,3 +564,50 @@ def test_a_question_said_right_after_the_publish_is_not_lost_inside_it(home, her
         assert got == (None, f"{GO_41} (following up: {ASK_41_PUBLIC})"), got
     finally:
         svc.close()
+
+
+# -- the fixes' edges ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("words", [TWO_JOBS, "those are two different tasks, bro", "Separate them",
+                                   "No, that's a different job", "keep them separate", "they're different"])
+def test_saying_two_jobs_is_heard(words):
+    assert router.asks_to_separate(words)
+
+
+@pytest.mark.parametrize("words", ["that's different from what I expected yesterday morning honestly",
+                                   "Find a different task runner for the shop repo and compare the two options "
+                                   "for speed and price please",
+                                   "What's happening with release forty-two?", "push forty-one to public"])
+def test_other_words_are_not_a_separation(words):
+    assert not router.asks_to_separate(words)
+
+
+def test_nothing_joined_means_separation_routes_as_usual():
+    tasks = [router.OpenTask("call_a", ASK_42, "completed", "", 40.0)]
+    assert router.separate_glued(TWO_JOBS, tasks) is None
+
+
+def test_separation_picks_the_joined_task_words():
+    tasks = [router.OpenTask("call_a", ASK_42, "completed", "", 40.0),
+             router.OpenTask("call_b", f"{PUSH_IT} (following up: {ASK_42})", "completed", "", 20.0)]
+    d = router.decide(TWO_JOBS, tasks, call=lambda m: model_says(follow_up="call_b"))
+    assert (d.parts, d.source) == ([router.Part(router.NEW, PUSH_IT)], "separated")
+
+
+@pytest.mark.parametrize("more, ask", [
+    (ASK_ERROR, GO_41),
+    ("Oh and is the shop site still down?", "Book a table for two at eight tonight"),
+])
+def test_a_question_of_its_own_is_left_apart(more, ask):
+    assert router.own_question(more, ask)
+
+
+@pytest.mark.parametrize("more, ask", [
+    ("near the office", "Find me a dentist"),
+    ("what's the status of release forty-one too?", "Is release forty-one going public for outside testers?"),
+    ("is it", "Check whether the build is green"),
+    ("and what time does it close?", "Find a dentist and also"),
+    ("no, I meant the guest room", "Turn off the lights in the living room"),
+])
+def test_a_tail_or_a_related_question_still_joins(more, ask):
+    assert not router.own_question(more, ask)

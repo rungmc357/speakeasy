@@ -1461,10 +1461,53 @@ def decide(request: str, tasks: list[OpenTask], marked_task_id: Any = None, topi
     task is a strong prior: the model is told the user is looking at it and sends the request there
     unless it is clearly unrelated; without a model answer the request goes to the focused task.
     Whoever picked it, a request never joins a task about a different build or ticket (SPK-172)."""
+    split = separate_glued(request, tasks, marked_task_id)
+    if split is not None:
+        return split
     decision = _decide(request, tasks, marked_task_id=marked_task_id, topics=topics, call=call, timeout=timeout,
                        chats=chats, call_so_far=call_so_far, replied_task_id=replied_task_id, jev_place=jev_place,
                        focus=focus)
     return _keep_apart(decision, tasks)
+
+
+_JOBS = r"(?:jobs?|tasks?|things?|requests?|asks?|questions?)"
+_SEPARATE = re.compile(
+    r"(?i)\b(?:"
+    rf"(?:those|these|they|them|that|this|it)(?:'re| are|'s| is| were| was)\s+(?:two |2 |totally |completely )?"
+    rf"(?:different|separate|unrelated)(?:\s+{_JOBS}\b|\W*(?:bro|man|dude|guys?)?\W*$)"
+    rf"|(?:that's|that is|it's|it is)\s+(?:a |an )?(?:different|separate|unrelated|other)\s+{_JOBS}"
+    r"|(?:separate|split|unglue)\s+(?:them|those|these|it|that|the two)\b"
+    r"|(?:make|keep)\s+(?:them|those|these|that|it)\s+(?:separate|apart|(?:its|their) own)"
+    rf"|(?:not|isn't|aren't|wasn't)\s+(?:the same|one)\s+{_JOBS}"
+    r")")
+SEPARATE_MAX_WORDS = 12
+_GLUED = re.compile(r"\s*\(following up: .*$", re.S)
+
+
+def asks_to_separate(request: str) -> bool:
+    """"Those are two different jobs" / "separate them": the person says the last thing joined onto a
+    task is a job of its own. Short on purpose: a long sentence that happens to say "different task"
+    carries its own ask and is routed as usual."""
+    text = " ".join((request or "").replace("\u2019", "'").split())
+    return 0 < len(text.split()) <= SEPARATE_MAX_WORDS and bool(_SEPARATE.search(text))
+
+
+def separate_glued(request: str, tasks: list[OpenTask], marked_task_id: Any = None) -> Decision | None:
+    """SPK-172: after a request was joined onto another task (its run reads "<words> (following up:
+    <earlier>)"), "those are two different jobs" starts those words as a task of their own, so the
+    voice's "separating them now" is true. The marked task if it was a joined one, else the newest
+    joined task. Nothing joined: None (routed as usual)."""
+    if not asks_to_separate(request):
+        return None
+    glued = [t for t in tasks if _GLUED.search(t.request or "")]
+    target = next((t for t in glued if t.task_id == marked_task_id), None) or (glued[-1] if glued else None)
+    if target is None:
+        return None
+    own = _GLUED.sub("", target.request).strip()
+    if not own:
+        return None
+    logger.info("speakeasy: the person separated a joined request: it starts as its own task")
+    return Decision([Part(NEW, own)], None, "separated")
 
 
 def _keep_apart(decision: Decision, tasks: list[OpenTask]) -> Decision:
@@ -1788,6 +1831,27 @@ def meta_kind(request: str) -> str | None:
 _UNFINISHED_TAIL = re.compile(
     r"(?i)\b(?:and|or|but|so|because|cause|cuz|if|when|then|either|the|a|an|my|his|her|their|our|"
     r"he|she|they|we|i|um+|uh+|er+)\W*$")
+
+
+_OWN_QUESTION = re.compile(
+    r"(?i)^\W*(?:(?:oh|and|also|hey|so|wait|actually|oh and|and also)[,\s]+)?"
+    r"(?:what(?:'s| is| are| was)?|where(?:'s)?|when|who(?:'s)?|why|how(?:'s)?|is|are|was|were|can|could|will|would|"
+    r"do|does|did|have|has|should)\b")
+_JOINS_ON = re.compile(r"(?i)\b(?:and|also|or|plus|but|then|so|and also)\W*$")
+_CARRIES_ON = re.compile(r"(?i)^\W*(?:in|at|near|for|to|with|on|by|from|about|of|instead|but|or|plus|too)\b")
+
+
+def own_question(more: str, request: str) -> bool:
+    """SPK-172: words said right after a request are a question of their own ("...push forty-one to public
+    now" then "what's the error message waiting on me?"): a whole question that shares no subject with
+    the request. Never a tail of the request ("near the office"), a fix, or a request left trailing off."""
+    text = " ".join((more or "").replace("\u2019", "'").split())
+    if (len(text.split()) < 4 or trails_off(request) or _JOINS_ON.search(request or "") or _CARRIES_ON.match(text)
+            or correction(text)):
+        return False
+    if not _OWN_QUESTION.match(text):
+        return False
+    return not (_words(text) & _words(request))
 
 
 def trails_off(request: str) -> bool:
