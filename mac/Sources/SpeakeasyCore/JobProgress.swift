@@ -120,8 +120,31 @@ public enum CardText {
             return ChartFacts(c).plainText
         case "stats", "nutrition":
             for i in c["items"].array { lines.append("\(i["label"].string ?? ""): \(i["value"].string ?? "")") }
-        case "draft":
+        case "draft", "message_draft":
             return [c["subject"].string, c["body"].string].compactMap { $0 }.joined(separator: "\n\n")
+        case "translation":
+            // What gets pasted is the translation itself (the phonetic line is for saying it, not sending).
+            return c["text"].string ?? c["translation"].string ?? c.summary
+        case "comparison":
+            // Tab-separated, so it pastes into Sheets or Notes as a table (SPK-677: it was the title only).
+            let columns = c["columns"].strings
+            if !columns.isEmpty { lines.append(([""] + columns).joined(separator: "\t")) }
+            for r in c["rows"].array { lines.append(([r["label"].string ?? ""] + r["values"].strings).joined(separator: "\t")) }
+            if let w = c["winner"].string { lines.append("\(w) comes out ahead") }
+        case "conversion":
+            let from = [c["from_value"].string, c["from_unit"].string].compactMap { $0 }.joined(separator: " ")
+            let to = [c["to_value"].string, c["to_unit"].string].compactMap { $0 }.joined(separator: " ")
+            lines.append([from, to].filter { !$0.isEmpty }.joined(separator: " = "))
+            if let n = c["note"].string { lines.append(n) }
+        case "math":
+            lines.append([c["expression"].string, c["result"].string].compactMap { $0 }.joined(separator: " = "))
+        case "definition":
+            lines.append([c["word"].string, c["part"].string].compactMap { $0 }.joined(separator: ", "))
+            for (n, m) in c["meanings"].strings.enumerated() { lines.append("\(n + 1). \(m)") }
+            if let ex = c["example"].string { lines.append("“\(ex)”") }
+        case "fact":
+            lines.append([c["value"].string, c["unit"].string].compactMap { $0 }.joined(separator: " "))
+            if let s = c["subtitle"].string { lines.append(s) }
         case "timeline":
             for d in c["days"].array {
                 lines.append(d["label"].string ?? "")
