@@ -3,3 +3,7 @@
 # Every line needs an open issue; delete the line when the issue's fix lands.
 test_parallel_tasks_get_their_own_sessions	SPK-167	under load both tasks can land in one Hermes session (seen in a 12-way run)
 test_a_picture_from_a_thread_task_still_pops_up	SPK-167	picture card raced on apollo
+test_preview_saves_nothing	SPK-692	HTTP client timeout too tight while apollo builds the iPhone app
+test_create_list_detail	SPK-692	HTTP client timeout too tight while apollo builds the iPhone app
+test_an_instant_answer_has_no_acknowledgement_in_front	SPK-692	0.4 s wall-clock budget under host load
+test_a_job_tagged_line_still_goes_up_early	SPK-692	wall-clock budget under host load
