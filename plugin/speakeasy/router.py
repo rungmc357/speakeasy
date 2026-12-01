@@ -893,8 +893,12 @@ _TITLE_PROMPT = (
     "earlier task it continues or answers and the last turns of the call. Use that context to work out what "
     "a short request (\"Fix and ship\", \"Do both\", \"Yes, that one\") actually refers to.\n\n"
     "Rules:\n"
-    "- 4 to 8 words, about 40 characters at most (Home shows it on one short line), sentence case, no quotes, "
-    "no trailing punctuation, no issue numbers or internal code names.\n"
+    "- 4 to 8 words, 32 characters at most (Home shows it on one short line and cuts anything longer), "
+    "sentence case, no quotes, no trailing punctuation, no issue numbers or internal code names. A comparison "
+    "names both sides (\"Lantern Home vs web panel design\"), never only the first.\n"
+    "- When \"The user's own words\" are given, the request above them is someone else's rewrite: name the "
+    "apps, products and projects the way the user did. Never add a product name (Speakeasy, Hermes, ...) the "
+    "user's own words don't contain; a nickname they give (\"a.k.a. Lantern Home\") is the name to use.\n"
     "- Name the specific subject and what is being done about it: the product, place, person, file or "
     "topic, plus the action or question. Someone reading only the title must know what the task is.\n"
     "- Never a meta title about the conversation: no \"Continue previous discussion\", \"Follow up on "
@@ -929,7 +933,8 @@ _TITLE_TRANSCRIPT_TAIL = {"to", "the", "a", "an", "of", "for", "in", "at", "with
 
 def clean_task_title(raw: str | None, request: str = "") -> tuple[str | None, str]:
     """The titler's reply as a task title, or (None, why) when it isn't a usable one."""
-    from .text import TITLE_META, fix_product_names, has_name, is_fragment, names_in, vague_title, _title_content
+    from .text import (TITLE_META, added_product, asked_in, fix_product_names, has_name, is_fragment, names_in,
+                       vague_title, _title_content)
     text = str(raw or "").strip()
     match = re.search(r"\{.*\}", text, re.S)
     if match:
@@ -957,6 +962,10 @@ def clean_task_title(raw: str | None, request: str = "") -> tuple[str | None, st
     named = has_name(text, names_in(request))
     if named:
         return None, f"it uses the name {named}; leave the user's and the assistant's names out"
+    added = added_product(fix_product_names(text), asked_in(request))
+    if added:
+        return None, (f"it names {added}, which the user's own words never mention; name the app or project "
+                      f"the way the user did")
     said = re.sub(r"\(.*$", "", request.split("\n", 1)[0].removeprefix("Request:")).strip()
     if said and is_fragment(said) and set(_title_content(text)) <= set(_title_content(said)):
         return None, "it only repeats the short request; name what it refers to"
@@ -982,6 +991,22 @@ def smart_title(request: str, timeout: float = TITLE_TIMEOUT_S) -> str | None:
         if raw is None:
             return _hermes_title(text, timeout) if attempt == 0 else None
         title, why = clean_task_title(raw, text)
+        if title and attempt == 0:
+            from .home_words import TITLE_MAX, short_title
+            shown = short_title(title)
+            if shown and shown != title and len(title) > TITLE_MAX:
+                # SPK-685: Home would cut it ("Compare Speakeasy iOS vs web app design" showed as
+                # "Compare Speakeasy iOS"); ask once for one that fits, else keep this one.
+                why, first = f"{len(title)} characters; Home cuts it to \"{shown}\". Keep it to {TITLE_MAX}", title
+                messages = messages + [{"role": "assistant", "content": raw[:300]},
+                                       {"role": "user", "content": f"Not usable: {why}. Reply with a better title, "
+                                                                   f"JSON only."}]
+                try:
+                    again = _title_llm(messages, timeout)
+                except Exception:
+                    again = None
+                shorter, _ = clean_task_title(again, text) if again else (None, "")
+                return shorter if shorter and len(shorter) <= len(first) else first
         if title:
             return title
         logger.info("speakeasy: task title rejected (%s, attempt %d)", why, attempt + 1)

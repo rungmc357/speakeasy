@@ -272,3 +272,70 @@ def test_the_sweep_renames_surviving_stand_ins_with_context(service):
     assert store.title("k_2") == "Order the chosen standing desk"
     assert "Research standing desks under 500" in seen[0]
     assert service.sweep_titles() == 0  # nothing left, and a named task is never renamed
+
+
+# -- SPK-685: a brief that adds a product name never names the job for it ---------------------------
+OWN_WORDS = ("The control panel app, A.K.A. Lantern Home app, web app is great, but the the iOS app we made like "
+             "doesn't keep that design on my phone, and I don't understand why.")
+HOME_BRIEF = ("Investigate why the Speakeasy iOS app doesn't carry over the design of the control "
+              "panel web app (a.k.a. the Lantern Home app). Compare the web app's design with the iOS app's screens.")
+
+
+def test_the_titler_reads_the_users_own_words_beside_the_brief():
+    text = title_input(HOME_BRIEF, asked=OWN_WORDS)
+    assert text.startswith("Request: Investigate why")
+    assert "The user's own words (the request above was rewritten from them): The control panel app" in text
+    assert "own words" not in title_input("Check the weather", asked="Check the weather")  # same words: no line
+    assert "own words" not in title_input("Check the weather")
+
+
+def test_a_title_naming_a_product_the_user_never_said_is_retried(monkeypatch):
+    text = title_input(HOME_BRIEF, asked=OWN_WORDS)
+    title, why = router.clean_task_title('{"title": "Compare Speakeasy iOS vs web app design"}', text)
+    assert title is None and "Speakeasy" in why
+    assert router.clean_task_title('{"title": "Lantern Home vs web panel design"}', text) == (
+        "Lantern Home vs web panel design", "")
+    # Without the user's own words (a call, where the request is their words), Speakeasy is fine.
+    assert router.clean_task_title('{"title": "Compare Speakeasy iOS vs web app design"}', "Request: " + HOME_BRIEF)[0]
+    # The user said it (spoken as two words): it stays.
+    said = title_input("Fix the Speakeasy onboarding login", asked="fix the speak easy onboarding login")
+    assert router.clean_task_title('{"title": "Fix the Speakeasy onboarding login"}', said)[0]
+
+    replies = iter(['{"title": "Compare Speakeasy iOS vs web app design"}', '{"title": "Lantern Home vs web panel design"}'])
+    seen = []
+    monkeypatch.setattr(router, "_title_llm", lambda messages, timeout: seen.append(messages) or next(replies))
+    assert router.smart_title(text) == "Lantern Home vs web panel design"
+    assert "never mention" in seen[1][-1]["content"]
+
+
+def test_the_titler_is_told_homes_length_and_to_keep_both_sides():
+    from speakeasy.home_words import TITLE_MAX
+    assert f"{TITLE_MAX} characters at most" in router._TITLE_PROMPT
+    assert "names both sides" in router._TITLE_PROMPT and "The user's own words" in router._TITLE_PROMPT
+
+
+def test_a_home_job_is_titled_from_the_users_words_too(service, hermes):
+    seen = []
+    service.rt.title_call = lambda text: seen.append(text) or "Lantern Home vs web panel design"
+    out = service.start_job({"text": HOME_BRIEF}, None, asked=OWN_WORDS)
+    key = service.store.key_for_run(out["run_id"])
+    wait_for(lambda: seen and service.store.title(key) == "Lantern Home vs web panel design", timeout=10)
+    assert "A.K.A. Lantern Home" in seen[0] and seen[0].startswith("Request: Investigate why the Speakeasy iOS app")
+
+
+def test_homes_coordinator_is_told_to_keep_the_users_names():
+    from speakeasy import home_chat
+    assert "never add a product or project name they didn't say" in home_chat._PROMPT
+    start = next(t for t in home_chat.TOOLS if t["function"]["name"] == "start_job")
+    assert "never a product or project name" in start["function"]["parameters"]["properties"]["request"]["description"]
+
+
+def test_a_title_home_would_cut_is_asked_for_once_more(monkeypatch):
+    replies = iter(['{"title": "Lantern Home web vs iOS design gap"}', '{"title": "Lantern Home vs iOS app design"}'])
+    seen = []
+    monkeypatch.setattr(router, "_title_llm", lambda messages, timeout: seen.append(messages) or next(replies))
+    assert router.smart_title("Request: why does the iOS app look different") == "Lantern Home vs iOS app design"
+    assert "Home cuts it to" in seen[1][-1]["content"]
+    # A second reply that's no better keeps the first: a long name beats none.
+    replies = iter(['{"title": "Lantern Home web vs iOS design gap"}', '{"title": "Continue previous discussion"}'])
+    assert router.smart_title("Request: why does the iOS app look different") == "Lantern Home web vs iOS design gap"

@@ -557,7 +557,10 @@ or anything about the user you don't already know. Anything the user wants shown
 pull request, a chart, a draft, a document, a picture, a list to keep) is a job too: jobs draw cards, \
 your reply can't.
 - start_job for new work. "request" is the task in self-contained words (resolve "it", "that", "the one \
-you mentioned" from the conversation); "reply" is one short, natural sentence that shows you heard \
+you mentioned" from the conversation). Keep the names the user used for apps, products and projects, \
+nicknames included ("a.k.a. Lantern Home"), and never add a product or project name they didn't say and \
+the conversation doesn't establish: when you can't tell which one they mean ("the iOS app we made"), keep \
+their words and let the job find out. "reply" is one short, natural sentence that shows you heard \
 what they asked, the way a person would say it: "Let me take a look at where the release is at.", "Ooh, \
 good one. Pulling up dinner spots near you.", "Hm, I'll dig into why that test keeps failing." Vary \
 it; never a bare "On it." or "Checking.", never the same line as your last reply, and don't open every \
@@ -627,7 +630,9 @@ TOOLS = [
         "name": "start_job",
         "description": "Start a new job: real work, the user's computer or accounts, or live information.",
         "parameters": {"type": "object", "properties": {
-            "request": {"type": "string", "description": "The task in self-contained words."},
+            "request": {"type": "string", "description": "The task in self-contained words, with the names the "
+                                                        "user used; never a product or project name they didn't "
+                                                        "say."},
             "more_jobs": {"type": "array", "items": {"type": "string"}, "maxItems": EXTRA_JOBS,
                           "description": "Every OTHER separate ask in the same message that needs its own "
                                          "job, each in self-contained words; empty when there is only one. An ask "
