@@ -10,6 +10,8 @@ import re
 import threading
 import time
 
+import pytest
+
 from fakes import http, wait_for
 from speakeasy import home_chat as HC
 from test_routing import tasks
@@ -25,6 +27,20 @@ def now_body(server):
 
 def messages(server):
     return [e for e in now_body(server)["stream"]["entries"] if e["kind"] == "message"]
+
+
+@pytest.fixture
+def turns(monkeypatch):
+    """Every Home turn the server opens, so a test can read the server's own stage times
+    (``first_words_s`` from arrival, ``first_kind``) instead of a wall clock around HTTP."""
+    seen: list[HC._Turn] = []
+
+    class Recorded(HC._Turn):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            seen.append(self)
+    monkeypatch.setattr(HC, "_Turn", Recorded)
+    return seen
 
 
 def script(service, answer, delay=0.0, ack=None, ack_delay=0.0, deadline=0.4, gate=None):
@@ -56,11 +72,19 @@ def script(service, answer, delay=0.0, ack=None, ack_delay=0.0, deadline=0.4, ga
     return calls
 
 
-def test_an_instant_answer_has_no_acknowledgement_in_front(server, service, hermes):
-    script(service, {"reply": "It's 3:10 PM.", "action": "none"}, delay=0.0, ack="Let me check the time.")
+def test_an_instant_answer_has_no_acknowledgement_in_front(server, service, hermes, turns):
+    # SPK-692: a deadline far above any host's noise, so what's judged is that the answer didn't wait
+    # for the acknowledgement's clock (it was there before the early mark, the server's own measure),
+    # not how fast a loaded test host runs the HTTP round trip.
+    deadline = 5.0
+    script(service, {"reply": "It's 3:10 PM.", "action": "none"}, delay=0.0, ack="Let me check the time.",
+           deadline=deadline)
     t0 = time.monotonic()
     status, body = post(server, {"text": "what time is it", "client_id": "c_inst"})
-    assert status == 200 and time.monotonic() - t0 < 0.4
+    took = time.monotonic() - t0
+    assert status == 200 and took < deadline * HC.ACK_EARLY_SHARE, took   # the request never waits on the clock
+    turn = turns[-1]
+    assert turn.first_kind == "reply" and turn.first_words_s < deadline * HC.ACK_EARLY_SHARE, turn.first_words_s
     assert body["action"] == "none" and body["reply"]["text"] == "It's 3:10 PM." and "part" not in body["reply"]
     msgs = messages(server)
     assert [m.get("role") for m in msgs] == ["user", "assistant"]
@@ -408,13 +432,20 @@ def test_a_slow_remark_with_no_model_line_gets_a_plain_beat(server, service, her
     gate.set()
 
 
-def test_a_job_tagged_line_still_goes_up_early(server, service, hermes):
+def test_a_job_tagged_line_still_goes_up_early(server, service, hermes, turns):
+    # SPK-692: judged by the server's own measure of when the first words went up (the turn's clock
+    # starts on arrival), not by the HTTP round trip a loaded host stretches. The writer's JOB line is
+    # ready long before the early mark, so it goes up there: never held to the chat mark like a remark
+    # (a regression to that hold puts it at 3.0 s; the early mark is 1.2 s, so host noise has 1.8 s).
+    deadline = 2.5
     gate = threading.Event()
     script(service, {"reply": "Looking.", "action": "start", "request": "Find a rain jacket under $100"}, gate=gate,
-           ack="JOB: Hunting for a rain jacket in budget.", ack_delay=0.05)
-    t0 = time.monotonic()
+           ack="JOB: Hunting for a rain jacket in budget.", ack_delay=0.05, deadline=deadline)
     _, body = post(server, {"text": "find me a rain jacket under $100", "client_id": "c_job"})
-    assert time.monotonic() - t0 < 0.4 * HC.ACK_FALLBACK_SHARE + 0.15
+    turn = turns[-1]
+    assert turn.first_kind == "ack", turn.first_kind
+    assert deadline * HC.ACK_EARLY_SHARE - 0.05 <= turn.first_words_s < deadline * HC.CHAT_SHARE, \
+        turn.first_words_s
     assert body["reply"]["text"] == "Hunting for a rain jacket in budget."
     gate.set()
     wait_for(lambda: hermes.calls)

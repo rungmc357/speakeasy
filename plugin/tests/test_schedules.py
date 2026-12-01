@@ -2,6 +2,7 @@
 action through the HTTP routes against a temp HERMES_HOME (never the real one)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import time
@@ -38,6 +39,22 @@ def real_store_untouched():
     assert not (_real_ids() - before), "a test added a job to the real ~/.hermes/cron/jobs.json"
     text = REAL_JOBS.read_text() if REAL_JOBS.exists() else ""
     assert "garden forecast" not in text and "Summarize my inbox" not in text
+
+
+@pytest.fixture(scope="module", autouse=True)
+def gateway_platforms_loaded(tmp_path_factory):
+    """SPK-692: a preview lists the delivery targets, and Hermes finds those by loading every gateway
+    platform plugin. The live gateway did that once at startup; a fresh test process does it on its
+    first preview (about 1 s idle, over 10 s while the host builds the iPhone app), which ran into
+    the test client's 10 s timeout. Load them once here, off the clock and in a scratch home, as the
+    gateway would have: each request then costs what it costs in a running Hermes, and the client
+    timeout still catches a request that really hangs."""
+    home = tmp_path_factory.mktemp("platforms-home")
+    (home / "cron").mkdir()
+    sched = S.Schedules(home, None)
+    with contextlib.suppress(S.ScheduleError):
+        with sched.scope():
+            sched._targets()
 
 
 @pytest.fixture(autouse=True)
