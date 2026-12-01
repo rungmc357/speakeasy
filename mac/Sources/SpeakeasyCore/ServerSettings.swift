@@ -965,6 +965,9 @@ public struct ServerCapabilities: Codable, Equatable, Sendable {
     /// Home is a chat (SPK-208): `POST /voice/home/message` (+ `/voice/home/voice-message`) reaches a
     /// coordinator that replies in the thread and starts jobs only for real work.
     public var homeChat: Bool = false
+    /// SPK-644: typed Home questions can get a quick answer (`lane` on the reply) with Go deeper
+    /// (`POST /voice/home/message {"deeper": <reply id>}` starts the full job for the same question).
+    public var homeQuick: Bool = false
     /// Build 73's Home state (`home_stack`): `stream.current`, `stack` and `recommendations` on
     /// `/voice/now`, `GET /voice/home/stack` + its dismiss, `GET /voice/home/recommendations` + dismiss.
     public var homeStack: Bool = false
@@ -989,7 +992,7 @@ public struct ServerCapabilities: Codable, Equatable, Sendable {
         case messageModes = "message_modes", questionState = "question_state", agents, profiles
         case slashSkills = "slash_skills", files, approvalRules = "approval_rules", openaiKey = "openai_key"
         case voiceNotes = "voice_notes", newVoiceNotes = "new_voice_notes"
-        case now, homeChat = "home_chat", homeStack = "home_stack"
+        case now, homeChat = "home_chat", homeQuick = "home_quick", homeStack = "home_stack"
         case videoAttachments = "video_attachments"
     }
     public init(from decoder: Decoder) throws {
@@ -1013,6 +1016,7 @@ public struct ServerCapabilities: Codable, Equatable, Sendable {
         voiceNotes = (try? c.decodeIfPresent(Bool.self, forKey: .voiceNotes)) ?? false
         newVoiceNotes = (try? c.decodeIfPresent(Bool.self, forKey: .newVoiceNotes)) ?? false
         homeChat = (try? c.decodeIfPresent(Bool.self, forKey: .homeChat)) ?? false
+        homeQuick = (try? c.decodeIfPresent(Bool.self, forKey: .homeQuick)) ?? false
         homeStack = (try? c.decodeIfPresent(Bool.self, forKey: .homeStack)) ?? false
         boards = (try? c.decodeIfPresent(Bool.self, forKey: .boards)) ?? false
         agents = (try? c.decodeIfPresent(Bool.self, forKey: .agents)) ?? false

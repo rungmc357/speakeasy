@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import live_status, runstate as RS
 from .failures import NO_REASON, UNKNOWN, failure_reason
 from .text import notice_text
+from .confirms import line as confirm_line
 from .home_words import (clean_ask, collapse, fold_duplicates, hero_box, near_duplicate, picture_caption,
                          pill_text, replaced_questions, short_title, status_line)
 
@@ -588,7 +589,8 @@ class NowModel:
             # What it stopped on, for folding several stopped jobs with one cause into one card.
             item["_cause"] = stopped_cause(status, row.get("failure"), row.get("failure_hint"), reason)
         elif status == RS.RunState.COMPLETED:
-            line = _clip(result.get("headline") or work.get("summary") or result.get("spoken") or "Done.", 240)
+            line = _clip(confirm_line(result) or result.get("headline") or work.get("summary")
+                         or result.get("spoken") or "Done.", 240)
             if question and row.get("question_closed") == "dismissed" and not row.get("answered"):
                 if (finished or 0) < max(edge, cleared):
                     return None
@@ -797,6 +799,7 @@ class NowModel:
                 continue
             base = {"id": f"s:{sid}", "session_id": sid, "title": _clip(s.get("title"), TITLE_CHARS),
                     "source": s.get("source"), "source_label": s.get("source_label"),
+                    **{k: s[k] for k in ("place_name", "place_detail", "platform") if s.get(k)},   # SPK-642
                     "updated_at": s.get("last_activity"), "started_at": s.get("last_activity"), "unread": False}
             if s.get("state") == "running":
                 line = self._session_line(sid) if lines_left > 0 else None

@@ -27,8 +27,9 @@ public struct ReplyWorkCard: View {
         self.work = work; self.images = images; self.imageIdentity = imageIdentity; self.loadImage = loadImage; self.helpers = helpers
         self.times = times; self.notes = notes
     }
-    /// The row's words: the live line while it works; "How I did it" once done (a stop says what went wrong).
-    private var heading: String { work.running || work.failed ? work.line : Self.title }
+    /// The row's words: the live line while it works; "How I did it" once done and answered (a stop
+    /// says what went wrong; work with no answer after it says what it did, never "How I did it").
+    private var heading: String { work.running || work.failed || !work.answered ? work.line : Self.title }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -63,7 +64,7 @@ public struct ReplyWorkCard: View {
                 Divider().padding(.horizontal, 14)
                 VStack(alignment: .leading, spacing: 12) {
                     // What it did in plain words (the row itself only says "How I did it"), then its clock.
-                    Text(AgentMarkdown.attributed(work.running || work.failed ? "Steps" : work.line))
+                    Text(AgentMarkdown.attributed(work.running || work.failed || !work.answered ? "Steps" : work.line))
                         .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("reply-work-steps")

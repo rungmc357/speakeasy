@@ -605,6 +605,16 @@ public final class ServerClient: @unchecked Sendable {
         return parsed
     }
 
+    /// SPK-644 Go deeper on a quick answer (servers with `home_quick`): the full job for the same
+    /// question. *replyID* is the quick answer's entry id; the reply is the job's acknowledgement.
+    public func homeGoDeeper(replyID: String, clientID: String = UUID().uuidString) async throws -> HomeChatReply {
+        let reply = try await post("/voice/home/message", ["text": "Go deeper", "client_id": clientID, "deeper": replyID])
+        guard let parsed = HomeChatReply(json: reply) else {
+            throw HTTPError(status: 502, message: reply["error"] as? String ?? "Your Hermes didn't start that.")
+        }
+        return parsed
+    }
+
     /// Home chat's model (servers with `home_chat`).
     public func homeModel() async throws -> HomeModelStatus {
         HomeModelStatus(json: try await json("/voice/home/model"))

@@ -24,6 +24,7 @@ from typing import Any, Callable
 from . import __version__
 from . import calls as CALLS
 from . import agents as AG
+from . import instructions as instructions_mod
 from . import attachments as A
 from . import runstate as RS
 from . import questions as Q
@@ -34,6 +35,7 @@ from . import vocabulary as vocabulary_mod
 from . import settings as S
 from . import files as F
 from . import history as H
+from . import places as PL
 from . import usage as U
 from . import context_use as CU
 from . import messages as M
@@ -233,6 +235,9 @@ CAPABILITIES["now_focus"] = True  # SPK-124 phase 3: call.focus, on_call (asking
 # SPK-208: POST /voice/home/message (+ /voice/home/voice-message): Home is a chat with a coordinator;
 # ``stream`` entries of kind ``message`` (user / assistant) interleave with the job cards.
 CAPABILITIES["home_chat"] = True
+# SPK-644: a typed Home question can be answered by the quick lane (its reply carries `lane`, a label
+# and Go deeper; `POST /voice/home/message {"deeper": message_id}` starts the full job for it).
+CAPABILITIES["home_quick"] = True
 # b73 (home_state.py): ``stream.current`` + ``current: true`` on the current exchange's entries (clean
 # after 20 min without a message), ``stack`` {items, count, on_work} and ``recommendations`` on
 # /voice/now; GET /voice/home/stack, POST /voice/home/stack/{id}/dismiss {from: home|work},
@@ -1150,7 +1155,8 @@ class VoiceService(SecureInputMixin):
                                          delivery_label=label, channels=s["delivery"]["channels"],
                                          tour=P.tour_block(names, tour, label, s["delivery"]["channels"])
                                          if tour is not None else "", room=room, open_work=open_work,
-                                         vocabulary=vocabulary_mod.terms(self.home), max_chars=max_chars)
+                                         vocabulary=vocabulary_mod.terms(self.home),
+                                         standing=instructions_mod.standing(self.home), max_chars=max_chars)
 
     def create_session(self, body: dict[str, Any], request_id: str, device_id: str = "",
                        local: bool = False) -> dict[str, Any]:
@@ -4531,7 +4537,7 @@ class VoiceService(SecureInputMixin):
                      # SPK-522: an approval card waiting on its Post / Send / Buy button.
                      or any(isinstance(v, dict) and v.get("kind") == "confirm" and v.get("state", "pending") == "pending"
                             for j in jobs for v in (j.get("result") or {}).get("views") or []))
-        return {"session": {
+        return {"session": H.with_place({
             "id": sid, "title": H.tidy_title(title) if title else (
                 H.tidy_title(H.preview_text(first_user, 60)) if first_user else "Untitled conversation"),
             "source": "speakeasy" if own else meta["source"],
@@ -4546,7 +4552,7 @@ class VoiceService(SecureInputMixin):
             "jobs": jobs, "approvals": self._session_approvals(keys), **self._session_models(sid, meta, jobs),
             "queued": self.queued_for(keys, sid), "steered": self.steered_for(keys, sid),
             **({"agent": agent} if (agent := self._agent_info(sid)) else {}),
-            **self._session_usage(sid, continued), **self._session_context(sid, continued)}}
+            **self._session_usage(sid, continued), **self._session_context(sid, continued)}, None if own else meta.get("place"))}
 
     def _session_context(self, sid: str, continued: list[str]) -> dict[str, Any]:
         """``context``: which model answered this conversation's latest call and how full its context
@@ -4833,6 +4839,7 @@ class VoiceService(SecureInputMixin):
             return {"ok": True, "session_id": sid, "via": "linked", "run_id": got.get("run_id"),
                     "delivered_as": "follow_up", "task": got.get("task")}
         label = H.source_label(meta["source"], meta.get("display_name"), meta.get("chat_type"), False)
+        label = PL.place_line(meta.get("place") or {}) or label   # SPK-642: "Telegram · Life admin"
         title = (meta.get("title") or "").strip() or "this conversation"
         context = self._sessions_for(sid).linked_context(sid, title, label, text)
         got = self._start_job(text, staged, context=context, link_to=sid)

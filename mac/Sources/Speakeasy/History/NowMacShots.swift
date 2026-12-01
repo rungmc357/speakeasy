@@ -62,6 +62,13 @@ enum NowMacShots {
                                    size: NSSize(width: 760, height: 560), path: "\(dir)/home-narrow-only-\(appearance).png")
                     try await shot(HistoryRootView(store: store, voice: voice),
                                    size: NSSize(width: 1400, height: 700), path: "\(dir)/home-wide-\(appearance).png")
+                    // Mac matches iPhone: on a call, the call's running jobs are rows in ONE strip (SPK-553 B).
+                    now.demo = callWorkHome()
+                    await now.refresh()
+                    try await shot(MacNowColumn(now: now, store: homeOnly, voice: voice),
+                                   size: NSSize(width: 460, height: 900), path: "\(dir)/home-call-work-\(appearance).png")
+                    now.demo = snapshotHome()
+                    await now.refresh()
                     // SPK-198: off a call, Home's composer with the round call button.
                     let idleVoice = VoicePanelModel()
                     let composer = MacHomeComposerModel.shared
@@ -74,8 +81,25 @@ enum NowMacShots {
                         MacNowWorkList(now: now, store: store, onClose: {})
                         MacHomeBottomBar(voice: idleVoice, composer: composer)
                     }, size: NSSize(width: 460, height: 600), path: "\(dir)/work-\(appearance).png")
-                    try await shot(MacNowRecent(now: now, store: store),
-                                   size: NSSize(width: 460, height: 500), path: "\(dir)/recent-\(appearance).png")
+                    // SPK-654: the widget stack: a decision, the finding card (one hero number), the
+                    // email widget's Send · Edit · Copy, and the rest under "1 more".
+                    now.demo = widgetsHome()
+                    now.demoCards = widgetCards()
+                    await now.refresh()
+                    precondition(now.stackItems.count == 4, "The demo stack must carry four widgets")
+                    precondition(MacWidgetStackLayout.split(now.stackItems).tucked.count == 2, "Two widgets tuck under the stack")
+                    try await shot(MacNowColumn(now: now, store: homeOnly, voice: idleVoice),
+                                   size: NSSize(width: 520, height: 1180), path: "\(dir)/home-widgets-\(appearance).png")
+                    try await shot(HistoryRootView(store: homeOnly, voice: idleVoice),
+                                   size: NSSize(width: 1400, height: 900), path: "\(dir)/home-widgets-wide-\(appearance).png")
+                    try await shot(MacHomeWidgetStackOpenPreview(now: now, store: homeOnly),
+                                   size: NSSize(width: 520, height: 900), path: "\(dir)/home-widgets-open-\(appearance).png")
+                    try await shot(MacHomeWidgetStackPreview(items: Array(now.stackItems.suffix(2)), now: now, store: homeOnly),
+                                   size: NSSize(width: 520, height: 560), path: "\(dir)/home-widgets-email-\(appearance).png")
+                    now.demoCards = [:]
+                    // SPK-654: before Hermes first answers, the quiet "Getting your Home" line.
+                    try await shot(MacNowColumn(now: MacNowModel(), store: homeOnly, voice: idleVoice),
+                                   size: NSSize(width: 520, height: 560), path: "\(dir)/home-loading-\(appearance).png")
                     now.demo = NowHome(rev: 2, asOf: Date(), sentence: "All quiet.", counts: NowHome.Counts(), items: [],
                                        backgroundRunning: 0)
                     await now.refresh()
@@ -218,6 +242,72 @@ enum NowMacShots {
         home.stream = stream
         now.demo = home
         await now.refresh()
+    }
+
+    /// SPK-654: Home with a widget stack (invented): a choice, a numbers result, an email draft and a
+    /// stopped job, so two show whole and two tuck under "2 more".
+    private static func widgetsHome() -> NowHome {
+        let now = Date()
+        func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
+        var home = MacDemoNow.home(now: now)
+        let backup = NowItem(id: "s:s_backup", kind: .newAnswer, sessionID: "s_backup", runID: "run_backup", title: "Backup check",
+                             line: "2 of 7 nights failed, both on photos.", finishedAt: ago(5), unread: true)
+        let note = NowItem(id: "s:s_note", kind: .newAnswer, sessionID: "s_note", runID: "run_note", title: "Thank-you note to the neighbors",
+                           line: "Drafted. Read it before it goes.", finishedAt: ago(7), unread: true)
+        home.items = [home.items[0], backup, note] + home.items.dropFirst()
+        home.stream = NowStream(entries: home.items.reversed().flatMap { item in
+            let at = item.startedAt ?? item.finishedAt ?? item.updatedAt ?? home.asOf
+            return [NowStream.Entry(id: "a:" + item.id, kind: .ask, at: at, text: item.title, itemID: item.id),
+                    NowStream.Entry(id: "c:" + item.id, kind: .card, at: at, itemID: item.id)]
+        }, needsYou: home.items.filter { $0.kind == .question }.map(\.id))
+        func stack(_ id: String, _ kind: HomeStackItem.Kind, _ item: NowItem, run: String?) -> HomeStackItem {
+            HomeStackItem(id: id, kind: kind, itemID: item.id, title: item.title, line: item.line,
+                          source: .init(kind: .job, runID: run, sessionID: item.sessionID), runID: run,
+                          at: item.finishedAt ?? item.updatedAt ?? item.startedAt)
+        }
+        let cabin = home.items.first { $0.id == "s:s_cabin" }!
+        home.stack = HomeStack(items: [stack("w:q:run_desk:1", .decision, home.items[0], run: "run_desk"),
+                                       stack("w:r:run_backup", .result, backup, run: "run_backup"),
+                                       stack("w:r:run_note", .result, note, run: "run_note"),
+                                       stack("w:s:run_cabin", .stopped, cabin, run: "run_cabin")])
+        return home
+    }
+
+    /// The demo stack's result cards: the backup check's numbers and the thank-you email.
+    static func widgetCards() -> [String: ViewCard] {
+        let stats: [String: Any] = ["kind": "stats", "title": "Backups, last 7 nights", "items": [
+            ["label": "nights finished of 7", "value": "5"], ["label": "Failed", "value": "2"],
+            ["label": "Data lost", "value": "None"], ["label": "Longest run", "value": "41 min"]]]
+        let email: [String: Any] = [
+            "kind": "draft", "channel": "email", "to": "Pat Doe", "draft_id": "ed_" + String(repeating: "d", count: 24),
+            "sha256": String(repeating: "e", count: 64), "status": "pending", "send_as": "sam@example.com",
+            "recipients": ["to": [["name": "Pat Doe", "address": "pat@example.org"]]],
+            "subject": "Thank you", "body": "Hi Pat,\n\nThank you for watering the garden while we were away. The tomatoes made it, and so did the basil. Dinner on us next week?\n\nSam"]
+        return ["run_backup": ViewCard(json: stats, number: 1)!, "run_note": ViewCard(json: email, number: 1)!]
+    }
+
+    /// A call that started three jobs (one gone quiet) and asked one question; invented data.
+    private static func callWorkHome() -> NowHome {
+        var home = snapshotHome()
+        let now = Date()
+        func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
+        var extra = [
+            NowItem(id: "s:s_city", kind: .working, sessionID: "s_city", title: "Saturday in the city",
+                    line: "Finding lunch within a short walk", startedAt: ago(4)),
+            NowItem(id: "s:s_bed", kind: .working, sessionID: "s_bed", title: "Raised-bed plan",
+                    line: "No new steps · 7 min", startedAt: ago(22), idleSeconds: 7 * 60),
+        ]
+        extra[1].steps = [NowStep(text: "Drawing the layout", kind: "tool")]
+        home.items += extra
+        home.items = home.items.map { var i = $0; i.onCurrentCall = true; return i }
+        home.call = NowCall(interactionID: "demo-call", startedAt: ago(3))
+        var entries = home.stream?.entries ?? []
+        for item in extra {
+            entries.append(NowStream.Entry(id: "a:" + item.id, kind: .ask, at: item.startedAt ?? now, text: item.title, itemID: item.id))
+            entries.append(NowStream.Entry(id: "c:" + item.id, kind: .card, at: item.startedAt ?? now, itemID: item.id))
+        }
+        home.stream = NowStream(entries: entries, needsYou: home.stream?.needsYou ?? [])
+        return home
     }
 
     private static func snapshotHome() -> NowHome {

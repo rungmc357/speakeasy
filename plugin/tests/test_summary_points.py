@@ -20,7 +20,7 @@ Three PRs landed: [#401](https://github.com/x/y/pull/401), #402 and #405.
 def test_sections_give_one_short_point_each():
     points = summary_points(REPORT)
     assert points == ["#412 adds the new onboarding flow and still needs one",
-                      "Three PRs landed", "#399 waits on the Apple review"]
+                      "Three PRs landed: #401, #402 and #405", "#399 waits on the Apple review"]
     assert all(len(p.split()) <= 10 for p in points)
 
 

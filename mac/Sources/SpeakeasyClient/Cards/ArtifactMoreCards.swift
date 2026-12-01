@@ -191,6 +191,18 @@ struct ActionRow: View {
     let item: JSONValue
     let entity: String
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var type
+    /// The row's first line: a short ref leading the name as ONE text, so a second line wraps back to
+    /// the row's edge. Both parts stay `Text` with the card font applied as a `Text`: interpolating the
+    /// view-returning `cardFont` printed "ModifiedContent<Text, CardFontModifier>…" (SPK-637).
+    static func title(name: String, ref: String?, at type: DynamicTypeSize) -> Text {
+        let name = Text(name).cardFont(15, weight: .semibold, at: type)
+        guard let ref else { return name }
+        let lead = Text(ref).cardFont(13, weight: .medium, digits: true, at: type).foregroundColor(.secondary)
+        // The joined text takes the name's font too: otherwise the space between them and the line
+        // height follow the surrounding body style, which at the largest sizes opens a wide gap.
+        return Text("\(lead)\u{2002}\(name)").cardFont(15, weight: .semibold, at: type)
+    }
     static func tone(_ t: String?) -> Color {
         switch t { case "good": return look.good; case "warn": return look.warn; case "bad": return look.bad; case "accent", "info": return look.info; default: return .secondary }
     }
@@ -220,12 +232,7 @@ struct ActionRow: View {
                 let corner = (when?.count ?? 0) <= 9
                 // One text: the ref leads and a second line wraps back to the row's edge, never under
                 // the name alone in a hanging column ("FN-148  Onboarding: three / design directions").
-                let name = Text(item["name"].string ?? "").cardFont(15, weight: .semibold)
-                Group {
-                    if let ref, inline {
-                        Text("\(Text(ref).font(.system(size: 13, weight: .medium).monospacedDigit()).foregroundColor(.secondary))\u{2002}\(name)")
-                    } else { name }
-                }
+                Self.title(name: item["name"].string ?? "", ref: inline ? ref : nil, at: type)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 // Line two is the chip with who and how old (short, always fits); the note, when there is
                 // one, is its own quiet line under it, so no row strands a chip alone or cuts the note.

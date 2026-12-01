@@ -31,6 +31,16 @@ public struct HistorySession: Equatable, Sendable, Identifiable, Hashable {
     public var automated: Bool
     /// Servers with `agents`: the Hermes profile this chat talks to, when it isn't Speakeasy's own.
     public var agent: AgentInfo?
+    /// SPK-642: the Telegram topic / Discord channel or thread / DM person it lives in; nil = no name
+    /// of its own (or an older plugin): the row shows `title` as before.
+    public var place: ChatPlace?
+
+    /// What the row leads with: the place, else the title.
+    public var rowTitle: String { place?.name ?? title }
+    /// The smaller line under a place: the session's topic (nil without a place, or when it repeats it).
+    public var topicLine: String? { place?.topic(title) }
+    /// The meta line's "where": the place's context ("Discord · Lantern Works") once the place leads.
+    public var whereLabel: String { place?.detail ?? sourceLabel }
 
     public init(id: String, title: String, source: String, sourceLabel: String, lastActivity: Date?,
                 preview: String = "", state: State = .idle, runIDs: [String] = [], match: String? = nil,
@@ -55,6 +65,7 @@ public struct HistorySession: Equatable, Sendable, Identifiable, Hashable {
                   automated: o["automated"] as? Bool ?? false)
         if automated && state == .needsYou { state = .idle }
         agent = AgentInfo(json: o["agent"])
+        place = ChatPlace(json: o)
     }
 
     /// The deep link that opens this conversation in any Speakeasy app.
@@ -513,6 +524,8 @@ public struct HistoryConversation: Equatable, Sendable {
         public var usage: ChatUsage?
         /// Plugin 0.3.37+: the model on the chat's latest call and how full its context was; nil = not seen yet.
         public var context: ContextUse?
+        /// SPK-642: where a Telegram/Discord chat lives (the bar leads with it); nil = keep the title.
+        public var place: ChatPlace?
 
     public init(id: String, title: String, source: String, sourceLabel: String, state: HistorySession.State = .idle,
                 sendVia: SendVia = .linked, entries: [HistoryEntry] = [], hasMore: Bool = false, before: Int? = nil,
@@ -550,6 +563,7 @@ public struct HistoryConversation: Equatable, Sendable {
         agent = AgentInfo(json: o["agent"])
         usage = ChatUsage(json: o["usage"])
         context = ContextUse(json: o["context"])
+        place = ChatPlace(json: o)
     }
 
     /// Send asks Steer now / Queue for after: the server can, and a run is active.
@@ -575,6 +589,14 @@ public struct HistoryConversation: Equatable, Sendable {
         return open.first.map { [$0] } ?? []
     }
     public var isWorking: Bool { state == .running }
+    /// Still going in any form: the session's own turn, or a task of this chat that hasn't finished.
+    /// The chat's work rows read live off this, so a task still running in a chat whose turn has
+    /// ended never shows its work as done (Geo, 11-30: "How I did it" before any answer).
+    public var workInFlight: Bool {
+        isWorking || jobs.contains {
+            !SessionTaskLayout.finishedStates.contains($0.status) && ReplyWorkLayout.represents($0, in: self)
+        }
+    }
 
     public static func path(_ sessionID: String, before: Int? = nil) -> String {
         let id = sessionID.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? sessionID

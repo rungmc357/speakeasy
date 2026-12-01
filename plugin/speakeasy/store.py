@@ -1179,6 +1179,28 @@ class StateStore:
             self._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (json.dumps(result), key))
             return True
 
+    def set_views(self, key: str, views: list[dict[str, Any]], card_pick: dict[str, Any] | None = None) -> bool:
+        """Replace a stored result's cards with the ones picked after the answer (SPK-646). A question
+        card the user must answer is never dropped here; ``card_pick`` records the family and source."""
+        with self._lock, self._db:
+            row = self._db.execute("SELECT result_json FROM runs WHERE idem_key=?", (key,)).fetchone()
+            try:
+                result = json.loads(row[0]) if row and row[0] else None
+            except ValueError:
+                result = None
+            if not isinstance(result, dict):
+                return False
+            asked = [v for v in result.get("views") or [] if isinstance(v, dict) and v.get("kind") == "question"]
+            views = asked + [v for v in views if v.get("kind") != "question"]
+            if views:
+                result["views"] = views
+            else:
+                result.pop("views", None)
+            if card_pick:
+                result["card_pick"] = card_pick
+            self._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (json.dumps(result), key))
+            return True
+
     def set_plan(self, key: str, steps: list[str]) -> None:
         with self._lock, self._db:
             self._db.execute("UPDATE runs SET plan=? WHERE idem_key=?", (json.dumps(steps[:5]), key))

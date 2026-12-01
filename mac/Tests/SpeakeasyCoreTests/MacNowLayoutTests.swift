@@ -48,6 +48,39 @@ final class MacNowLayoutTests: XCTestCase {
         }
     }
 
+    /// SPK-667: the expanded call view replaces the slim bar; the bar never floats over it.
+    func testFloatingBarHidesWhileTheExpandedCallViewIsOpen() {
+        XCTAssertTrue(MacNowLayout.floats(nowSupported: true, callOpen: true, homeFrontmost: false, expanded: false))
+        XCTAssertFalse(MacNowLayout.floats(nowSupported: true, callOpen: true, homeFrontmost: false, expanded: true))
+    }
+
+    /// SPK-667: slim bar ↔ expanded call view ↔ Home, never two call surfaces at once and never none
+    /// while a call is open and Home isn't in front.
+    func testCallSurfaceIsBarExpandedOrHomeDock() {
+        typealias S = MacNowLayout.CallSurface
+        XCTAssertEqual(MacNowLayout.callSurface(nowSupported: true, callOpen: true, homeFrontmost: false, expanded: false), S.bar)
+        XCTAssertEqual(MacNowLayout.callSurface(nowSupported: true, callOpen: true, homeFrontmost: false, expanded: true), S.expanded)
+        // Home in front: its bottom bar is the dock, unless you opened the expanded view.
+        XCTAssertEqual(MacNowLayout.callSurface(nowSupported: true, callOpen: true, homeFrontmost: true, expanded: false), S.none)
+        XCTAssertEqual(MacNowLayout.callSurface(nowSupported: true, callOpen: true, homeFrontmost: true, expanded: true), S.expanded)
+        // No call, or an older server (its own full panel): nothing from here.
+        XCTAssertEqual(MacNowLayout.callSurface(nowSupported: true, callOpen: false, homeFrontmost: false, expanded: true), S.none)
+        XCTAssertEqual(MacNowLayout.callSurface(nowSupported: false, callOpen: true, homeFrontmost: false, expanded: true), S.none)
+        XCTAssertGreaterThan(MacNowLayout.callWindowSize.height, MacNowLayout.callWindowSize.width)
+        XCTAssertLessThanOrEqual(MacNowLayout.callWindowMinimum.width, MacNowLayout.callWindowSize.width)
+    }
+
+    /// SPK-667: Dock + menu bar by default; menu bar only is opt-in, and even then an open window
+    /// brings the menu bar back (menu bar only used to leave no menu bar and no way into Settings).
+    func testAppIsRegularByDefaultAndMenuBarComesBackWithAWindow() {
+        XCTAssertTrue(AppChrome.showsDockAndMenuBar(showInDock: true, ordinaryWindowOpen: false))
+        XCTAssertTrue(AppChrome.showsDockAndMenuBar(showInDock: false, ordinaryWindowOpen: true))
+        XCTAssertFalse(AppChrome.showsDockAndMenuBar(showInDock: false, ordinaryWindowOpen: false))
+        XCTAssertEqual(AppChrome.mainMenus, ["Speakeasy", "File", "Edit", "View", "Window", "Help"])
+        XCTAssertEqual(AppChrome.statusMenuEssentials, ["Settings…", "Open Speakeasy", "Quit Speakeasy"])
+        XCTAssertEqual(AppChrome.Place.allCases.map(\.key), ["1", "2", "3"])
+    }
+
     func testPopoverTakesTwoQuestionsAndTwoWorkingInServerOrder() {
         func item(_ id: String, _ kind: NowItem.Kind) -> NowItem {
             NowItem(id: id, kind: kind, title: "Example", line: "Example activity.")

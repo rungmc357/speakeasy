@@ -398,11 +398,14 @@ def task_room_block(names: Names, room: str) -> str:
     return render(TASK_ROOM_LABEL, names, possessive_request=f"{names.possessive} request") + "\n" + fenced
 
 
+MAX_STANDING_CHARS = 4000
+
+
 def build_live_instructions(names: Names, *, brief: str = "", away: list[dict[str, Any]] | None = None,
                             recent_voice: str = "", resume: str = "", extra: str = "", now: str = "",
                             delivery_label: str = "", channels: list[dict[str, Any]] | None = None,
                             tour: str = "", room: str = "", open_work: str = "", vocabulary: list[str] | None = None,
-                            max_chars: int = MAX_INSTRUCTION_CHARS) -> str:
+                            standing: str = "", max_chars: int = MAX_INSTRUCTION_CHARS) -> str:
     """Product rules + optional voice brief + per-call context, under the budget.
 
     Rules are never trimmed. The brief is capped. Optional per-call blocks are dropped
@@ -416,6 +419,12 @@ def build_live_instructions(names: Names, *, brief: str = "", away: list[dict[st
         head += "\n\n# Extra instructions from " + names.user + "\n" + extra.strip()[:1000]
     if brief.strip():
         head += "\n\n# About " + names.user + " and " + names.assistant_name + " (voice brief)\n" + brief.strip()[:MAX_BRIEF_CHARS]
+    if standing.strip():
+        # SPK-644: what the user told their own Hermes (persona and memory files, read fresh), so a
+        # standing "always answer in Spanish" holds on the call even before the brief is rewritten.
+        head += ("\n\n# " + names.user + "'s own instructions to " + names.assistant_name + "\nFollow them when you "
+                 "speak, including the language you answer in, tone and names; where they ask for a language, speak "
+                 "it even though these rules are written in English.\n" + standing.strip()[:MAX_STANDING_CHARS])
     if now:
         head += f"\n\n# Now\nLocal date and time: {now}."
     if vocabulary:
@@ -592,6 +601,10 @@ ARTIFACTS_RULE = (
     "or check note that says what the answer already said, and no button that goes against your advice (you say "
     "rerun: the button is Rerun, never Fix). "
 )
+
+# SPK-646: the card is picked after the answer from the finished text; the agent's own is optional.
+CARD_PICK_RULE = ("Cards are optional: with none, the app picks one from your finished answer, so send one only for "
+                  "tool data your text lacks, and write every link the user must tap into the answer. ")
 
 QUESTION_RULE = (
     "When you can't go on without a decision from {user_name} (which option, which file, go ahead or not), "
@@ -852,7 +865,7 @@ def build_task_prompt(names: Names, revision: int, context: str, focus: str | No
         "another board or session. "
         + truthfulness(names) + " "
         "Do not auto-approve consequential actions. Return concise verified facts and status suitable for speech. "
-        + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE + PRODUCT_CARDS_RULE + VIEWS_RULE + ARTIFACTS_RULE + CONFIRM_RULE + render(VISUAL_RESULTS_RULE, names) + render(QUESTION_RULE, names)
+        + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE + PRODUCT_CARDS_RULE + VIEWS_RULE + CARD_PICK_RULE + ARTIFACTS_RULE + CONFIRM_RULE + render(VISUAL_RESULTS_RULE, names) + render(QUESTION_RULE, names)
         + render(EMAIL_DRAFT_RULE, names)
         + (render("Your task: ", names) + f"{focus} " + render(
             "Other parts of what {user_name} said run as separate tasks; do not do them, and do not "
@@ -1971,9 +1984,15 @@ def thread_follow_up(names: Names, request: str, show: bool = False) -> str:
                      "you asked {user_name}, act on the answer.", names))
 
 
-def continuing_in_note(where: str) -> str:
+def continuing_in_note(where: str, place: str | None = None) -> str:
     """Silent background for continuing an earlier Hermes conversation. The conversation's name is an
-    auto-generated title: never read it aloud."""
+    auto-generated title: never read it aloud. SPK-642: a chat with a real name of its own (*place*,
+    "Life admin on Telegram") may be named when asked where it went."""
+    if place:
+        return (f"Background, do not read this aloud: this continues an earlier conversation in {place} ({where}), "
+                "and its answer lands there too. If you acknowledge it, a few words of your own about the subject are "
+                f"enough; don't read the conversation's topic or mention sessions. If asked where it went, say it went "
+                f"to {place}.")
     return (f"Background, do not read this aloud: this continues an earlier conversation ({where}), and its answer "
             "lands there too. If you acknowledge it, a few words of your own about the subject are enough; never read "
             "the conversation's name, and don't mention threads or sessions. "
