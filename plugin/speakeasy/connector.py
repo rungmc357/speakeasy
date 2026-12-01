@@ -237,6 +237,7 @@ class ChildServer:
         self._lock = threading.RLock()
         self._stopping = threading.Event()
         self._watcher: threading.Thread | None = None
+        self._client: _ForwardingClient | None = None
 
     @property
     def base_url(self) -> str:

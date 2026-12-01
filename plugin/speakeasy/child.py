@@ -187,14 +187,15 @@ def main(argv: list[str]) -> int:
     from . import secure_input as S
     router.bind_home(home)
     gateway = bridge.RpcClient(hello["bridge_url"], hello["token"])
-    host_mod.bind(_ChildHost(host_mod.HermesHost(home), gateway))
+    child_host = _ChildHost(host_mod.HermesHost(home), gateway)
+    host_mod.bind(child_host)  # type: ignore[arg-type]
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
 
     from .service import VoiceService
-    service = VoiceService(home)
+    service = VoiceService(home, host=child_host)  # type: ignore[arg-type]
     # The prompts themselves are hooked in the gateway (where agent turns run); here the requests
     # wait for the app's answer, and run output is scrubbed of anything typed into a secure box.
     S._ACTIVE["inputs"], S._ACTIVE["resolve"] = service.secure, service._secure_target

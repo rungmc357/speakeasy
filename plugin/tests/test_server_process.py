@@ -403,6 +403,27 @@ def test_a_secure_box_with_no_server_process_is_skipped_not_hung(service):
     assert report["outcome"] == "cancelled" and time.monotonic() - started < 10
 
 
+def test_liveness_in_the_server_process_is_asked_of_the_gateway(openai_home, monkeypatch):
+    """The running-agent table lives in the gateway: the server process's host asks over the link."""
+    import types
+    from speakeasy import adapter, child as child_mod
+    from speakeasy import host as host_mod
+    agent = types.SimpleNamespace(session_id="sess_live",
+                                  get_activity_summary=lambda: {"current_tool": "terminal",
+                                                                "seconds_since_activity": 4.0})
+    runner = types.SimpleNamespace(_snapshot_running_agents=lambda: {"a": agent})
+    monkeypatch.setattr(adapter, "GATEWAY_RUNNER", runner)
+    srv = connector.ChildServer(openai_home, "127.0.0.1", _free_port(), "speakeasy", SRC, "9.9.9")
+    rpc = bridge.RpcServer("tok", {"activity": srv._activity}).start()
+    try:
+        h = child_mod._ChildHost(host_mod.HermesHost(openai_home), bridge.RpcClient(rpc.url, "tok"))
+        assert h.session_activity("sess_live") == {"current_tool": "terminal", "seconds_since_activity": 4.0}
+        assert h.session_activity("sess_other") is None
+        assert h.home == openai_home and h.kind == "hermes"
+    finally:
+        rpc.stop()
+
+
 def test_context_use_recorded_in_the_gateway_reaches_the_server_process_store(service):
     from speakeasy import child as child_mod
     from speakeasy import context_use as CU
