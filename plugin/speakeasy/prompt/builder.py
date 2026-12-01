@@ -470,7 +470,7 @@ VIEWS_RULE = (
     "When the answer is something the user would rather see than hear (a place, a route, a flight, a package, "
     "a schedule, a comparison, a list, numbers over time, a recipe, a contact, a draft), also include a JSON array in "
     "a fenced block labeled `speakeasy-views` before DONE/SPOKEN; the app draws each object as a card. Each object has "
-    "a `kind` and only fields you verified. A card is optional: write the whole answer first (every link the user must tap as a markdown link in it); when you send none, the app picks the card from your answer after you finish, so send one only when your tools gave you data the answer text doesn't carry. Kinds and their main fields: "
+    "a `kind` and only fields you verified. Kinds and their main fields: "
     "place {name, category, address, rating, price, open_now, hours_today, url, photo_url, lat, lon}; "
     "places {title, items[{name, category, area (neighborhood), rating, price, distance, open_now, url, photo_url, lat, lon}]}; "
     "route {origin, destination, mode, minutes, distance, leave_by, steps[]}; "
@@ -592,6 +592,10 @@ ARTIFACTS_RULE = (
     "or check note that says what the answer already said, and no button that goes against your advice (you say "
     "rerun: the button is Rerun, never Fix). "
 )
+
+# SPK-646: the card is picked after the answer from the finished text; the agent's own is optional.
+CARD_PICK_RULE = ("Cards are optional: with none, the app picks one from your finished answer, so send one only for "
+                  "tool data your text lacks, and write every link the user must tap into the answer. ")
 
 QUESTION_RULE = (
     "When you can't go on without a decision from {user_name} (which option, which file, go ahead or not), "
@@ -852,7 +856,7 @@ def build_task_prompt(names: Names, revision: int, context: str, focus: str | No
         "another board or session. "
         + truthfulness(names) + " "
         "Do not auto-approve consequential actions. Return concise verified facts and status suitable for speech. "
-        + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE + PRODUCT_CARDS_RULE + VIEWS_RULE + ARTIFACTS_RULE + CONFIRM_RULE + render(VISUAL_RESULTS_RULE, names) + render(QUESTION_RULE, names)
+        + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE + PRODUCT_CARDS_RULE + VIEWS_RULE + CARD_PICK_RULE + ARTIFACTS_RULE + CONFIRM_RULE + render(VISUAL_RESULTS_RULE, names) + render(QUESTION_RULE, names)
         + render(EMAIL_DRAFT_RULE, names)
         + (render("Your task: ", names) + f"{focus} " + render(
             "Other parts of what {user_name} said run as separate tasks; do not do them, and do not "

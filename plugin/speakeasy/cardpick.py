@@ -146,9 +146,12 @@ def _items(view: dict[str, Any], key: str = "items") -> list[dict[str, Any]]:
     return [i for i in view.get(key) or [] if isinstance(i, dict)]
 
 
-def missing(view: dict[str, Any], answer: str = "") -> list[str]:
+def missing(view: dict[str, Any], answer: str = "", strict: bool = True) -> list[str]:
     """What a card lacks before it may be drawn (empty = complete). Required: the answer itself, the
-    key date/place/price, every item it claims, and a reason to exist beyond a single fact."""
+    key date/place/price, every item it claims, and (``strict``, the after-answer pick) a reason to
+    exist beyond a single fact. A card the agent drew from its own tools is held to the required
+    fields only: a one-row inbox or a one-step release can be the whole answer."""
+    many = 2 if strict else 1
     kind, fam = view.get("kind"), family(view)
     lack: list[str] = []
     if kind in AUTHORITATIVE or kind not in KIND_FAMILY:
@@ -175,13 +178,13 @@ def missing(view: dict[str, Any], answer: str = "") -> list[str]:
     elif kind in ("stats", "fact", "metric", "progress"):
         items = _items(view) if kind == "stats" else [{"label": view.get("label") or view.get("title"),
                                                       "value": view.get("value")}]
-        real = [i for i in items if _DIGIT.search(_s(i.get("value"))) and _s(i.get("label"))
-                and not _PROCESS_LABEL.search(_s(i.get("label")))]
+        real = [i for i in items if (_DIGIT.search(_s(i.get("value"))) or not strict and _s(i.get("value")))
+                and _s(i.get("label")) and not _PROCESS_LABEL.search(_s(i.get("label")))]
         if not real:
             lack.append("number")
-        elif kind == "stats" and len(real) < 2 and not real[0].get("delta"):
+        elif strict and kind == "stats" and len(real) < 2 and not real[0].get("delta"):
             lack.append("single fact")
-        elif kind == "fact":
+        elif strict and kind == "fact":
             lack.append("single fact")
         if kind == "stats" and len(real) < len(items) / 2:
             lack.append("numbers about the work, not the answer")
@@ -198,7 +201,7 @@ def missing(view: dict[str, Any], answer: str = "") -> list[str]:
             lack.append("status")
     elif kind == "timeline":
         items = [i for d in _items(view, "days") for i in _items(d)]
-        if len([i for i in items if _s(i.get("what"))]) < 2:
+        if len([i for i in items if _s(i.get("what"))]) < many:
             lack.append("items")
     elif kind in ("comparison",):
         rows = _items(view, "rows")
@@ -207,14 +210,14 @@ def missing(view: dict[str, Any], answer: str = "") -> list[str]:
     elif kind in ("list", "rows"):
         items = _items(view)
         named = [i for i in items if _s(i.get("text") or i.get("name"))]
-        if len(named) < 2:
+        if len(named) < many:
             lack.append("items")
-        bare = [i for i in named if _label_only(i.get("text") or i.get("name"), i.get("detail") or i.get("note")
-                                                or i.get("state") or i.get("amount") or "")]
+        bare = [i for i in named if _label_only(i.get("text") or i.get("name") or "", i.get("detail") or i.get("note")
+                                                or i.get("state") or i.get("amount") or i.get("url") or "")]
         if kind == "list" and named and len(bare) * 2 > len(named):
             lack.append("label-only items")
     elif kind == "steps":
-        if len(view.get("items") or []) < 2:
+        if len(view.get("items") or []) < many:
             lack.append("items")
     elif kind == "place":
         if not _s(view.get("name")) or not (_s(view.get("address")) or view.get("lat") is not None):
@@ -335,7 +338,7 @@ def vet(cards: list[dict[str, Any]], answer: str, pick: dict[str, Any] | None = 
         kind = card.get("kind")
         if kind in AUTHORITATIVE or kind not in KIND_FAMILY:
             kept.append(card)
-        elif not missing(card, answer):
+        elif not missing(card, answer, strict=False):
             kept.append(card)
     content = [c for c in kept if c.get("kind") not in AUTHORITATIVE]
     if pick:
