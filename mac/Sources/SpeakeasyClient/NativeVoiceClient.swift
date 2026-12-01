@@ -1524,7 +1524,8 @@ public final class NativeVoiceClient: VoiceCallClient {
                 self.model.draftLocalStatus[key] = nil
                 self.model.draftBusy.remove(draft.draftID)
                 NSLog("Speakeasy: couldn't %@ a draft: %@", action.rawValue, String(describing: error))
-                self.model.draftNotice[draft.draftID] = "Couldn't \(action.rawValue) that. Try again."
+                self.model.draftNotice[draft.draftID] = action == .later ? "Couldn't put that off. Try again."
+                    : "Couldn't \(action.rawValue) that. Try again."
             }
         }
     }

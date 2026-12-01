@@ -709,7 +709,10 @@ public final class VoicePanelModel: ObservableObject {
     }
     /// The mic is open and hearing the user right now.
     public var userTalking: Bool { (presentation.mark == .listening || presentation.mark == .thinking) && orbLevel > 0.08 }
-    public var orbState: OrbState { OrbState.of(jobs: jobs, approvalPending: approvalPending, userTalking: userTalking) }
+    public var orbState: OrbState {
+        OrbState.of(jobs: jobs, approvalPending: approvalPending, userTalking: userTalking,
+                    seen: Set(seenAnswers).union(dismissedViewTasks), now: state.now)
+    }
     /// The call's approval, unless the user set its task aside (amber only while something still needs them).
     var approvalPending: Bool {
         guard let approval = state.approval else { return false }

@@ -34,7 +34,13 @@ public struct NowHome: Equatable, Sendable {
 
     public struct Counts: Equatable, Sendable {
         public var needsYou = 0, stopped = 0, working = 0, waiting = 0, finishedUnread = 0, onItsOwn = 0
+        /// SPK-678: email drafts that need the user right now (fresh, unopened since written, not put
+        /// off). They are their jobs' result cards, not Home items, but the orb and the Lock Screen
+        /// count them. nil from an older plugin.
+        public var draftsWaiting: Int?
         public init() {}
+        /// Everything that needs the user, as the orb and the Lock Screen count it.
+        public var needsYouTotal: Int { needsYou + (draftsWaiting ?? 0) }
     }
 
     public init(rev: Int = 0, asOf: Date = Date(), sentence: String = "All quiet.", counts: Counts = Counts(),
@@ -53,6 +59,7 @@ public struct NowHome: Equatable, Sendable {
         func n(_ k: String) -> Int { (c[k] as? NSNumber)?.intValue ?? 0 }
         counts.needsYou = n("needs_you"); counts.stopped = n("stopped"); counts.working = n("working")
         counts.waiting = n("waiting"); counts.finishedUnread = n("finished_unread"); counts.onItsOwn = n("on_its_own_running")
+        counts.draftsWaiting = (c["drafts_waiting"] as? NSNumber)?.intValue
         self.counts = counts
         var tiers: [Int: Int] = [:]
         for (k, v) in json["tiers"] as? [String: Any] ?? [:] {

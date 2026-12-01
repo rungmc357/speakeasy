@@ -183,6 +183,15 @@ public struct Job: Equatable, Sendable, Identifiable {
 
     /// What makes this job new on the board: its answer, else its pictures to look at.
     public var newTask: TaskItem? { answerTask ?? lookTask }
+
+    /// SPK-678: a failed job is loud (red orb, Needs you, the tap target) only on the day it
+    /// failed and until it is opened. An older or opened failure stays on its page, quietly.
+    public func isFreshFailure(seen: Set<String> = [], now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        guard stage == .failed else { return false }
+        let t = newest
+        if t.info.seen || seen.contains(JobBoard.seenKey(t)) || seen.contains(t.id) { return false }
+        return updated.map { calendar.isDate($0, inSameDayAs: now) } ?? true
+    }
 }
 
 /// How an answer reads on the board: a one-line headline and the card worth a glance.
@@ -308,8 +317,9 @@ public enum JobBoard {
                 // Set aside: whatever it was waiting on is closed, never failed.
                 if t.info.setAside || setAside.contains(t.id) { asideAny = true; continue }
                 if t.info.status == "waiting_for_approval" { need = need ?? .approve; continue }
-                // Needs you only for something to act on: an email draft (Send / Deny / Revise).
-                if !t.info.pendingDrafts.isEmpty { if need != .decide && need != .approve { need = .review }; continue }
+                // Needs you only for something to act on: an email draft (Send / Deny / Revise) that
+                // still waits (SPK-678: fresh and unopened; an old or opened one is a quiet draft).
+                if t.info.draftsNeedYou(now: now) { if need != .decide && need != .approve { need = .review }; continue }
                 // Pictures to look at wait on nobody: the job is new, not Needs you (a question that
                 // came with them still is, below). Pictures along with a report fold under the answer.
                 if reviewing.contains(t.id) && !t.info.reviewIsIncidental && t.info.decision == nil {
@@ -374,13 +384,15 @@ public enum JobBoard {
             default: return 3
             }
         }
-        let needs = jobs.filter { $0.stage.needsYou || $0.stage == .failed }
+        let needs = jobs.filter { $0.stage.needsYou || $0.isFreshFailure(seen: seen, now: now, calendar: calendar) }
             .enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
         let running = jobs.filter { $0.stage == .running }
         func unseen(_ j: Job, _ t: TaskItem) -> Bool { !t.info.seen && !seen.contains(seenKey(t)) && !seen.contains(t.id) }
         // Pictures still to look at stay new past the day they came (until opened or dismissed).
+        // An old or opened failure is no longer Needs you: it sits with today's done work.
+        let quietFailure = { (j: Job) in j.stage == .failed && !j.isFreshFailure(seen: seen, now: now, calendar: calendar) }
         let done = jobs.filter { j in
-            j.stage == .done && ((j.updated.map { calendar.isDate($0, inSameDayAs: now) } ?? true)
+            (j.stage == .done || quietFailure(j)) && ((j.updated.map { calendar.isDate($0, inSameDayAs: now) } ?? true)
                                  || j.lookTask.map { unseen(j, $0) } == true)
         }
         let unread = done.filter { j in
@@ -408,10 +420,12 @@ public enum OrbState: Equatable, Sendable {
     case failed(needs: Int)
 
     /// - userTalking: the mic is open and hearing the user.
-    public static func of(jobs: [Job], approvalPending: Bool = false, userTalking: Bool) -> OrbState {
+    /// - seen: run (or task) ids the user opened: an opened failure no longer turns it red.
+    public static func of(jobs: [Job], approvalPending: Bool = false, userTalking: Bool,
+                          seen: Set<String> = [], now: Date = Date()) -> OrbState {
         var needs = jobs.filter(\.stage.needsYou).count
         if approvalPending && !jobs.contains(where: { $0.stage == .needsYou(.approve) }) { needs += 1 }
-        if jobs.contains(where: { $0.stage == .failed }) { return .failed(needs: needs) }
+        if jobs.contains(where: { $0.isFreshFailure(seen: seen, now: now) }) { return .failed(needs: needs) }
         if needs > 0 { return .needsYou(needs) }
         if userTalking { return .talking }
         if jobs.contains(where: { $0.stage == .running }) { return .working }
