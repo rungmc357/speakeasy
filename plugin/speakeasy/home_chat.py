@@ -583,7 +583,10 @@ reply the same way ("Sure, ..." every time reads canned). Name the topic in \
 a few words but never read the whole ask back with all its details ("Finding a waterproof rain jacket \
 under $100 in your size" is wrong: the user just said that). Never "Starting task".
 - message_job when the message changes, corrects, answers or adds to an existing job, or asks it to do \
-more with its result ("make it shorter", "actually Friday", "also check the price"). "job" is its id.
+more with its result ("make it shorter", "actually Friday", "also check the price"). "job" is its id. A \
+clarification about a job that is still running ("make it nonstop only") goes into that job with \
+message_job, never a second start_job. If two running jobs could be meant, call no tool: ask which one, \
+naming both.
 - cancel_job to stop a running job. "job" is its id.
 - One message that asks for two separate things gets two start_job calls, one per job ("Book the \
 dentist and find a birthday gift" is two jobs). Never merge unrelated asks into one job, and never \
@@ -894,6 +897,10 @@ class HomeChat:
         self._lock = threading.Lock()
         self._busy: dict[str, threading.Event] = {}
         self._titles: dict[str, str] = {}
+        # SPK-645: this profile's running jobs as of the last jobs() read ({run_id: {title, line}}), and
+        # an open "which one should I change?" ({text, request, runs, at}).
+        self._running: dict[str, dict[str, str]] = {}
+        self._which: dict[str, Any] | None = None
         self._ack_call: Callable[..., Any] | None = None   # tests script the acknowledgement writer
         # SPK-644 quick lane: tests script its parts (None = the real instant answer, sources and writer).
         self._instant: Callable[[str], str | None] | None = None
@@ -1725,6 +1732,61 @@ class HomeChat:
             raise self._error(504, "Home's reply is taking too long. It will show up when it's ready.")
         return turn.result
 
+    # -- SPK-645: a clarification steers the running job it is about --------------------------------
+    def _steer_check(self, text: str, decided: dict[str, Any], history: list[dict[str, Any]]) -> dict[str, Any]:
+        """The structural check behind the coordinator (steer_match.py): a change to a running job
+        never starts a duplicate job, an ambiguous one asks which job, and the answer to that question
+        sends the change to the job it names."""
+        from . import steer_match as SM
+        running = dict(self._running)
+        which, self._which = self._which, None
+        if which and self.clock() - which["at"] < SM.WHICH_S and decided["action"] != "cancel" \
+                and not decided.get("extra"):
+            live = [r for r in which["runs"] if r in running]
+            pick = decided["run_id"] if decided["action"] == "follow_up" and decided["run_id"] in live else \
+                SM.pick_from_answer(text, live, {r: running[r]["title"] for r in live})
+            if pick and (decided["action"] != "start" or len(text.split()) <= 6):
+                return {**decided, "action": "follow_up", "run_id": pick, "extra": [],
+                        "request": which["request"] or which["text"], "said": which["text"],
+                        "reply": f"Got it, passing that to {job_name(running[pick]['title']) or 'that job'}."}
+        if decided["action"] == "follow_up":
+            if decided["run_id"] in running:
+                decided = {**decided, "said": text}
+            return decided
+        if decided["action"] not in {"start", "none"} or decided.get("extra") or not SM.is_change(text):
+            return decided
+        last_run = next((m.get("run_id") for m in reversed(history) if m.get("run_id")), None)
+        recent = {m["run_id"] for m in history[-6:] if m.get("run_id")}
+        hits = SM.matches(text, decided.get("request"), running, last_run, recent)
+        if decided["action"] == "none" and len(hits) < 2:
+            return decided   # the coordinator answered in words (often asking which job itself)
+        if len(hits) == 1:
+            logger.info("speakeasy: a Home change went into its running job instead of a new one")
+            run = hits[0]
+            reply = decided["reply"] if decided["action"] == "start" and decided["reply"] else \
+                f"Got it, passing that to {job_name(running[run]['title']) or 'the running job'}."
+            return {**decided, "action": "follow_up", "run_id": run, "said": text,
+                    "request": decided.get("request") or text, "reply": reply}
+        if len(hits) > 1:
+            logger.info("speakeasy: a Home change could be about %d running jobs; asking which", len(hits))
+            self._which = {"text": text, "request": decided.get("request"), "runs": hits[:3], "at": self.clock()}
+            names = [job_name(running[r]["title"]) for r in hits[:3]]
+            return {**decided, "action": "none", "run_id": None, "request": None, "extra": [],
+                    "reply": SM.which_line(names)}
+        return decided
+
+    def _mark_updated(self, run_id: Any, said: str) -> None:
+        """The steered job's card line says what changed, until its own next step replaces it."""
+        from . import steer_match as SM
+        try:
+            key = self.store.key_for_run(run_id) if isinstance(run_id, str) else None
+            words = SM.change_words(said)
+            if key and words and self.store.adjusting(key, "Updated: " + words):
+                self.store.set_meta(f"home_updated:{key}", json.dumps({"text": words, "at": self.clock()}))
+                self.svc._now_changed()
+        except Exception:  # noqa: BLE001 - the steer itself went; the line is a bonus
+            logger.debug("speakeasy: couldn't mark the steered job as updated", exc_info=True)
+
     def _run_title(self, run_id: Any) -> str:
         """A job's title from the store row (one indexed read; never builds the Now model, which the
         acknowledgement can't wait for). "" when unknown."""
@@ -1877,6 +1939,8 @@ class HomeChat:
             model = None
         if ids and decided["action"] in {"none", "cancel", "quick"}:
             decided = {**decided, "action": "start", "run_id": None}  # pictures always reach a job
+        if deeper is None and not ids and not (quote and quote.get("run_id")):
+            decided = self._steer_check(text, decided, history)
         if decided["action"] == "quick":
             decided = self._lanes(turn, decided)
         if decided["action"] == "start" and decided["reply"]:
@@ -1956,6 +2020,9 @@ class HomeChat:
                         logger.debug("speakeasy: republish after a Home answer failed", exc_info=True)
                 run_id = got.get("run_id") or run_id
                 started = got
+                if isinstance(got, dict) and got.get("delivered_as") == "steer":
+                    # SPK-645: the card says the running job took the change ("Updated: nonstop only").
+                    self._mark_updated(decided["run_id"], decided.get("said") or text or job_text or "")
             elif action == "cancel":
                 run_id = decided["run_id"]
                 try:
@@ -2332,6 +2399,8 @@ class HomeChat:
                     line += f"\n  Result: {answer}"
             lines.append(line)
         self._titles = titles
+        self._running = {i["run_id"]: {"title": str(i.get("title") or ""), "line": str(i.get("line") or "")}
+                         for i in ordered[:JOBS] if i.get("kind") == "working"}
         return ("\n".join(lines) or "(none)"), aliases
 
     def _asked(self, run_id: str) -> str:
