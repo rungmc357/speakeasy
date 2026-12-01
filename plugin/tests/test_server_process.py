@@ -78,6 +78,7 @@ def guarded_children(monkeypatch):
         return out
 
     monkeypatch.setattr(connector.ChildServer, "_env", env)
+    monkeypatch.setattr(connector, "START_TIMEOUT_S", 300)  # a loaded test host can take a while
 
 
 @pytest.fixture
@@ -157,6 +158,7 @@ def test_a_gateway_that_dies_leaves_no_server_process(openai_home, tmp_path):
         import sys, time
         sys.path[:0] = {[str(SRC.parent), str(TESTS)]!r}
         from speakeasy import connector
+        connector.START_TIMEOUT_S = 300  # a loaded test host can take a while to start one
         real_env = connector.ChildServer._env
         def env(self):
             out = real_env(self)
@@ -171,9 +173,12 @@ def test_a_gateway_that_dies_leaves_no_server_process(openai_home, tmp_path):
     """))
     env = {**os.environ, "SPEAKEASY_TEST_CHILD": "1",
            "PYTHONPATH": os.pathsep.join([str(CHILD_SITE), str(TESTS)])}
-    gw = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    errlog = tmp_path / "gateway.err"
+    with open(errlog, "wb") as err:
+        gw = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, stderr=err, env=env)
     try:
         line = gw.stdout.readline().decode().strip()  # type: ignore[union-attr]
+        assert line.isdigit(), "the stand-in gateway didn't start its server: " + errlog.read_text()[-3000:]
         child_pid = int(line)
         assert _health(port)["server"]["pid"] == child_pid
         gw.kill()

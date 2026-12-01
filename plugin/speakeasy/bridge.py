@@ -72,7 +72,7 @@ class _Handler(BaseHTTPRequestHandler):
             result = fn(**args)
         except Exception as exc:
             logger.warning("speakeasy: bridge call %s failed: %s", method, type(exc).__name__)
-            self._reply(500, {"error": type(exc).__name__})
+            self._reply(500, {"error": "failed"})
             return
         self._reply(200, {"r": result})
 
