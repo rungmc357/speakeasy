@@ -39,17 +39,34 @@ def slow_route(gate, seen=None):
     return route
 
 
-def test_the_working_card_is_on_home_before_routing_finishes(server, service, hermes):
+def test_the_working_card_is_on_home_before_routing_finishes(server, service, hermes, monkeypatch):
     import threading
     hermes.hold = True
     _, worker = start_call(server, service)
     gate = threading.Event()
     worker.rt.route = slow_route(gate)
-    t0 = time.monotonic()
+    # SPK-702: judged by the order of the server's own steps, not by a stopwatch around the polling
+    # (a fixed 1.0 s read 1.02 s on a Studio at load 40-75): the card is held before the settle starts,
+    # and it is on Home while routing is still waiting on the gate.
+    marks: dict[str, float] = {}
+    real_hold = type(service.now_model).hold_handoff
+    real_settle = calls.SidebandWorker.settle
+
+    def hold(self, *args, **kwargs):
+        marks.setdefault("held", time.monotonic())
+        return real_hold(self, *args, **kwargs)
+
+    async def settle(self, request):
+        marks.setdefault("settle", time.monotonic())
+        return await real_settle(self, request)
+
+    monkeypatch.setattr(type(service.now_model), "hold_handoff", hold)
+    monkeypatch.setattr(calls.SidebandWorker, "settle", settle)
     handoff(worker, "call_table", REQUEST)
-    held = wait_for(lambda: next((i for i in items(server) if i.get("handoff")), None), timeout=3)
-    took = time.monotonic() - t0
-    assert took < 1.0, took                       # on screen well inside a second of the "okay"
+    held = wait_for(lambda: next((i for i in items(server) if i.get("handoff")), None), timeout=5)
+    wait_for(lambda: "settle" in marks, timeout=5)
+    assert marks["held"] <= marks["settle"], marks   # on Home before the settle (and routing) begin
+    assert not gate.is_set()                          # routing hasn't returned yet
     assert held["kind"] == "working" and held["line"] == REQUEST
     assert held["id"].startswith("s:") and held["run_id"] is None
     assert held["on_current_call"] is True

@@ -243,6 +243,19 @@ def real_default_backend():
     return _REAL_DEFAULT_BACKEND
 
 
+@pytest.fixture(scope="session", autouse=True)
+def hermes_model_list_loaded():
+    """SPK-702: /voice/status lists the routing-model choices, and Hermes builds its provider and model
+    catalogs the first time a process asks (about 0.5 s idle, past the test client's 10 s timeout on a
+    Studio at load 40-75). The live gateway has done that long before any app asks for status; do it
+    once here, off the clock and in the run's own offline home, so each status request costs what it
+    costs in a running Hermes and the client timeout still catches one that really hangs."""
+    import contextlib
+    from speakeasy import routing_choice
+    with contextlib.suppress(Exception):
+        routing_choice.choices(offline_model.pin_run_home())
+
+
 @pytest.fixture
 def hermes():
     server = FakeHermesServer()

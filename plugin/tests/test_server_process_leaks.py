@@ -121,17 +121,35 @@ def _server_pids_of(parent: int) -> list[int]:
             if connector.MARKER in ln and ln.split()[1] == str(parent)]
 
 
-def test_a_gateway_killed_with_9_takes_its_server_process_with_it_within_5_s(openai_home, tmp_path):
-    gw = _gateway(tmp_path, openai_home, 'srv.start(); print(srv.proc.pid, flush=True)')
+def _refused_within(port: int, seconds: float) -> float | None:
+    """Seconds until nothing answers on *port* any more, or None if something still did after *seconds*."""
+    began = time.monotonic()
+    while time.monotonic() - began < seconds:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+        except OSError:
+            return time.monotonic() - began
+        time.sleep(0.1)
+    return None
+
+
+def test_a_gateway_killed_with_9_takes_its_server_process_with_it(openai_home, tmp_path):
+    """Judged in the server process's own two stages (SPK-702): it notices the gateway is gone and
+    stops serving within 5 s (its port refuses), then exits after handing over open runs, bounded by
+    its own stop grace. A fixed 5 s for the whole clean stop failed on a Studio at load 40-75, where
+    the hand-over alone ran past it; a server process that outlives its gateway still fails here."""
+    from speakeasy import child as child_mod
+    gw = _gateway(tmp_path, openai_home, 'srv.start(); print(srv.proc.pid, srv.port, flush=True)')
     try:
-        line = _first_line(gw)
-        assert line.isdigit(), (tmp_path / "gateway.err").read_text()[-3000:]
-        child = int(line)
+        line = _first_line(gw).split()
+        assert len(line) == 2 and all(p.isdigit() for p in line), (tmp_path / "gateway.err").read_text()[-3000:]
+        child, port = int(line[0]), int(line[1])
         assert _alive(child)
         gw.send_signal(signal.SIGKILL)
         gw.wait(10)
-        took = _gone_within(child, 5.0)
-        assert took is not None, "the server process outlived its killed gateway by more than 5 s"
+        assert _refused_within(port, 5.0) is not None, "the server process still served 5 s after its gateway died"
+        took = _gone_within(child, child_mod.STOP_GRACE_S + 5.0)
+        assert took is not None, "the server process outlived its killed gateway"
     finally:
         if gw.poll() is None:
             gw.kill()
@@ -276,6 +294,7 @@ def pytest_sessionfinish(session, exitstatus):
 
 _INNER_TEST = """
 import os, subprocess, sys, time
+import server_process_guard
 MARKER = "--speakeasy-server-child"
 def _sleeper():
     # stands in for a server process: same marker, own session, inherits this run's id
@@ -284,7 +303,12 @@ def _sleeper():
 def test_it():
     procs = [_sleeper() for _ in range({count})]
     open({pidfile!r}, "w").write(" ".join(str(p.pid) for p in procs))
-    time.sleep(2.5)
+    # Alive until the guard's sampler has looked at least twice (SPK-702: a fixed 2.5 s window was
+    # shorter than one sample on a Studio at load 40-75, so a pile-up went unseen). A guard that
+    # never samples still fails the outer test: nothing is reported.
+    seen, deadline = server_process_guard.samples, time.monotonic() + 60
+    while server_process_guard.samples < seen + 2 and time.monotonic() < deadline:
+        time.sleep(0.1)
     if {clean}:
         for p in procs:
             p.kill(); p.wait()

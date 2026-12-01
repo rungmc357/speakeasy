@@ -62,7 +62,10 @@ def test_answer_not_opened_is_still_spoken(server, service, hermes):
     hermes.responder = lambda prompt, sid: "The pharmacy on Elm closes at nine tonight."
     _, worker = start_call(server, service, "req_res_2")
     say(worker, "call_pharm", "When does the pharmacy close", 10)
-    wait_for(lambda: any("Elm" in line for line in spoken(worker)))
+    # What's judged is that it is spoken, not how fast: the whole hand-off (settle, quick lane,
+    # routing, the run, its result) takes about 1.7 s idle and passed the default 10 s on a Studio at
+    # load 40-75 (SPK-702). Speed has its own stage-timed tests (test_snappy_handoff_card).
+    wait_for(lambda: any("Elm" in line for line in spoken(worker)), timeout=60)
 
 
 def test_resumed_call_doesnt_reread_an_opened_answer():

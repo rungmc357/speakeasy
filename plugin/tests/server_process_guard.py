@@ -35,6 +35,7 @@ GRACE_S = 10.0
 RUN_ID = os.environ[RUN_ENV] = uuid.uuid4().hex[:16]
 
 peak = 0
+samples = 0  # completed samples (a test can wait for the guard to have looked)
 storms: list[str] = []
 _stop = threading.Event()
 _thread: threading.Thread | None = None
@@ -94,7 +95,7 @@ def kill_all(procs: list[tuple[int, str]]) -> None:
 
 
 def _sample() -> None:
-    global peak
+    global peak, samples
     while not _stop.wait(SAMPLE_S):
         procs = run_processes()
         peak = max(peak, len(procs))
@@ -102,6 +103,7 @@ def _sample() -> None:
             test = os.environ.get("PYTEST_CURRENT_TEST", "?")
             storms.append(f"{len(procs)} server processes alive at once (limit {MAX_ALIVE}) during {test}")
             kill_all(procs)
+        samples += 1
 
 
 def start() -> None:
