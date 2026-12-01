@@ -4,6 +4,27 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 104 · the voice reads as much as the answer needs, calls keep separate asks separate, work rows that never say done early
+iPhone build 104, plugin 0.3.67 and Mac app 0.3.30.
+
+### You'll notice
+- **The voice reads as much as the answer needs.** There is no word cap and no special phrase to say: a short answer stays short, and when you ask for something to be read out or walked through, it says all of it, a minute at a time.
+- **"Read it out" about an answer you already have is read straight away,** from the stored answer, instead of starting a new job.
+- **A job's row in a chat says what it's doing, with a timer,** and once it finishes, what it did. It never reads as done before the job really ends. Same on the iPhone and the Mac.
+- **Small buttons across Home, chats, the Board and calls are easier to tap** (iPhone).
+
+### Fixed
+- **On a call, two asks stay two jobs.** "Those are two different jobs" really starts the second one, a request about one release never joins another release's job, and a question asked right after a request gets its own answer.
+- **A progress line no longer cuts into what the voice is saying.**
+- **A job started by saying "yes" to an offer carries the numbers that were offered,** so its title and its request agree.
+
+### Under the hood
+- Work you ask for on a call starts about a second sooner, and the agent picks the right ongoing chat more reliably.
+- The release checks no longer trip on timing tests when the test machine is busy, and the iPhone Undo tests follow the Undo that now sits inside a card.
+
+### Removed
+- The voice's word cap and its phrase-triggered "read-out" and "meeting" modes.
+
 ## Build 103 · buttons that show their progress, a voice that reads you the answer, a steadier server
 iPhone build 103, plugin 0.3.66 and Mac app 0.3.29.
 
