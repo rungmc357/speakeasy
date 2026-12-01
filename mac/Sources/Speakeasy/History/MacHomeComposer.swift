@@ -36,8 +36,12 @@ final class MacHomeComposerModel: ObservableObject {
     /// The window's projects (set by the app; the chip hides without them).
     var projects: ProjectsModel?
 
+    /// The profile Home's title line names (the iPhone's top line); "Hermes" until the server says.
+    @Published var profileName = "Hermes"
+
     func loadHomeModel() async {
         guard let api = api() else { return }   // older plugins: no route, no menu
+        if let roster = try? await api.profiles(), let own = roster.own, !own.name.isEmpty { profileName = own.name }
         if let status = try? await api.homeModel() { homeModel = status }
     }
 
@@ -333,49 +337,6 @@ private struct MacHomeBottomBarLive: View {
     }
 }
 
-/// Home's model menu on the Mac: the model jobs from Home run on (default: the Hermes default), and
-/// below it, the chat's own model (Auto: a fast model you already have).
-struct MacHomeModelMenu: View {
-    let status: HomeModelStatus
-    let work: HomeModelStatus.Work
-    let choose: (_ work: Bool, _ id: String?) -> Void
-
-    var body: some View {
-        // SPK-508: models grouped by provider (one submenu each, named for what it is: "ChatGPT
-        // sign-in", "OpenRouter — pay per use"); the chosen model always names its provider.
-        Menu {
-            Section("Jobs from Home run on") {
-                ForEach(HomeModelStatus.groups(work.options + work.more)) { group in
-                    Menu(group.label) {
-                        ForEach(group.options) { option in
-                            let isDefault = option.id == work.defaultModel?.id
-                            Button((work.model?.id == option.id ? "✓ " : "") + option.name + (isDefault ? " · Default" : "")) {
-                                choose(true, isDefault ? nil : option.id)
-                            }
-                        }
-                    }
-                }
-            }
-            Menu("Chat replies: " + (status.chosen ? (status.model?.withProvider ?? "Auto") : status.autoLabel)) {
-                Button((status.chosen ? "" : "✓ ") + (status.autoLabel)) { choose(false, nil) }
-                ForEach(HomeModelStatus.groups(status.options)) { group in
-                    Section(group.label) {
-                        ForEach(group.options) { option in
-                            Button((status.chosen && status.model?.id == option.id ? "✓ " : "") + option.name) { choose(false, option.id) }
-                        }
-                    }
-                }
-            }
-        } label: {
-            Label(work.model?.withProvider ?? "Default model", systemImage: "sparkle").font(.system(size: 11.5, weight: .semibold))
-        }
-        .menuStyle(.borderlessButton).fixedSize()
-        .accessibilityLabel("Model for jobs, \(work.model?.withProvider ?? "default")")
-        .accessibilityIdentifier("mac-home-model")
-        .padding(.horizontal, 6)
-    }
-}
-
 /// The session page's composer look (rounded field, round buttons), plus the brass call button.
 struct MacHomeComposerBar: View {
     @ObservedObject var model: MacHomeComposerModel
@@ -425,18 +386,21 @@ struct MacHomeComposerBar: View {
                     .disabled(model.sending)
                 }
             }
-            HStack(spacing: 10) {
-                if let status = model.homeModel, let work = status.work {
-                    MacHomeModelMenu(status: status, work: work) { isWork, id in model.chooseHomeModel(work: isWork, id) }
-                }
-                // SPK-254: where Home's jobs go (house + Home by default).
-                if let projects = model.projects { MacProjectChip(projects: projects) }
-                Spacer(minLength: 0)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
+            // SPK-654: no chips over the field (the iPhone has none): the model is chosen from Home's
+            // title at the top.
+            // SPK-654: the iPhone's bar: one box ("Ask Hermes" with + and the mic inside), then ONE
+            // round brass slot: Call, which turns into Send while there's something to send.
+            HStack(alignment: .bottom, spacing: 10) {
                 if model.recording { recording } else { typing }
-                if let onCall { MacHomeCallButton(action: onCall) }
+                if !model.recording {
+                    if let onCall {
+                        MacHomeCallButton(action: onCall, sends: composing, sendEnabled: model.canSend) { model.send() }
+                    } else if composing {
+                        MacHomeCallButton(action: {}, sends: true, sendEnabled: model.canSend) { model.send() }
+                    }
+                }
             }
+            .animation(.easeInOut(duration: 0.18), value: composing)
         }
         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
         .task { await model.loadHomeModel() }
@@ -444,31 +408,38 @@ struct MacHomeComposerBar: View {
         .dropDestination(for: URL.self) { urls, _ in model.addFiles(urls); return !urls.isEmpty }
     }
 
+    /// Something to send: words or a picked file.
+    private var composing: Bool { TaskMessageRequest.clean(model.draft) != nil || !model.picks.isEmpty }
+
     private var typing: some View {
-        let empty = TaskMessageRequest.clean(model.draft) == nil && model.picks.isEmpty
-        return HStack(alignment: .bottom, spacing: 8) {
-            circle("plus", help: "Attach a clip, picture or document", fill: Color.primary.opacity(0.08), ink: .primary) { model.chooseFiles() }
+        HStack(alignment: .bottom, spacing: 4) {
+            inner("plus", help: "Attach a clip, picture or document") { model.chooseFiles() }
                 .disabled(model.sending).accessibilityIdentifier("mac-home-attach")
-            TextField(model.picks.isEmpty ? "Ask Hermes anything" : "Add a caption or ask about the clip", text: $model.draft, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 13.5)).lineLimit(1...6)
+            TextField(model.picks.isEmpty ? "Ask Hermes" : "Add a caption or ask about the clip", text: $model.draft, axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...6)
                 .focused($focused)
                 .onSubmit { model.send() }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .frame(minHeight: 40)
-                .background(RoundedRectangle(cornerRadius: 20, style: .circular).fill(HistoryLook.field))
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .circular)
-                    .strokeBorder(focused ? Live.brass.opacity(0.5) : Live.hairline, lineWidth: focused ? 1 : 0.5))
+                .padding(.vertical, 11)
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("mac-home-composer")
-            if model.voiceNotesSupported && empty {
-                circle("mic.fill", help: "Record a voice message", fill: Color.primary.opacity(0.08), ink: .primary) { model.tapMic() }
+            if model.voiceNotesSupported && !composing {
+                inner("mic", help: "Record a voice message") { model.tapMic() }
                     .accessibilityIdentifier("mac-home-mic")
-            } else {
-                circle("arrow.up", help: "Send (↩)", fill: empty ? Color.primary.opacity(0.06) : Live.brass,
-                       ink: empty ? Color.secondary : JobLook.brassInk) { model.send() }
-                    .disabled(!model.canSend)
-                    .accessibilityIdentifier("mac-home-send")
             }
         }
+        .padding(.horizontal, 6)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(HistoryLook.field))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .strokeBorder(focused ? Live.brass.opacity(0.5) : Live.hairline, lineWidth: focused ? 1 : 0.5))
+    }
+
+    /// A glyph inside the box (+, mic): no circle of its own, like the iPhone's field.
+    private func inner(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
+                .frame(width: 32, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(help).accessibilityLabel(help)
     }
 
     private var recording: some View {
@@ -514,24 +485,34 @@ struct MacHomeComposerBar: View {
     }
 }
 
-/// Starts a call: a brass circle with the call's waveform, the brightest control on the bar.
+/// Starts a call: the iPhone's flat brass circle (one solid brass, no glow) with the call's waveform,
+/// the one coloured control on the bar. The same circle is Send while there's something to send.
 struct MacHomeCallButton: View {
     let action: () -> Void
+    var sends = false
+    var sendEnabled = true
+    var onSend: () -> Void = {}
+    static let size: CGFloat = 44
     @State private var hover = false
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "waveform")
-                .font(.system(size: 16, weight: .bold)).foregroundStyle(JobLook.brassInk)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(Live.brass.opacity(hover ? 1 : 0.94)))
-                .shadow(color: Live.brass.opacity(0.4), radius: 8, y: 2)
-                .contentShape(Circle())
+        Button(action: sends ? onSend : action) {
+            ZStack {
+                Image(systemName: "waveform").opacity(sends ? 0 : 1).scaleEffect(sends ? 0.5 : 1)
+                Image(systemName: "arrow.up").opacity(sends ? 1 : 0).scaleEffect(sends ? 1 : 0.5)
+            }
+            .font(.system(size: 17, weight: .bold)).foregroundStyle(JobLook.brassInk)
+            .frame(width: Self.size, height: Self.size)
+            .background(Circle().fill(HomeAccent.brass.opacity(hover ? 1 : 0.96)))
+            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            .contentShape(Circle())
+            .animation(.spring(response: 0.28, dampingFraction: 0.8), value: sends)
         }
         .buttonStyle(.plain)
+        .disabled(sends && !sendEnabled)
         .onHover { hover = $0 }
-        .help("Start a call")
-        .accessibilityLabel("Start a call")
-        .accessibilityIdentifier("mac-home-call")
+        .help(sends ? "Send (↩)" : "Start a call")
+        .accessibilityLabel(sends ? "Send" : "Start a call")
+        .accessibilityIdentifier(sends ? "mac-home-send" : "mac-home-call")
     }
 }
 

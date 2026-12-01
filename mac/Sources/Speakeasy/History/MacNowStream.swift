@@ -8,6 +8,8 @@ struct MacNowThread: View {
     @ObservedObject var store: HistoryStore
     /// Scroll the thread to an entry (a job's card -> the result it posted further down).
     var onJump: (String) -> Void = { _ in }
+    /// SPK-654: Home items the widget stack draws below; their cards don't repeat in the thread.
+    var inStack: Set<String> = []
     @State private var expanded: Set<String> = []
 
     var body: some View {
@@ -37,7 +39,7 @@ struct MacNowThread: View {
                     if entry.role == .user { ask(text) } else { reply(text, entry.attribution) }
                 }
             case .card:
-                if let id = entry.itemID, let item = byID[id] {
+                if let id = entry.itemID, let item = byID[id], !inStack.contains(id) || runningIDs.contains(id) {
                     if let result = entry.resultID {
                         // Done: its email is further down; a tap goes there.
                         card(item) { onJump(result) }
@@ -137,44 +139,6 @@ struct MacNowThread: View {
     }
 }
 
-struct MacNowRecent: View {
-    @ObservedObject var now: MacNowModel
-    @ObservedObject var store: HistoryStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var rows: [NowRecentItem]?
-    @State private var failed = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack { Text("Recent").font(.title2); Spacer(); Button("Done") { dismiss() } }
-            if let rows {
-                if rows.isEmpty { Text("Nothing yet. What you ask for shows up here.").foregroundStyle(.secondary) }
-                List(rows) { row in
-                    Button {
-                        if let sid = row.sessionID { dismiss(); store.open(sid) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(AgentMarkdown.attributed(row.title)).font(.headline)
-                            Text(row.statusWords).font(.caption).foregroundStyle(.secondary)
-                            if let line = row.line { Text(AgentMarkdown.attributed(line)).font(.callout).lineLimit(2) }
-                        }.padding(.vertical, 4)
-                    }.buttonStyle(.plain).disabled(row.sessionID == nil)
-                }
-            } else if failed {
-                Text("Couldn't load Recent. Close this and try again.")
-            } else { ProgressView() }
-        }
-        .padding(20).frame(minWidth: 340, idealWidth: 460, minHeight: 400)
-        .task {
-            if now.demo != nil {
-                rows = now.visible.map { NowRecentItem(id: $0.id, title: $0.title, state: $0.kind == .working ? "running" : "completed",
-                                                      at: $0.finishedAt ?? $0.startedAt ?? Date(), sessionID: $0.sessionID, line: $0.line) }
-            } else if let api = now.api() {
-                do { rows = try await api.nowRecent() } catch { failed = true }
-            } else { rows = [] }
-        }
-    }
-}
-
 struct MacNowWorkList: View {
     @ObservedObject var now: MacNowModel
     @ObservedObject var store: HistoryStore
@@ -261,7 +225,7 @@ private struct MacHomeWorkAnswer: View {
 
 /// A finished job's result posted at the bottom of Home's thread (b73): the email it drafted, with
 /// its own Send · Edit · Copy. The job's card further up says done and links here.
-private struct MacPostedResult: View {
+struct MacPostedResult: View {
     let item: NowItem
     let runID: String
     @ObservedObject var now: MacNowModel
@@ -302,6 +266,7 @@ private struct MacPostedResult: View {
     }
 
     private func load() async {
+        if let demo = now.demoCards[runID] { card = demo; return }
         guard now.demo == nil, let api = now.api() else { return }
         if let info = try? await api.work(runID: runID), let pick = ResultCardPick.pick(info.views) { card = pick }
     }
