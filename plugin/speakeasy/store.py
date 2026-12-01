@@ -2313,7 +2313,9 @@ class StateStore:
         """Persist only bounded, user-facing milestones; never tool arguments or reasoning."""
         if kind not in {"request", "milestone", "tool", "result"} or not text.strip():
             return
-        text = re.sub(r"\s+", " ", text).strip()[:4000 if kind == "result" else 240]
+        # A request keeps its whole ask: cut at 240 it lost the words naming its subject ("…like 6
+        # through 8?"), so the stored request and the task's title named different numbers.
+        text = re.sub(r"\s+", " ", text).strip()[:4000 if kind == "result" else 1000 if kind == "request" else 240]
         with self._lock, self._db:
             if not self._db.execute("SELECT 1 FROM runs WHERE idem_key=?", (key,)).fetchone():
                 return

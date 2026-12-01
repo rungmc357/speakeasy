@@ -672,7 +672,9 @@ class Chat:
 class Decision:
     parts: list[Part]
     channel: str | None = None     # an opted-in channel label picked by topic, or None
-    source: str = "fallback"       # "model" | "marked" | "fallback"
+    # What picked it: "model" | "marked" | "focus" | "quick" | "fragment" | "just_started" | "refers_back" |
+    # "jev" | "fallback", or "kept_apart" when a picked task was about another build (SPK-172).
+    source: str = "fallback"
     latency_ms: int = 0
     conversation: str | None = None  # a Chat.ref to continue in, or None
     show: bool = False             # the user wants to SEE something (what it looks like), not just hear it
@@ -1457,7 +1459,80 @@ def decide(request: str, tasks: list[OpenTask], marked_task_id: Any = None, topi
            focus: Focus | None = None) -> Decision:
     """Route one handoff. A task id the voice model marked wins outright (no model call). A focused
     task is a strong prior: the model is told the user is looking at it and sends the request there
-    unless it is clearly unrelated; without a model answer the request goes to the focused task."""
+    unless it is clearly unrelated; without a model answer the request goes to the focused task.
+    Whoever picked it, a request never joins a task about a different build or ticket (SPK-172)."""
+    split = separate_glued(request, tasks, marked_task_id)
+    if split is not None:
+        return split
+    decision = _decide(request, tasks, marked_task_id=marked_task_id, topics=topics, call=call, timeout=timeout,
+                       chats=chats, call_so_far=call_so_far, replied_task_id=replied_task_id, jev_place=jev_place,
+                       focus=focus)
+    return _keep_apart(decision, tasks)
+
+
+_JOBS = r"(?:jobs?|tasks?|things?|requests?|asks?|questions?)"
+_SEPARATE = re.compile(
+    r"(?i)\b(?:"
+    rf"(?:those|these|they|them|that|this|it)(?:'re| are|'s| is| were| was)\s+(?:two |2 |totally |completely )?"
+    rf"(?:different|separate|unrelated)(?:\s+{_JOBS}\b|\W*(?:bro|man|dude|guys?)?\W*$)"
+    rf"|(?:that's|that is|it's|it is)\s+(?:a |an )?(?:different|separate|unrelated|other)\s+{_JOBS}"
+    r"|(?:separate|split|unglue)\s+(?:them|those|these|it|that|the two)\b"
+    r"|(?:make|keep)\s+(?:them|those|these|that|it)\s+(?:separate|apart|(?:its|their) own)"
+    rf"|(?:not|isn't|aren't|wasn't)\s+(?:the same|one)\s+{_JOBS}"
+    r")")
+SEPARATE_MAX_WORDS = 12
+_GLUED = re.compile(r"\s*\(following up: .*$", re.S)
+
+
+def asks_to_separate(request: str) -> bool:
+    """"Those are two different jobs" / "separate them": the person says the last thing joined onto a
+    task is a job of its own. Short on purpose: a long sentence that happens to say "different task"
+    carries its own ask and is routed as usual."""
+    text = " ".join((request or "").replace("\u2019", "'").split())
+    return 0 < len(text.split()) <= SEPARATE_MAX_WORDS and bool(_SEPARATE.search(text))
+
+
+def separate_glued(request: str, tasks: list[OpenTask], marked_task_id: Any = None) -> Decision | None:
+    """SPK-172: after a request was joined onto another task (its run reads "<words> (following up:
+    <earlier>)"), "those are two different jobs" starts those words as a task of their own, so the
+    voice's "separating them now" is true. The marked task if it was a joined one, else the newest
+    joined task. Nothing joined: None (routed as usual)."""
+    if not asks_to_separate(request):
+        return None
+    glued = [t for t in tasks if _GLUED.search(t.request or "")]
+    target = next((t for t in glued if t.task_id == marked_task_id), None) or (glued[-1] if glued else None)
+    if target is None:
+        return None
+    own = _GLUED.sub("", target.request).strip()
+    if not own:
+        return None
+    logger.info("speakeasy: the person separated a joined request: it starts as its own task")
+    return Decision([Part(NEW, own)], None, "separated")
+
+
+def _keep_apart(decision: Decision, tasks: list[OpenTask]) -> Decision:
+    """A follow-up to a task about another build or release ("push forty-one" onto release 42's task)
+    becomes its own new task, and the decision's source says so ("kept_apart"). The task's whole request
+    is read, "(following up: ...)" included: after one follow-up its build is often only named there.
+    A correction stays ("no, I meant forty-three"): the running job should switch."""
+    about = {t.task_id: t.request for t in tasks}
+
+    def other(p: Part) -> bool:
+        return (p.kind == "follow_up" and not corrects(p.request)
+                and recap.names_other_number(about.get(p.task_id or "", ""), p.request))
+
+    if not any(other(p) for p in decision.parts):
+        return decision
+    logger.info("speakeasy: the request names another build than the task it was sent to (%s): a new task",
+                decision.source)
+    return dataclasses.replace(decision, parts=[Part(NEW, p.request) if other(p) else p for p in decision.parts],
+                               source="kept_apart")
+
+
+def _decide(request: str, tasks: list[OpenTask], *, marked_task_id: Any, topics: list[Topic] | None,
+            call: Callable[[list[dict[str, str]]], str | None] | None, timeout: float, chats: list[Chat] | None,
+            call_so_far: str, replied_task_id: str | None,
+            jev_place: Callable[..., dict[str, Any] | None] | None, focus: Focus | None) -> Decision:
     request = (request or "").strip()
     topics = topics or []
     open_tasks = tasks[-MAX_OPEN_TASKS:]
@@ -1758,6 +1833,27 @@ _UNFINISHED_TAIL = re.compile(
     r"he|she|they|we|i|um+|uh+|er+)\W*$")
 
 
+_OWN_QUESTION = re.compile(
+    r"(?i)^\W*(?:(?:oh|and|also|hey|so|wait|actually|oh and|and also)[,\s]+)?"
+    r"(?:what(?:'s| is| are| was)?|where(?:'s)?|when|who(?:'s)?|why|how(?:'s)?|is|are|was|were|can|could|will|would|"
+    r"do|does|did|have|has|should)\b")
+_JOINS_ON = re.compile(r"(?i)\b(?:and|also|or|plus|but|then|so|and also)\W*$")
+_CARRIES_ON = re.compile(r"(?i)^\W*(?:in|at|near|for|to|with|on|by|from|about|of|instead|but|or|plus|too)\b")
+
+
+def own_question(more: str, request: str) -> bool:
+    """SPK-172: words said right after a request are a question of their own ("...push forty-one to public
+    now" then "what's the error message waiting on me?"): a whole question that shares no subject with
+    the request. Never a tail of the request ("near the office"), a fix, or a request left trailing off."""
+    text = " ".join((more or "").replace("\u2019", "'").split())
+    if (len(text.split()) < 4 or trails_off(request) or _JOINS_ON.search(request or "") or _CARRIES_ON.match(text)
+            or correction(text)):
+        return False
+    if not _OWN_QUESTION.match(text):
+        return False
+    return not (_words(text) & _words(request))
+
+
 def trails_off(request: str) -> bool:
     """The words stop mid-sentence: a dangling joiner, pronoun or article at the end, with enough
     before it to be a real thought (a short "and" on its own is a scrap, handled elsewhere)."""
@@ -1914,11 +2010,47 @@ _DENIAL = re.compile(
     r"(?i)^(?:(?:they|it|those|these|that|this|she|he)(?:'re|'s|\s+are|\s+is|\s+was|\s+were)\s+(?:not|still)\b|"
     r"(?:they|it|those|that|this)\s+(?:didn't|did\s+not|doesn't|does\s+not|aren't|isn't|wasn't|weren't)\b|"
     r"(?:still|not)\s+(?:on|off)\b|(?:didn't|did\s+not|doesn't|does\s+not)\s+work\b|nothing\s+(?:changed|happened)\b)")
+# Said first, these correct only when a correction or the fix alone follows ("sorry, forty-three", "make that
+# forty-three"); "sorry to bother you, push forty-one" is manners. Only `corrects` reads them: "sorry" opens
+# too many sentences for `correction` to rewrite a request on it.
+_SOFT_LEAD = re.compile(r"(?i)^\W*(?:sorry|make\s+that)\b[\s,.;:!-]+(?!to\b)(?P<rest>\S.*)$")
+_FIX_WORDS = 5  # a fix is a few words; more is a sentence of its own
 
 
 def correction(request: str) -> tuple[str, str] | None:
     """("phrase", "guest room") for "Our guest room, sorry"; ("replace", "turn them on") for "no, turn
     them on"; None when it isn't a correction. A bare "no" is an answer, never a correction."""
+    found = _correction(request)
+    if found is None or found[0] == "replace":
+        return found
+    phrase = found[1]
+    if is_fragment(phrase) or not re.search(r"[a-z]{3,}", phrase.lower()):
+        return None
+    if all(re.sub(r"[^a-z]", "", w) in _FRAGMENT_WORDS | {"er", "erm", "be", ""} for w in phrase.lower().split()):
+        return None
+    return found
+
+
+def corrects(request: str) -> bool:
+    """Whether the words put right what was just asked instead of asking for something else, so they stay
+    with its task (SPK-172). What `correction` reads, also when the fix is too little to rewrite a request
+    with ("no, 43"), and "sorry" or "make that" said first when a correction or only the fix follows
+    ("sorry, forty-three"). A polite opener before a request is not one ("no problem, go ahead with
+    forty-one", "sorry to bother you, push forty-one", "sorry, one more thing: push forty-one")."""
+    text = " ".join((request or "").split())
+    if _correction(text) is not None:
+        return True
+    soft = _SOFT_LEAD.match(text)
+    if not soft:
+        return False
+    rest = soft.group("rest")
+    only_the_fix = not (re.search(r"[,;:]\s", rest) or _CORRECTION_VERB.match(rest) or len(rest.split()) > _FIX_WORDS)
+    return only_the_fix or corrects(rest)
+
+
+def _correction(request: str) -> tuple[str, str] | None:
+    """`correction` before it asks whether a phrase says enough to rewrite a request with: ("phrase", "43")
+    for "no, 43". One reading of the correction words for both `correction` and `corrects`."""
     text = " ".join((request or "").split())
     if not text or len(text.split()) > 12:
         return None
@@ -1944,9 +2076,7 @@ def correction(request: str) -> tuple[str, str] | None:
     # "living room... guest room": what came before the break is the slip, the rest is the fix.
     rest = re.split(r"\s*(?:\.{2,}|…|—|--)\s*", rest)[-1]
     phrase = _LEADING_JUNK.sub("", rest).strip(" ,.;:!-")
-    if not phrase or len(phrase.split()) > 5 or is_fragment(phrase) or not re.search(r"[a-z]{3,}", phrase.lower()):
-        return None
-    if all(re.sub(r"[^a-z]", "", w) in _FRAGMENT_WORDS | {"er", "erm", "be", ""} for w in phrase.lower().split()):
+    if not phrase or len(phrase.split()) > _FIX_WORDS:
         return None
     return "phrase", phrase
 
@@ -2064,6 +2194,23 @@ def starts_talk_mode(request: str) -> bool:
 
 def is_reaction(request: str) -> bool:
     return bool(_REACTION.match(" ".join((request or "").split())))
+
+
+def offer_question(offer: str) -> str:
+    """The offer a bare "Yes" accepts: the voice's closing question, not its whole turn. A turn like
+    "I've updated the build 9 card. Want me to do the older ones too, like 6 through 8?" makes a task
+    about 6-8; carrying the report of finished work along put build 9 in the task's request (and
+    pushed the real numbers past the stored request's length). A short question that leans on what
+    came before ("Want me to book one?") keeps the sentence before it."""
+    text = " ".join((offer or "").split())
+    parts = [p for p in re.split(r"(?<=[.!?])\s+", text) if p]
+    asked = [i for i, p in enumerate(parts) if p.endswith("?")]
+    if not asked:
+        return text
+    i = asked[-1]
+    if len(parts[i].split()) < 6 and i > 0:
+        return f"{parts[i - 1]} {parts[i]}"
+    return parts[i]
 
 
 # Setting a waiting question aside: "it's already handled", "never mind that one", "skip it". Strong

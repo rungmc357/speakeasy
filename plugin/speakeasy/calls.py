@@ -3149,6 +3149,10 @@ class SidebandWorker:
         urgent = bool(milestone and text_mod.HEADS_UP_RE.search(milestone))
         if self.muted_now() and not urgent:
             return False  # muted: no "still working" lines (results, questions and approvals still speak)
+        if self.someone_speaking(now) or self.user_mid_thought(now):
+            # SPK-172: the voice is acknowledging a new request (or the user is mid-thought); a line
+            # said now is spliced into that sentence. The card keeps it: the pulse says it in a pause.
+            return False
         with self.interaction.lock:
             last_any = self.interaction.progress_spoken_at
             if (now - backend.started < PROGRESS_AFTER_S or backend.status not in RS.WORKING
@@ -3162,7 +3166,7 @@ class SidebandWorker:
             line = await asyncio.to_thread(self.card_update, backend, card)
         if line and not self.card_on_home(backend.idem_key):
             line = P.without_here_it_is(line)  # a progress line is not the card: nothing to point at yet
-        if not line or not self.call_connected():
+        if not line or not self.call_connected() or self.someone_speaking(time.monotonic()):
             with self.interaction.lock:
                 if self.interaction.progress_spoken_at == now:
                     self.interaction.progress_spoken_at = last_any
@@ -3493,6 +3497,11 @@ class SidebandWorker:
         if not extra:
             return request
         more = " ".join(" ".join(extra).split())
+        if router.own_question(more, request):
+            # A question of its own said straight after: never folded into this task, and never
+            # counted as absorbed, so its own handoff starts it (SPK-172: it was never answered).
+            logger.info("speakeasy: kept listening; the next words are a question of their own, left apart")
+            return request
         self.absorbed = [(t, at) for t, at in self.absorbed if time.monotonic() - at < ABSORB_WINDOW_S]
         self.absorbed.append((more, time.monotonic()))
         content = set(_words(more).split()) - router._FRAGMENT_WORDS
@@ -4063,7 +4072,7 @@ class SidebandWorker:
             return
         if not marked and router.is_reaction(last_request) and offered:
             # "Yeah" to "Want me to look up what they charge?": the yes carries the offer with it.
-            last_request = f"{last_request.rstrip('.!')}: {offer.strip()}"
+            last_request = f"{last_request.rstrip('.!')}: {router.offer_question(offer)}"
         if self._already_absorbed(last_request):
             logger.info("speakeasy: handoff already folded into the task before it; not started twice")
             await self._drop(delegation_id, revision, "Added to the previous request", None)
@@ -4221,12 +4230,14 @@ class SidebandWorker:
             cand_task, last_request, self.open_tasks(), marked, earlier, self.replied_task, focus))
         try:
             t1 = time.monotonic()
-            if not marked and not showing and await self.reuse_earlier(delegation_id, revision, context, last_request):
+            separating = router.asks_to_separate(last_request)  # SPK-172: routing decides, never a quick lane
+            if not marked and not showing and not separating and await self.reuse_earlier(delegation_id, revision, context, last_request):
                 route_task.cancel()
                 return  # "where are we on X?" again: the task that already knows answers (recap.py)
             stages["reuse"] = int((time.monotonic() - t1) * 1000)
             t1 = time.monotonic()
-            if not marked and not showing and await self.quick_answer(delegation_id, revision, last_request):
+            if not marked and not showing and not separating and await self.quick_answer(delegation_id, revision,
+                                                                                       last_request):
                 route_task.cancel()
                 return
             stages["quick"] = int((time.monotonic() - t1) * 1000)
@@ -4296,6 +4307,9 @@ class SidebandWorker:
             await messages_mod.announce_routed(self, delegation_id, revision, context, part, obvious=obvious)
             await self.follow_up(delegation_id, revision, context, part)
             return
+        if decision.source == "separated" and part.request:
+            # "Those are two different jobs": the joined request starts as its own task, in its own words.
+            last_request = part.request
         named = self.rt.explicit_channel(last_request)
         if named is None and len(decision.parts) == 1:
             conv = self.pick_conversation(last_request, decision, candidates, chats)
