@@ -40,12 +40,13 @@ struct MacNowThread: View {
                 }
             case .card:
                 if let id = entry.itemID, let item = byID[id], !inStack.contains(id) || runningIDs.contains(id) {
-                    if let result = entry.resultID {
-                        // Done: its email is further down; a tap goes there.
-                        card(item) { onJump(result) }
+                    if entry.resultID != nil {
+                        // Done: its email is posted further down. SPK-675: a click opens the card's
+                        // panel like every other card (the panel carries the email and the whole answer).
+                        card(item)
                     } else if runningIDs.contains(id) {
                         if entry.id == stripAt {
-                            HomeRunningRows(items: running) { job in if let sid = job.sessionID { store.open(sid) } }
+                            HomeRunningRows(items: running) { job in MacCardPanelModel.shared.present(job) }
                                 .id(entry.id)
                         }
                     } else {
@@ -112,7 +113,7 @@ struct MacNowThread: View {
     private func answerLine(_ text: String, _ item: NowItem) -> some View {
         HStack {
             Button {
-                if let sid = item.sessionID { store.open(sid) }
+                MacCardPanelModel.shared.present(item)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(item.title, systemImage: item.kind == .stopped ? "exclamationmark.circle" : "checkmark.circle")
@@ -130,7 +131,7 @@ struct MacNowThread: View {
     }
     private func card(_ item: NowItem, open: (() -> Void)? = nil) -> some View {
         MacNowCard(item: item, now: now, focused: now.home?.call?.focus == item.id) {
-            if let open { open() } else if let sid = item.sessionID { store.open(sid) }
+            if let open { open() } else { MacCardPanelModel.shared.present(item) }
         }
         // The model that did the work is a detail, not a line under every card (N13): on hover,
         // and on the job's own page.
@@ -173,7 +174,7 @@ struct MacNowWorkList: View {
                         ForEach(items(current)) { item in
                             ScrollView {
                                 VStack(spacing: 12) {
-                                    MacNowCard(item: item, now: now) { onClose(); if let sid = item.sessionID { store.open(sid) } }
+                                    MacNowCard(item: item, now: now) { MacCardPanelModel.shared.present(item) }
                                     MacHomeWorkAnswer(item: item, now: now)
                                     Button("See the work") { onClose(); if let sid = item.sessionID { store.open(sid) } }
                                 }.padding(4)

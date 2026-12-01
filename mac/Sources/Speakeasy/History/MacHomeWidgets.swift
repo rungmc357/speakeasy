@@ -185,7 +185,6 @@ struct MacHomeWidget: View {
     @ObservedObject var now: MacNowModel
     @ObservedObject var store: HistoryStore
     var composer: MacHomeComposerModel
-    @State private var fullCard = false
     @Environment(\.cardStyle) private var look
 
     private var homeItem: NowItem? { item.itemID.flatMap { id in now.visible.first { $0.id == id } } }
@@ -206,16 +205,6 @@ struct MacHomeWidget: View {
             Button("Dismiss") { now.dismissStack(item) }
         }
         .task(id: run) { if let run { await now.loadResultCard(run) } }
-        .sheet(isPresented: $fullCard) {
-            if let run, let home = homeItem {
-                VStack(alignment: .trailing, spacing: 12) {
-                    MacPostedResult(item: home, runID: run, now: now)
-                    Button("Done") { fullCard = false }.keyboardShortcut(.cancelAction)
-                }
-                .padding(20).frame(minWidth: 460)
-                .homeGlassCards()
-            }
-        }
         .accessibilityIdentifier("mac-home-widget-\(item.id)")
     }
 
@@ -229,9 +218,7 @@ struct MacHomeWidget: View {
                 WidgetFindingBody(card: card)
                 WidgetFindingButtons(openReport: openJob, ask: { composer.fill("About \u{201C}\(item.title)\u{201D}: ") })
             } else if let card, let info = EmailCardInfo(card) {
-                WidgetEmailBody(info: info, runID: run, lines: 3) {
-                    if homeItem != nil { fullCard = true } else { openJob() }
-                }
+                WidgetEmailBody(info: info, runID: run, lines: 3) { openJob() }
             } else {
                 if !item.line.isEmpty, !(item.kind == .stopped && WidgetLabel.vagueStop(item.line)) {
                     Text(AgentMarkdown.attributed(item.line)).font(.callout).foregroundStyle(look.secondary)
@@ -248,6 +235,9 @@ struct MacHomeWidget: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(CardSurface(style: look))
         .contentShape(Rectangle())
+        // SPK-675: a click anywhere on the widget opens its panel (its buttons keep their own action).
+        .onTapGesture { openJob() }
+        .accessibilityAction { openJob() }
     }
 
     @ViewBuilder private var label: some View {
@@ -272,8 +262,9 @@ struct MacHomeWidget: View {
         return mins < 1 ? "now" : mins < 60 ? "\(mins) min ago" : mins < 24 * 60 ? "\(mins / 60) hr ago" : nil
     }
 
+    /// SPK-675: a widget opens its card's panel (the whole answer); the panel's handle opens the thread.
     private func openJob() {
-        if let sid = item.source.sessionID ?? homeItem?.sessionID { store.open(sid) }
+        MacCardPanelModel.shared.present(MacCardPanelModel.item(for: item, home: homeItem))
     }
 }
 
