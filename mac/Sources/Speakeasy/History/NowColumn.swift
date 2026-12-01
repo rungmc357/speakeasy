@@ -187,7 +187,7 @@ struct MacNowColumn: View {
                     }
                 }
                     Button("Recent") { recentOpen = true }
-                        .buttonStyle(.link).accessibilityIdentifier("mac-now-recent")
+                        .buttonStyle(.plain).font(.callout.weight(.semibold)).foregroundStyle(HomeAccent.brass).accessibilityIdentifier("mac-now-recent")
                 }
                 // SPK-535: the gutter belongs to the whole thread, not only the Recent link.
                 .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 18)
@@ -229,6 +229,11 @@ struct MacNowColumn: View {
             MacHomeBottomBar(voice: voice, composer: composer)
         }
         .onAppear { now.start() }
+        // Mac matches iPhone (phase 1): Home draws the iPhone's page gradient at Home's strength,
+        // its cards are the see-through direction-B cards, and the accent is brass, not system blue.
+        .background(HomeCanvasView(strength: HomeCanvas.homeStrength))
+        .homeGlassCards()
+        .tint(HomeAccent.brass)
         .sheet(isPresented: $recentOpen) { MacNowRecent(now: now, store: store) }
         .alert("Couldn't send", isPresented: Binding(get: { now.responseError != nil }, set: { if !$0 { now.responseError = nil } })) {
             Button("Close") { now.responseError = nil }
@@ -319,28 +324,31 @@ struct MacNowCard: View {
     var focused = false
     let onOpen: () -> Void
 
+    @Environment(\.cardStyle) private var look
+
+    // Mac matches iPhone (phase 1): Home's card is the iPhone's direction-B card (SPK-553): a
+    // see-through card over the page gradient, the label row ("Choice · Needs you" on the kind's
+    // tile, the time at the right), the title in medium weight, the line under it, and the iPhone's
+    // answer pills (solid brass for the recommended answer, quiet neutral for the rest).
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: symbol).foregroundStyle(tint).frame(width: 18)
-                Text(AgentMarkdown.attributed(item.title)).font(.headline).lineLimit(1)
-                Spacer(minLength: 6)
-                if let meta { Text(meta).font(.caption).foregroundStyle(focused || item.onCall == .asking ? JobLook.brass : .secondary) }
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            HomeCardLabelRow(item: item, trailing: meta)
+            Text(AgentMarkdown.attributed(item.title)).font(.title3.weight(.medium)).foregroundStyle(look.ink)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("mac-now-card-title")
             if !item.line.isEmpty {
-                Text(AgentMarkdown.attributed(item.line)).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 26)
+                Text(AgentMarkdown.attributed(item.line)).font(.callout).foregroundStyle(look.secondary).lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if let q = item.question { choices(q).padding(.leading, 26).padding(.top, 2) }
+            if let q = item.question { choices(q).padding(.top, 2) }
         }
-        .padding(12)
+        .padding(look.padding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(selected ? HistoryLook.selected : Color.primary.opacity(0.05)))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(focused ? JobLook.brass : selected ? JobLook.brass.opacity(0.4) : .clear,
+        .background(CardSurface(style: look))
+        .overlay(RoundedRectangle(cornerRadius: look.radius, style: .continuous)
+            .strokeBorder(focused ? HomeAccent.brass : selected ? HomeAccent.brass.opacity(0.5) : .clear,
                           lineWidth: focused ? 1.5 : 1))
-        .opacity(item.kind == .seenAnswer && !selected ? 0.8 : 1)
+        .opacity(item.kind == .seenAnswer && !selected ? 0.85 : 1)
         .contentShape(Rectangle())
         .onTapGesture(perform: onOpen)
         // No Clear on Home (b72): a card leaves from its own menu, to Earlier.
@@ -351,17 +359,19 @@ struct MacNowCard: View {
 
     @ViewBuilder private func choices(_ q: NowQuestion) -> some View {
         if q.shape == .approval {
-            HStack {
-                Button("Allow once") { now.approve(item, choice: "once") }
-                Button("Deny") { now.approve(item, choice: "deny") }
+            // The iPhone's answers, words and order: "Allow once" (or the task's own answer),
+            // "Allow for this chat" when offered, "Don't allow".
+            HStack(spacing: 8) {
+                ForEach(HomeApproval.answers(q), id: \.choice) { a in
+                    HomePill(a.title, prominent: a.prominent) { now.approve(item, choice: a.choice) }
+                        .accessibilityIdentifier("mac-now-answer-\(a.choice)")
+                }
             }
-            .controlSize(.small)
         } else {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) { optionButtons(q) }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 6) { optionButtons(q) }
+                HStack(spacing: 8) { optionButtons(q) }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 8) { optionButtons(q) }
             }
-            .controlSize(.small)
             if let lock = item.lockLine {
                 Label(lock, systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
             }
@@ -370,31 +380,7 @@ struct MacNowCard: View {
 
     @ViewBuilder private func optionButtons(_ q: NowQuestion) -> some View {
         ForEach(Array(q.options.prefix(3).enumerated()), id: \.element.id) { i, option in
-            if i == (q.recommended ?? -1) {
-                Button(option.text) { now.answer(item, option: option) }
-                    .buttonStyle(.borderedProminent).tint(JobLook.brass)
-            } else {
-                Button(option.text) { now.answer(item, option: option) }.buttonStyle(.bordered)
-            }
-        }
-    }
-
-    private var symbol: String {
-        switch item.kind {
-        case .question: return "questionmark.circle.fill"
-        case .stopped: return "exclamationmark.triangle.fill"
-        case .working: return "circle.dotted"
-        case .waiting: return "hourglass"
-        case .newAnswer: return "checkmark.circle.fill"
-        case .seenAnswer: return "checkmark.circle"
-        }
-    }
-
-    private var tint: Color {
-        switch item.kind {
-        case .question, .newAnswer: return JobLook.brass
-        case .stopped: return .orange
-        default: return .secondary
+            HomePill(option.text, prominent: i == (q.recommended ?? -1)) { now.answer(item, option: option) }
         }
     }
 

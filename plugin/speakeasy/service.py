@@ -34,6 +34,7 @@ from . import vocabulary as vocabulary_mod
 from . import settings as S
 from . import files as F
 from . import history as H
+from . import places as PL
 from . import usage as U
 from . import context_use as CU
 from . import messages as M
@@ -4597,7 +4598,7 @@ class VoiceService(SecureInputMixin):
                      # SPK-522: an approval card waiting on its Post / Send / Buy button.
                      or any(isinstance(v, dict) and v.get("kind") == "confirm" and v.get("state", "pending") == "pending"
                             for j in jobs for v in (j.get("result") or {}).get("views") or []))
-        return {"session": {
+        return {"session": H.with_place({
             "id": sid, "title": H.tidy_title(title) if title else (
                 H.tidy_title(H.preview_text(first_user, 60)) if first_user else "Untitled conversation"),
             "source": "speakeasy" if own else meta["source"],
@@ -4612,7 +4613,7 @@ class VoiceService(SecureInputMixin):
             "jobs": jobs, "approvals": self._session_approvals(keys), **self._session_models(sid, meta, jobs),
             "queued": self.queued_for(keys, sid), "steered": self.steered_for(keys, sid),
             **({"agent": agent} if (agent := self._agent_info(sid)) else {}),
-            **self._session_usage(sid, continued), **self._session_context(sid, continued)}}
+            **self._session_usage(sid, continued), **self._session_context(sid, continued)}, None if own else meta.get("place"))}
 
     def _session_context(self, sid: str, continued: list[str]) -> dict[str, Any]:
         """``context``: which model answered this conversation's latest call and how full its context
@@ -4899,6 +4900,7 @@ class VoiceService(SecureInputMixin):
             return {"ok": True, "session_id": sid, "via": "linked", "run_id": got.get("run_id"),
                     "delivered_as": "follow_up", "task": got.get("task")}
         label = H.source_label(meta["source"], meta.get("display_name"), meta.get("chat_type"), False)
+        label = PL.place_line(meta.get("place") or {}) or label   # SPK-642: "Telegram · Life admin"
         title = (meta.get("title") or "").strip() or "this conversation"
         context = self._sessions_for(sid).linked_context(sid, title, label, text)
         got = self._start_job(text, staged, context=context, link_to=sid)

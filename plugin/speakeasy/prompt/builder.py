@@ -593,6 +593,10 @@ ARTIFACTS_RULE = (
     "rerun: the button is Rerun, never Fix). "
 )
 
+# SPK-646: the card is picked after the answer from the finished text; the agent's own is optional.
+CARD_PICK_RULE = ("Cards are optional: with none, the app picks one from your finished answer, so send one only for "
+                  "tool data your text lacks, and write every link the user must tap into the answer. ")
+
 QUESTION_RULE = (
     "When you can't go on without a decision from {user_name} (which option, which file, go ahead or not), "
     "don't guess on anything that matters: do everything you can first, then end your answer with a fenced block "
@@ -852,7 +856,7 @@ def build_task_prompt(names: Names, revision: int, context: str, focus: str | No
         "another board or session. "
         + truthfulness(names) + " "
         "Do not auto-approve consequential actions. Return concise verified facts and status suitable for speech. "
-        + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE + PRODUCT_CARDS_RULE + VIEWS_RULE + ARTIFACTS_RULE + CONFIRM_RULE + render(VISUAL_RESULTS_RULE, names) + render(QUESTION_RULE, names)
+        + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE + PRODUCT_CARDS_RULE + VIEWS_RULE + CARD_PICK_RULE + ARTIFACTS_RULE + CONFIRM_RULE + render(VISUAL_RESULTS_RULE, names) + render(QUESTION_RULE, names)
         + render(EMAIL_DRAFT_RULE, names)
         + (render("Your task: ", names) + f"{focus} " + render(
             "Other parts of what {user_name} said run as separate tasks; do not do them, and do not "
@@ -1971,9 +1975,15 @@ def thread_follow_up(names: Names, request: str, show: bool = False) -> str:
                      "you asked {user_name}, act on the answer.", names))
 
 
-def continuing_in_note(where: str) -> str:
+def continuing_in_note(where: str, place: str | None = None) -> str:
     """Silent background for continuing an earlier Hermes conversation. The conversation's name is an
-    auto-generated title: never read it aloud."""
+    auto-generated title: never read it aloud. SPK-642: a chat with a real name of its own (*place*,
+    "Life admin on Telegram") may be named when asked where it went."""
+    if place:
+        return (f"Background, do not read this aloud: this continues an earlier conversation in {place} ({where}), "
+                "and its answer lands there too. If you acknowledge it, a few words of your own about the subject are "
+                f"enough; don't read the conversation's topic or mention sessions. If asked where it went, say it went "
+                f"to {place}.")
     return (f"Background, do not read this aloud: this continues an earlier conversation ({where}), and its answer "
             "lands there too. If you acknowledge it, a few words of your own about the subject are enough; never read "
             "the conversation's name, and don't mention threads or sessions. "
