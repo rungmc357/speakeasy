@@ -33,6 +33,16 @@ public struct HistorySession: Equatable, Sendable, Identifiable, Hashable {
     public var agent: AgentInfo?
     /// Servers with `projects` (SPK-254): the project this conversation is in, if any.
     public var project: ProjectRef?
+    /// SPK-642: the Telegram topic / Discord channel or thread / DM person it lives in; nil = no name
+    /// of its own (or an older plugin): the row shows `title` as before.
+    public var place: ChatPlace?
+
+    /// What the row leads with: the place, else the title.
+    public var rowTitle: String { place?.name ?? title }
+    /// The smaller line under a place: the session's topic (nil without a place, or when it repeats it).
+    public var topicLine: String? { place?.topic(title) }
+    /// The meta line's "where": the place's context ("Discord · Lantern Works") once the place leads.
+    public var whereLabel: String { place?.detail ?? sourceLabel }
 
     public init(id: String, title: String, source: String, sourceLabel: String, lastActivity: Date?,
                 preview: String = "", state: State = .idle, runIDs: [String] = [], match: String? = nil,
@@ -58,6 +68,7 @@ public struct HistorySession: Equatable, Sendable, Identifiable, Hashable {
         if automated && state == .needsYou { state = .idle }
         agent = AgentInfo(json: o["agent"])
         project = ProjectRef(json: o["project"])
+        place = ChatPlace(json: o)
     }
 
     /// The deep link that opens this conversation in any Speakeasy app.
@@ -516,6 +527,8 @@ public struct HistoryConversation: Equatable, Sendable {
         public var usage: ChatUsage?
         /// Plugin 0.3.37+: the model on the chat's latest call and how full its context was; nil = not seen yet.
         public var context: ContextUse?
+        /// SPK-642: where a Telegram/Discord chat lives (the bar leads with it); nil = keep the title.
+        public var place: ChatPlace?
 
     public init(id: String, title: String, source: String, sourceLabel: String, state: HistorySession.State = .idle,
                 sendVia: SendVia = .linked, entries: [HistoryEntry] = [], hasMore: Bool = false, before: Int? = nil,
@@ -553,6 +566,7 @@ public struct HistoryConversation: Equatable, Sendable {
         agent = AgentInfo(json: o["agent"])
         usage = ChatUsage(json: o["usage"])
         context = ContextUse(json: o["context"])
+        place = ChatPlace(json: o)
     }
 
     /// Send asks Steer now / Queue for after: the server can, and a run is active.
