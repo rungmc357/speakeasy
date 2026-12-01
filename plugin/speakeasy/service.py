@@ -2737,7 +2737,7 @@ class VoiceService(SecureInputMixin):
     def _press_progress(self, press: dict[str, Any]) -> dict[str, Any]:
         from .card_press import resolve
         return resolve(press, queued=self.store.queued_message, steered=self.store.steered_message,
-                       run_status=self.store.status_of_run)
+                       run_status=self.store.status_of_run, run_line=self.store.line_of_run)
 
     def _save_press(self, key: str, index: int, action: str, press: dict[str, Any]) -> None:
         from .card_press import record

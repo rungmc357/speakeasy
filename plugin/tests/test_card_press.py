@@ -121,3 +121,14 @@ def test_each_record_reads_as_one_plain_state():
     assert _resolve({"delivered_as": "follow_up", "run_id": "run_4"}, runs={"run_4": "cancelled"})["label"] == \
         "It stopped before finishing"
     assert json.dumps(_resolve({"delivered_as": "pending"}))
+
+
+def test_a_started_press_carries_the_task_s_own_live_line():
+    lines = {"run_5": "  Rebasing   on main ", "run_6": None}
+    resolve = lambda press, runs: CP.resolve(press, queued=lambda c: None, steered=lambda c: None,
+                                             run_status=lambda r: runs.get(r), run_line=lambda r: lines.get(r))
+    started = resolve({"delivered_as": "follow_up", "run_id": "run_5"}, {"run_5": "running"})
+    assert (started["state"], started["label"]) == ("started", "Rebasing on main")
+    assert resolve({"delivered_as": "follow_up", "run_id": "run_6"}, {"run_6": "running"})["label"] == "Working on it"
+    # A finished one says Done, never its last live line.
+    assert resolve({"delivered_as": "follow_up", "run_id": "run_5"}, {"run_5": "completed"})["label"] == "Done"

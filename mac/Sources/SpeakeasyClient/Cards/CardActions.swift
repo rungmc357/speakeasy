@@ -196,6 +196,10 @@ struct PressedCardButton: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .onChange(of: press.state) { _, _ in
+            // SPK-686: the toast that used to say this is gone, so VoiceOver hears each change.
+            AccessibilityNotification.Announcement(press.announcement(for: label)).post()
+        }
     }
 }
 
