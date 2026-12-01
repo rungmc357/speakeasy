@@ -100,6 +100,7 @@ struct ChromeSmoke {
         check(!bar.isVisible, "expand: the slim bar steps aside for it")
         check(MacNowPresentation.shared.callExpanded && AppCommands.shared.callExpanded, "expand: the app and its menus know it's expanded")
         check(NSApp.activationPolicy() == .regular, "expand: the menu bar is there with the call screen")
+        check(delegate.callSurfaceVisible, "expand: the call shortcut sees the call on screen (it ends the call, not a no-op)")
         if let w = callWindow {
             for id in ["mac-call-panel", "mac-call-transcript", "mac-call-caption", "mac-call-mute", "mac-call-end", "mac-call-collapse",
                        "mac-call-open-home"] {

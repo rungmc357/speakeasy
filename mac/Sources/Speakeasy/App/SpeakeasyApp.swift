@@ -930,13 +930,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if active { endConversation() } else { startConversation() }
     }
 
+    /// The call is on screen somewhere: the panel or slim bar, the expanded call view, or Home in
+    /// front (its bottom bar is the call's dock). SPK-667: with only the panel counted, the hotkey
+    /// during an expanded call or with Home in front asked to "show the panel", which the call
+    /// surface rules then hid again: the shortcut did nothing.
+    var callSurfaceVisible: Bool {
+        native.panelVisible || callWindow.isOpen
+            || (MacNowPresentation.shared.enabled && MacNowPresentation.shared.homeFrontmost && history.isVisible)
+    }
+
     /// The global hotkey: start when idle and hidden, hide when idle and shown, end during a call.
     /// While listening mode is on it turns listening off into the call, panel shown or not.
     private func hotkeyPressed() {
         if room.canAsk { startConversation(); return }
         let connection = native.model.state.connection
         switch hotkeyAction(connection: active ? connection : (connection.isOpen ? connection : .idle),
-                            panelVisible: native.panelVisible) {
+                            panelVisible: callSurfaceVisible) {
         case .startCall: startConversation()
         case .endCall: endConversation()
         case .hidePanel: native.closePanel()
