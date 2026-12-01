@@ -61,7 +61,7 @@ from .prompt import builder as P
 from . import text as text_mod
 from .store import fold_tasks
 from .plain_errors import CONNECT_FAILED, STREAM_ENDED_EARLY, TASK_START_FAILED, THREAD_WAIT_LOST, VOICE_LOST
-from .text import (ID_RE, MAX_TRANSCRIPT, TERMINAL, answer_register, clean_transcript, read_out_chunks, wants_read_out, delivery_text, derive_tool_status,
+from .text import (ID_RE, MAX_TRANSCRIPT, TERMINAL, clean_transcript, spoken_parts, delivery_text, derive_tool_status,
                    interim_progress, live_images_in, notice_text, safe_user_text, short_title, home_title, split_result,
                    fallback_title,
                    thread_commentary, vetted_live_ref)
@@ -838,9 +838,6 @@ class BackendRun:
     blocked_by: str | None = None
     released: bool = False
     held_words: list[str] = dataclasses.field(default_factory=list)  # added while it waited to start
-    # SPK-695: they asked to hear this one in full (or the call is in the long register): the task writes a
-    # whole script for the ear, nothing trims it, the voice reads it in parts, and no progress filler meanwhile.
-    long_answer: bool = False
     # A safety-filter refusal tried once more (REFUSAL_RETRIES): set by the run's own start path
     # (run_on_hermes), which then starts the same turn again instead of settling it failed.
     refusal_retries: int = 0
@@ -877,9 +874,6 @@ class Interaction:
     interaction_id: str
     live_session_id: str
     talking_only: bool = False  # "just talk to me": hold work until they ask for some
-    # SPK-695: "your answers are very short" / "meeting mode": True holds the long register for the rest of
-    # the call, until they ask for short answers again (False). None: never said.
-    long_answers: bool | None = None
     # Vision Pro: the task the user is facing or holding, and what part of it ("day two of the draft").
     focus_task_id: str | None = None
     focus_detail: str = ""
@@ -3301,31 +3295,7 @@ class SidebandWorker:
         silent = getattr(self, "silent_ids", set())
         return [r for r in runs if r.status in RS.WORKING and now - r.started >= after
                 and not r.delegation_id.startswith("choice_") and r.delegation_id not in self.home_tasks
-                and r.delegation_id not in silent and not r.long_answer]   # SPK-695: no filler before a read-out
-
-    def wants_long(self, context: str, said: str | None, idem: str | None = None) -> bool:
-        """SPK-695: the long register for this task. Asked to hear it in full ("read the plan out loud"), or
-        the call is in the long register ("your answers are very short", sticky until they ask for short
-        again). Typed work with no call has no ear, so never. Remembered per run so a reload keeps it."""
-        if self.VOICELESS:
-            return False
-        if idem and self.store.get_meta("long_answer:" + idem) == "1":
-            return True
-        turns = [line[6:] for line in (context or "").splitlines() if line.startswith("User: ")]
-        if said and (not turns or turns[-1].strip() != str(said).strip()):
-            turns.append(str(said))
-        found = answer_register(turns)
-        with self.interaction.lock:
-            if found:
-                self.interaction.long_answers = found == "long"
-            sticky = bool(self.interaction.long_answers)
-        long = sticky or wants_read_out(said) or bool(turns and wants_read_out(turns[-1]))
-        if long and idem:
-            self.store.set_meta("long_answer:" + idem, "1")
-        return long
-
-    def run_is_long(self, backend: "BackendRun", idem: str) -> bool:
-        return backend.long_answer or self.store.get_meta("long_answer:" + idem) == "1"
+                and r.delegation_id not in silent]
 
     async def pulse_tick(self) -> bool:
         """One look: if the call has been quiet PULSE_EVERY_S (the user's interval, see update_every)
@@ -6110,10 +6080,6 @@ class SidebandWorker:
         if update_note:
             focus = (focus or request) + update_note
             extras.append(update_note.strip(" ()"))
-        if self.wants_long(context, words if words is not None else request, idem):
-            backend.long_answer = True
-            focus = (focus or request) + P.READ_OUT_FOCUS
-            extras.append(P.READ_OUT_FOCUS.strip(" ()") + ".")
         # Read now, before any await: the call may end (and drop its room text) while what was shared is collected.
         room = self.room_handoff_text(voice_id or task_id)
         if not resume:
@@ -6135,7 +6101,7 @@ class SidebandWorker:
             if not self.handoff_card_done(task_id):
                 self._home_moved()
             # The view fast path finishes that same row (the Working card turns into the widget).
-            if not continuing and not replaces and request and not backend.long_answer and await self.view_fast(
+            if not continuing and not replaces and request and await self.view_fast(
                     backend, idem, next((w for w in (asked, words, request) if w and view_fast_mod.wanted(w)), ""),
                     entered):
                 return
@@ -7043,8 +7009,7 @@ class SidebandWorker:
                 # The session chat stream (and its run status) carry no error field: a failed turn's
                 # reply is Hermes' failure message quoting the provider. Keep only what it means.
                 output, error = None, error or line
-            result = split_result(output, self.rt.image_roots(), asked=self.store.request_text(idem),
-                                  long=self.run_is_long(backend, idem))
+            result = split_result(output, self.rt.image_roots(), asked=self.store.request_text(idem))
             drafts = (result or {}).pop("_email_drafts", None) or []
             failed_as = (failures.failure_kind(error) or (None if result else failures.UNKNOWN)) if status == "failed" else None
             failure_hint = (None if failed_as in failures.REASONS else failures.failure_hint(error)) if status == "failed" else None
@@ -7135,8 +7100,7 @@ class SidebandWorker:
                     if view.get("kind") == "confirm" and view.get("state") == "pending":
                         await present_confirmation(self, delegation_id, backend.delegation_id, index, view)
                 self.replied_task = backend.delegation_id
-            elif status == "completed" and (self.store.is_seen(idem) and not (result or {}).get("register") == "long"
-                                            or self.read_out_said_before(result)):
+            elif status == "completed" and (self.store.is_seen(idem) or self.long_answer_said_before(result)):
                 # They already opened this answer in the app while the voice was busy: reading it out
                 # now would repeat what they've read. The voice knows it, and says it only if asked.
                 await self.append("session.thinking.append", delegation_id, P.result_already_seen_note(
@@ -7147,13 +7111,13 @@ class SidebandWorker:
                 spoken = result["spoken"] if result else "Done."
                 notes = list(P.result_notes(self.store.title(idem) or self.store.request_text(idem),
                                             result.get("full") if result else None, spoken))
-                if result and result.get("register") == "long":
-                    # SPK-695: read in parts of three or four sentences; the voice says the first and stops,
-                    # the rest wait as notes for "go on".
-                    parts = read_out_chunks(spoken) or [spoken]
+                parts = spoken_parts(spoken) if result else []
+                if len(parts) > 1:
+                    # Pacing, not length: an answer over about a minute aloud is said a part at a time; the
+                    # voice says the first, checks in, and the rest wait as notes for "go on".
                     title = notice_text(self.store.title(idem) or self.store.request_text(idem), 80) or "that"
-                    notes = ([P.read_out_note(title, len(parts))]
-                             + [P.read_out_part(title, i, len(parts), part) for i, part in enumerate(parts[1:], 2)]
+                    notes = ([P.spoken_parts_note(title, len(parts))]
+                             + [P.spoken_part(title, i, len(parts), part) for i, part in enumerate(parts[1:], 2)]
                              + notes)
                     spoken = parts[0]
                 # The answer text says "here's the building" either way; tell the voice what the user
@@ -7208,9 +7172,9 @@ class SidebandWorker:
             await self.tell_unread(delegation_id, unread, status)
             await self.release_fenced(backend, status)
 
-    def read_out_said_before(self, result: dict[str, Any] | None) -> bool:
-        """A twin of a read-out already read on this call (two runs of one ask) is said once (SPK-695)."""
-        if not result or result.get("register") != "long":
+    def long_answer_said_before(self, result: dict[str, Any] | None) -> bool:
+        """A twin of a long answer already read on this call (two runs of one ask) is said once (SPK-695)."""
+        if not result or len(spoken_parts(str(result.get("spoken") or ""))) < 2:
             return False
         key = hashlib.sha256(re.sub(r"[^a-z0-9]+", " ", str(result.get("spoken") or "").lower()).encode()).hexdigest()
         said = self.__dict__.setdefault("read_outs_said", set())

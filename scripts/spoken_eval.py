@@ -2,7 +2,8 @@
 """Spoken-line eval (SPK-647): is what the voice says at the end of a task good to hear?
 
 Scores each finished answer's ear line (``result.spoken``):
-  length   words; share over the 30-word ear cap (and over 22, the old shared cap, for reference)
+  length   words; share past about a minute aloud (said in parts, with a check-in). Length is the task's
+           judgment, so this is a description, not a cap: a summary they asked for should run long
   answer   the line carries the answer: at least one key number or name from the answer's lead
            (answers whose lead has none are not scored)
   defers   the line sends the listener to the screen instead ("see the card", "it's all in the app")
@@ -17,9 +18,9 @@ Two sources:
   --cases   a fixed set of invented final answers (old one-line style and the new SCREEN/SPOKEN style)
             run through the real result parser; no store needed.
 
-Read-out cases (SPK-695, ``--cases``): the user asked to hear the whole thing ("read the plan out loud").
-Here a short line is the failure: ``complete`` means every item of the answer is said, untrimmed, and
-``unsafe`` means a command, path, URL or secret reached the voice.
+Content cases (``--cases``): the answer IS the content (a plan, a recipe the user wanted to hear), with no
+special phrase from the user. The task wrote the whole thing to say; ``complete`` means every item reaches
+the voice untrimmed, and ``unsafe`` means a command, path, URL or secret reached it.
 
 Usage: spoken_eval.py [--db PATH] [--cases] [--json OUT] [--max-over F --min-answer F --max-defers F]
 Exit 1 only when a threshold is given and the after score misses it.
@@ -72,7 +73,7 @@ def grade(ear: str, full: str) -> dict:
     tokens = lead_tokens(full)
     said = _said(ear)
     hits = [t for t in tokens if f" {t.lower()}" in said or t.lower() in said]
-    return {"words": words, "over_cap": words > T.EAR_WORDS, "over_22": words > 22,
+    return {"words": words, "over_minute": words > T.SPOKEN_PART_WORDS,
             "answer": (bool(hits) if tokens else None), "defers": bool(T._DEFER_RE.search(ear or "")
                                                                      and not T._DEFER_OK_RE.search(ear or "")),
             "generic": (ear or "").strip() == FALLBACK}
@@ -84,8 +85,8 @@ def summarize(rows: list[dict]) -> dict:
         return {"n": 0}
     scored = [r for r in rows if r["answer"] is not None]
     words = sorted(r["words"] for r in rows)
-    return {"n": n, "median_words": words[n // 2], "over_cap": round(sum(r["over_cap"] for r in rows) / n, 3),
-            "over_22": round(sum(r["over_22"] for r in rows) / n, 3),
+    return {"n": n, "median_words": words[n // 2],
+            "over_minute": round(sum(r["over_minute"] for r in rows) / n, 3),
             "answer": round(sum(bool(r["answer"]) for r in scored) / len(scored), 3) if scored else None,
             "answer_n": len(scored), "defers": round(sum(r["defers"] for r in rows) / n, 3),
             "generic": round(sum(r["generic"] for r in rows) / n, 3)}
@@ -145,10 +146,10 @@ _RECIPE = ["Heat the oven to 400 degrees.", "Toss the squash with olive oil and 
            "Season with pepper and a squeeze of lemon."]
 # (case, final answer, items that must all be said)
 READ_OUT_CASES: list[tuple[str, str, list[str]]] = [
-    ("read-out: only a lead-in written", _PLAN + "SPOKEN: Here's the plan; it has five steps.", _PLAN_STEPS),
-    ("read-out: whole script written", _PLAN + "SPOKEN: " + " ".join(_PLAN_STEPS), _PLAN_STEPS),
-    ("read-out: walk me through the recipe", "Squash soup, five steps.\n\n" + "\n".join(f"- {s}" for s in _RECIPE)
-     + "\n\n```\nopen ~/Recipes/soup.md\n```\nDONE: Recipe found\nSPOKEN: It's a five-step soup; see the card.", _RECIPE),
+    ("content: the offsite plan", _PLAN + "SPOKEN: Here's the offsite plan. " + " ".join(_PLAN_STEPS), _PLAN_STEPS),
+    ("content: the soup recipe", "Squash soup, five steps.\n\n" + "\n".join(f"- {s}" for s in _RECIPE)
+     + "\n\n```\nopen ~/Recipes/soup.md\n```\nDONE: Recipe found\nSPOKEN: It's a five-step squash soup. "
+     + " ".join(_RECIPE) + " The recipe file is at ~/Recipes/soup.md if you want it.", _RECIPE),
 ]
 _UNSAFE = re.compile(r"https?://|example\.com|~/|`|&&|\bsk-")
 
@@ -163,7 +164,7 @@ def grade_read_out(ear: str, items: list[str]) -> dict:
 def run_read_out_cases() -> list[dict]:
     out = []
     for name, answer, items in READ_OUT_CASES:
-        result = T.split_result(answer, (), long=True) or {}
+        result = T.split_result(answer, ()) or {}
         row = grade_read_out(result.get("spoken") or "", items)
         row["case"], row["spoken"] = name, result.get("spoken")
         out.append(row)
@@ -212,7 +213,7 @@ def main() -> int:
     print(json.dumps(report, indent=1))
     if a.json:
         Path(a.json).write_text(json.dumps(report, indent=1))
-    bad = ((a.max_over is not None and after.get("over_cap", 1) > a.max_over)
+    bad = ((a.max_over is not None and after.get("over_minute", 1) > a.max_over)
            or (a.min_answer is not None and (after.get("answer") or 0) < a.min_answer)
            or (a.max_defers is not None and after.get("defers", 1) > a.max_defers))
     return 1 if bad else 0
