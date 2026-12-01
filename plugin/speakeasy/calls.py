@@ -1522,7 +1522,7 @@ class SidebandWorker:
             return
         # No word-cut label (the request carries only an address or link, say) still gets the
         # titler: a task left without a name showed the generic "Voice task" for good.
-        context = self._title_context(request, parent_key, parent)
+        context = self._title_context(request, parent_key, parent, asked=asked)
         titler = self.rt.title_call or router.smart_title
         polisher = self.rt.polish_call or router.polish_request
         statuser = self.rt.status_call or router.working_status
@@ -1628,6 +1628,13 @@ class SidebandWorker:
         self.dispatch_tasks.add(task)
         task.add_done_callback(self.dispatch_tasks.discard)
 
+    def _asked(self, idem: str) -> str | None:
+        """The user's own words for a task started from a brief (a typed Home message), else None."""
+        try:
+            return self.store.asked_text(idem)
+        except Exception:
+            return None
+
     def _no_names(self, title: str | None) -> str | None:
         """A title without the user's or the assistant's name (the list is the user's own)."""
         names = self.names
@@ -1637,9 +1644,10 @@ class SidebandWorker:
         return self._no_names(titler(context))
 
     def _title_context(self, request: str, parent_key: str | None = None, parent: str | None = None,
-                       earlier: str | None = None) -> str:
-        """The titler's input: the request, the task it really answers or joins (if any), the call's
-        last turns, and the names to leave out."""
+                       earlier: str | None = None, asked: str | None = None) -> str:
+        """The titler's input: the request, the user's own words when the request is a brief written
+        from them (SPK-685), the task it really answers or joins (if any), the call's last turns, and
+        the names to leave out."""
         parent_request = earlier
         if parent_request is None and parent_key:
             try:
@@ -1660,7 +1668,7 @@ class SidebandWorker:
             recent = []
         names = self.names
         return text_mod.title_input(request, parent=parent, parent_request=parent_request, recent=recent,
-                                    names=(names.user_name, names.assistant_name))
+                                    names=(names.user_name, names.assistant_name), asked=asked)
 
     def _other_requests(self, request: str) -> list[str]:
         """The words of every other request this call already started (SPK-558), for the titler to
@@ -1688,9 +1696,11 @@ class SidebandWorker:
         parent_key = self.store.parent_of(idem)
         if earlier and earlier.strip() != request.strip():
             # A turn that joined a task: the task it joined (its own name, never its chat thread's).
-            prompt = self._title_context(request, parent=self.store.parent_name(parent_key), earlier=earlier)
+            prompt = self._title_context(request, parent=self.store.parent_name(parent_key), earlier=earlier,
+                                         asked=self._asked(idem))
         else:
-            prompt = self._title_context(request, parent_key, self.store.parent_name(parent_key))
+            prompt = self._title_context(request, parent_key, self.store.parent_name(parent_key),
+                                         asked=self._asked(idem))
 
         async def upgrade() -> None:
             title = await asyncio.to_thread(self._titled, titler, prompt)

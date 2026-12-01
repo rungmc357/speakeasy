@@ -1071,12 +1071,18 @@ def stand_in_titles(request: str | None) -> set[str]:
 
 
 def title_input(request: str, *, parent: str | None = None, parent_request: str | None = None,
-                recent: list[dict[str, str]] | None = None, names: "list[str] | tuple[str, ...]" = ()) -> str:
+                recent: list[dict[str, str]] | None = None, names: "list[str] | tuple[str, ...]" = (),
+                asked: str | None = None) -> str:
     """What the task titler reads: the request, the task it continues or answers (only the one it
     really answers or joins: never a chat thread's name or whatever ran before it on the call), the
     last few turns of the call (so "that", "both" and "ship it" can be named), and the names a
-    title must leave out (the user's and the assistant's)."""
+    title must leave out (the user's and the assistant's). *asked* (SPK-685): the user's own words
+    when *request* is a brief written from them (a typed Home message); the names the user used
+    there win over the brief's."""
     lines = [f"Request: {' '.join(request.split())[:1000]}"]
+    said = " ".join(str(asked or "").split())[:600]
+    if said and said != " ".join(request.split()):
+        lines.append(f"{ASKED_LINE}{said}")
     if parent or parent_request:
         about = " — ".join(x for x in ((parent or "").strip(), " ".join((parent_request or "").split())[:400]) if x)
         lines.append(f"It continues or answers this earlier task: {about}")
@@ -1195,6 +1201,8 @@ def outcome_headline(spoken: str | None, full: str | None = None) -> str | None:
 
 
 NAMES_LINE = "Names to leave out of the title: "
+# SPK-685: the user's own words, when the request is a brief written from them (a Home message).
+ASKED_LINE = "The user's own words (the request above was rewritten from them): "
 
 
 # D4: a reply leads with its verdict. A first line that is only a count ("3 PRs need review.") or the
@@ -1258,6 +1266,24 @@ def verdict_line(raw: Any, views: Any = None) -> str | None:
     if not text or text.endswith("?") or is_opener(text) or len(text.split()) > VERDICT_WORDS or weak_reply(text, views):
         return None
     return text[0].upper() + text[1:]
+
+
+def asked_in(text: str | None) -> str | None:
+    """The user's own words a titler input (``title_input``) carries, else None (SPK-685)."""
+    match = re.search(r"(?m)^" + re.escape(ASKED_LINE) + r"(.+)$", str(text or ""))
+    return (match.group(1).strip() or None) if match else None
+
+
+def added_product(title: str | None, asked: str | None) -> str | None:
+    """A product name *title* uses that the user's own words never said, else None. SPK-685: "the
+    iOS app we made" was briefed as "the Speakeasy iOS app", and the job was named for the wrong app.
+    None when there are no own words to check against."""
+    if not title or not asked or not asked.strip():
+        return None
+    for pattern, name in _PRODUCT_NAMES:
+        if pattern.search(title) and not pattern.search(asked):
+            return name
+    return None
 
 
 def names_in(text: str | None) -> list[str]:
