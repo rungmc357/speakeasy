@@ -2741,14 +2741,15 @@ class VoiceService(SecureInputMixin):
             digest, after = (value if isinstance(value, str) else shown), None
         if not isinstance(digest, str):
             raise ServiceError(400, "sha256 must be the draft's hash")
-        decide = {"send": "approve", "discard": "deny", "save": "save"}
+        decide = {"send": "approve", "discard": "deny", "save": "save", "later": "later"}
         if action == "discard":
             # Discarding never sends: a card a step behind the user's own edit still discards it.
             draft_id, digest = self._edit_base(draft_id, digest)
         if action in decide:
             out = self.decide_draft(draft_id, {"action": decide[action], "sha256": digest})
             return {"ok": True, "message": {"send": "Sending.", "discard": "Discarded.",
-                                            "save": "Saving it to your Drafts."}[action], **out}
+                                            "save": "Saving it to your Drafts.",
+                                            "later": "It'll wait on its job."}[action], **out}
         if action == "edit":
             if not isinstance(value, dict) or after not in (None, "send", "save"):
                 raise ServiceError(400, "edit takes the changed fields (and after: send or save)")
