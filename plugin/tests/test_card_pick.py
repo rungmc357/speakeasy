@@ -149,3 +149,28 @@ def test_the_prompt_states_the_goal_and_the_families():
     assert "WITHOUT opening it" in router._SHAPE_PROMPT
     for fam in cardpick.FAMILIES:
         assert f'\\"family\\": \\"{fam}\\"' in router._SHAPE_PROMPT.replace('"', '\\"') or fam in router._SHAPE_PROMPT
+
+
+# -- end to end: a finished task gets its card after the answer ------------------------------------
+
+def test_a_finished_answer_gets_the_card_picked_after_it(server, service, hermes):
+    from fakes import SDP, http, wait_for
+    service.rt.shape_call = lambda request, report: _pick({
+        "family": "event", "what": "Buena Vista Social Club", "when": "Sun Nov 29, 3 PM", "where": "Schoenfeld Theatre",
+        "facts": [{"label": "Seats", "value": "Mezz A 104-105"}], "url": "https://tickets.example.com/order/77"})
+    hermes.responder = lambda prompt, sid: (TICKETS + "\n```speakeasy-views\n" + json.dumps([
+        {"kind": "stats", "title": "Checked", "items": [{"label": "Sites checked", "value": "3"}]}])
+        + "\n```\nDONE: Tickets booked\nSPOKEN: Booked for Sunday at 3.")
+    status, _ = http(server.base_url, "POST", "/voice/sessions", {"sdp": SDP}, server.token, {"Idempotency-Key": "req_pick"})
+    assert status == 201
+    service.workers[-1].delegate("call_pick", "book the matinee tickets")
+
+    def picked():
+        rows = http(server.base_url, "GET", "/voice/work/latest", token=server.token)[1]["tasks"]
+        return [t for t in rows if (t.get("result") or {}).get("card_pick")]
+    task = wait_for(picked)[0]
+    views = task["result"]["views"]
+    assert [v["kind"] for v in views] == ["entity"]                    # the work-count card is gone
+    assert views[0]["subtitle"] == "Sun Nov 29, 3 PM · Schoenfeld Theatre"
+    assert "_family" not in views[0]
+    assert task["result"]["card_pick"] == {"family": "event", "source": "picker"}

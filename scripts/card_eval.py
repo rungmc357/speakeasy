@@ -45,7 +45,7 @@ Here There What When Where Why How Which Who Yes No Not Done Okay OK Sure All Bo
 Tomorrow Tonight""".split())
 _NUM = re.compile(r"\$?\d[\d,]*(?:\.\d+)?%?|\d{1,2}:\d{2}")
 _NAME = re.compile(r"(?<![.!?]\s)(?<!^)\b([A-Z][a-zA-Z0-9]+(?:\s[A-Z][a-zA-Z0-9]+)*)")
-_FLIGHT = re.compile(r"\b[A-Z]{2}\s?\d{2,4}\b")
+_FLIGHT = re.compile(r"\b(?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\s?\d{2,4}\b")
 _AIR = re.compile(r"(?i)\b(?:depart|arriv|land|gate|terminal|boarding|flight)")
 _PACKAGE = re.compile(r"(?i)\b(?:tracking|out for delivery|delivered|in transit|shipped|carrier|ups|fedex|usps|dhl)\b")
 _EVENT = re.compile(r"(?i)\b(?:tickets?|reservation|reserved|booked|booking|seats?|table for)\b")
@@ -102,12 +102,15 @@ def carries_answer(result: dict, cards: list[dict]) -> bool | None:
 
 
 def expected_family(full: str) -> str | None:
-    """What the answer is, by plain rules; None when no rule speaks."""
-    if _FLIGHT.search(full) and _AIR.search(full):
+    """What the answer is, by plain rules over its lead (the first 300 characters: what the answer is
+    about, not every word it mentions); None when no rule speaks."""
+    lead = re.sub(r"(?m)^(?:STATUS|DETAIL):.*$", "", full).strip()[:300]
+    m = _FLIGHT.search(lead)
+    if m and _AIR.search(lead[max(0, m.start() - 80):m.end() + 80]):
         return "flight"
-    if _PACKAGE.search(full) and re.search(r"(?i)\b(?:eta|arriv|deliver)", full):
+    if re.search(r"(?i)\b(?:tracking|out for delivery|in transit)\b", lead):
         return "flight"
-    if _EVENT.search(full) and cardpick._WHEN.search(full) and _VENUE.search(full):
+    if _EVENT.search(lead) and cardpick._WHEN.search(lead) and _VENUE.search(lead):
         return "event"
     if _TABLE.search(full):
         return "table"
@@ -130,6 +133,8 @@ def fits(expected: str | None, cards: list[dict], pick_family: str | None = None
         return not content
     if not content:
         return False
+    if any(c.get("kind") not in cardpick.KIND_FAMILY for c in content):
+        return True   # a live-data widget from the task's own tools (weather, a game, devices) is its own fit
     fams = {pick_family} if pick_family else set()
     fams |= {cardpick.family(c) for c in content}
     return bool(fams & FIT_ALIASES.get(expected, {expected}))
@@ -320,6 +325,8 @@ def main() -> int:
     if a.pick:
         report["sample"] = {"size": len(picks), **stats, "baseline": score(picked_base), "after": score(picked_after)}
     print(render(report))
+    af = report["after"]
+    print("card-eval: " + " ".join(f"{k} {af[k]['pct']}%" for k in ("answer", "links", "fit", "labels")))
     if a.json:
         Path(a.json).write_text(json.dumps(report, indent=1))
     fail = False
@@ -341,7 +348,7 @@ def render(report: dict) -> str:
             v = s[k]
             lines.append(f"  {label:38s} {v['pct'] if v['pct'] is not None else '-':>6}%  ({v['n']}/{v['of']})")
     block("baseline (as stored)", report["baseline"])
-    block("after (this checkout, stored cards)", report["after"])
+    block("after (this checkout; the sample also gets its after-answer pick)", report["after"])
     if "sample" in report:
         sm = report["sample"]
         lines.append(f"picked after the answer: {sm['size']} recent answers with data; {sm['picked']} got a card, "
