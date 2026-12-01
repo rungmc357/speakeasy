@@ -135,6 +135,7 @@ struct ChromeSmoke {
         performMainMenu("Expand Call")
         await settle(0.8)
         check(delegate.callWindow.window?.isVisible == true, "View › Expand Call opens the call screen")
+        await callButtonsPress()
         delegate.callWindow.window?.performClose(nil)
         await settle(0.8)
         check(delegate.callWindow.window?.isVisible != true && bar.isVisible, "closing the call screen goes back to the slim bar")
@@ -152,6 +153,104 @@ struct ChromeSmoke {
         check(!AppCommands.shared.callOpen, "the call ends: the menus know")
 
         return Self.failures
+    }
+
+    // MARK: The call screen's buttons (SPK-669)
+
+    /// A server that takes typed turns and pictures, a call that can share its screen, and listening
+    /// mode on in Settings › Beta: every button shows, in the iPhone dock's order with Share screen
+    /// first, and each one reaches the call it controls. Then paused: Mute and Share step aside, Resume
+    /// takes Pause's place.
+    private func callButtonsPress() async {
+        let model = delegate.native.model
+        let app = delegate
+        var s = ChromeSmoke.liveCall()
+        s.sharing.declared = .ready
+        s.sharing.apply(.added(PendingAttachment(id: "smoke-pic", kind: .picture, name: "Floor plan.png", byteCount: 48_000)),
+                        now: Date(), admitted: nil, live: true)
+        model.state = s
+        model.attachmentsSupported = true
+        model.roomOffered = true
+        model.roomBlocked = nil
+        // Record each press instead of acting on it (no server here); restored afterwards.
+        let saved = (model.onToggleScreen, model.onToggleMic, model.onTogglePause, model.onToggleRoom, model.onEnd)
+        var pressed: [String] = []
+        model.onToggleScreen = { pressed.append("screen") }
+        model.onToggleMic = { pressed.append("mute") }
+        model.onTogglePause = { pressed.append("pause") }
+        model.onToggleRoom = { pressed.append("listen") }
+        model.onEnd = { pressed.append("end") }
+        defer {
+            (model.onToggleScreen, model.onToggleMic, model.onTogglePause, model.onToggleRoom, model.onEnd) = saved
+            model.roomOffered = false
+            model.attachmentsSupported = false
+        }
+        delegate.callWindow.show(voice: model, canType: true, onCollapse: { [weak app] in app?.collapseCall() },
+                                 onOpenHome: { _ in })
+        await settle(1.0)
+        guard let w = delegate.callWindow.window else { check(false, "buttons: the call screen is open"); return }
+
+        let order = ["mac-call-screen-share", "mac-call-mute", "mac-call-pause", "mac-call-listen", "mac-call-keyboard", "mac-call-end"]
+        let frames = order.map { id in find(id, in: w).flatMap(frame) }
+        for (id, f) in zip(order, frames) { check(f != nil, "call screen has \(id)") }
+        let xs = frames.compactMap { $0?.midX }
+        check(xs.count == order.count && xs == xs.sorted(),
+              "buttons in the iPhone dock's order, Share screen first: \(zip(order, xs).map { "\($0.0)@\(Int($0.1))" })")
+        check(find("mac-call-attachments", in: w) != nil, "a pending picture waits above the composer")
+
+        for (id, expected) in [("mac-call-screen-share", "screen"), ("mac-call-mute", "mute"), ("mac-call-pause", "pause"),
+                               ("mac-call-listen", "listen")] {
+            pressed.removeAll()
+            check(find(id, in: w).map(press) == true && pressed == [expected], "\(id) press reaches the call (\(pressed))")
+        }
+        // Type opens the composer, which has the attach button.
+        if let keyboard = find("mac-call-keyboard", in: w) {
+            check(press(keyboard), "Type handles a press")
+            await settle(0.6)
+            check(find("mac-call-field", in: w) != nil, "Type opens the message box")
+            check(find("mac-call-attach", in: w) != nil, "the message box has the attach button")
+        }
+        try? snapshot(w, to: "call-screen-buttons.png")
+        NSApp.appearance = NSAppearance(named: .aqua)
+        await settle(0.5)
+        try? snapshot(w, to: "call-screen-buttons-light.png")
+        NSApp.appearance = nil
+        pressed.removeAll()
+        check(find("mac-call-end", in: w).map(press) == true && pressed == ["end"], "End press reaches the call (\(pressed))")
+
+        // Screen Recording off: the share button leads to Settings instead.
+        var noPermission = model.state
+        noPermission.sharing.declared = .noPermission
+        model.state = noPermission
+        let savedSettings = model.onOpenScreenSettings
+        model.onOpenScreenSettings = { pressed.append("screen-settings") }
+        await settle(0.4)
+        pressed.removeAll()
+        check(find("mac-call-screen-share", in: w).map(press) == true && pressed == ["screen-settings"],
+              "Share screen without Screen Recording opens Settings (\(pressed))")
+        model.onOpenScreenSettings = savedSettings
+
+        // Paused: Resume in Pause's place, no Mute or Share screen, Listen and Type stay.
+        var paused = model.state
+        paused.connection = .paused
+        model.state = paused
+        await settle(0.6)
+        check(find("mac-call-resume", in: w) != nil && find("mac-call-pause", in: w) == nil, "paused: Resume replaces Pause")
+        check(find("mac-call-mute", in: w) == nil && find("mac-call-screen-share", in: w) == nil, "paused: no Mute or Share screen")
+        check(find("mac-call-listen", in: w) != nil && find("mac-call-keyboard", in: w) != nil, "paused: Listen and Type stay")
+        pressed.removeAll()
+        check(find("mac-call-resume", in: w).map(press) == true && pressed == ["pause"], "Resume press reaches the call (\(pressed))")
+        try? snapshot(w, to: "call-screen-paused.png")
+
+        model.state = ChromeSmoke.liveCall()
+        delegate.callWindow.show(voice: model, canType: false, onCollapse: { [weak app] in app?.collapseCall() },
+                                 onOpenHome: { _ in })
+        await settle(0.4)
+    }
+
+    private func frame(_ node: NSObject) -> CGRect? {
+        guard node.responds(to: NSSelectorFromString("accessibilityFrame")) else { return nil }
+        return (node.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue
     }
 
     // MARK: Menus
