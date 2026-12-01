@@ -52,7 +52,11 @@ def stage(server, data: bytes, kind: str = "picture", ctype: str = "image/jpeg",
     for key, value in (headers or {}).items():
         req.add_header(key, value)
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        # SPK-702: the apps give a video upload 180 s, because staging one runs ffprobe and about eight
+        # ffmpeg passes in the request (about 0.3 s idle, past 10 s on a Studio at load 40-75); the same
+        # budget here, so a test fails only where the app would. Pictures and files keep 10 s.
+        timeout = 180 if ctype.startswith("video/") else 10
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")

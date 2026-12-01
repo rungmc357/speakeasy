@@ -481,12 +481,19 @@ def test_a_default_job_from_home_names_the_hermes_default_on_its_card(server, se
     started = post(server, {"text": "compare two standing desks", "client_id": "c_wd"})[1]
     wait_for(lambda: hermes.calls)
 
+    named: list[str] = []
+
     def card():
         items = http(server.base_url, "GET", "/voice/now?tz=America/New_York", None, server.token)[1].get("items") or []
-        return next((i for i in items if i.get("run_id") == started["run_id"] and i.get("model")), None)
+        item = next((i for i in items if i.get("run_id") == started["run_id"] and i.get("model")), None)
+        if item:
+            named.append(item["model"]["id"])
+        return item if item and item["model"]["id"] == "anthropic/claude-opus-5-5" else None
     # The fake Hermes reports it ran the job on its default (Opus): the card names what actually ran,
-    # never the coordinator's fast model.
-    assert wait_for(card)["model"]["id"] == "anthropic/claude-opus-5-5"
+    # never the coordinator's fast model. Until that report lands the card may name the model it was
+    # sent to (SPK-702: on a loaded host the first read can come before the report).
+    wait_for(card)
+    assert set(named) <= {"acme/big-model-3", "anthropic/claude-opus-5-5"}, named
 
 
 def test_a_selected_job_is_the_coordinators_context(server, service, hermes):

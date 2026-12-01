@@ -3,6 +3,7 @@ action through the HTTP routes against a temp HERMES_HOME (never the real one)."
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import os
 import time
@@ -41,20 +42,35 @@ def real_store_untouched():
     assert "garden forecast" not in text and "Summarize my inbox" not in text
 
 
+_TARGETS: list = []
+
+
 @pytest.fixture(scope="module", autouse=True)
 def gateway_platforms_loaded(tmp_path_factory):
-    """SPK-692: a preview lists the delivery targets, and Hermes finds those by loading every gateway
-    platform plugin. The live gateway did that once at startup; a fresh test process does it on its
-    first preview (about 1 s idle, over 10 s while the host builds the iPhone app), which ran into
-    the test client's 10 s timeout. Load them once here, off the clock and in a scratch home, as the
-    gateway would have: each request then costs what it costs in a running Hermes, and the client
-    timeout still catches a request that really hangs."""
+    """A preview lists the delivery targets, and Hermes finds those by loading every gateway platform
+    plugin for the home it runs in. A running gateway does that once, at start, for its one home; each
+    test here has a brand-new home, so every first preview loaded all of them again inside the request
+    (about 0.4 s idle, over 10 s on a Studio at load 40-75: past the test client's timeout, SPK-692 and
+    SPK-702). Ask Hermes once here, off the clock, in a scratch home set up like the tests' (no chat
+    platforms), and answer every test's lookup with that real list: each request then costs what it
+    costs in a running Hermes, and the client timeout still catches one that really hangs."""
     home = tmp_path_factory.mktemp("platforms-home")
     (home / "cron").mkdir()
     sched = S.Schedules(home, None)
-    with contextlib.suppress(S.ScheduleError):
+    _TARGETS.clear()
+    with contextlib.suppress(Exception):
         with sched.scope():
-            sched._targets()
+            from cron.scheduler_delivery import cron_delivery_targets
+            _TARGETS.extend(cron_delivery_targets())
+
+
+@pytest.fixture(autouse=True)
+def platforms_as_loaded_at_start(monkeypatch):
+    try:
+        import cron.scheduler_delivery as delivery
+    except ImportError:
+        return
+    monkeypatch.setattr(delivery, "cron_delivery_targets", lambda: copy.deepcopy(_TARGETS))
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +81,11 @@ def no_provider_side_effects(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(tools, "_notify_provider_jobs_changed_safe", lambda: None)
+    # SPK-702: on create and list Hermes looks for a running gateway by reading every process on the
+    # computer (about 0.6 s on a Mac mini, far more on a Studio running 12 test shards and an iPhone
+    # build). Its answer is about the test machine, not the temp home under test, and Speakeasy never
+    # shows it; answer "couldn't tell", a case Hermes already handles.
+    monkeypatch.setattr(tools, "_gateway_liveness_notice", lambda plural=False: {"gateway_running": None})
 
 
 def get(server, path):
