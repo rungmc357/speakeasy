@@ -280,6 +280,24 @@ struct ConfirmActionBar: View {
                     .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Cancel")
                     .disabled(busy)
                 } else {
+                    #if os(macOS)
+                    // SPK-655 (Mac matches iPhone): the iPhone's solid capsule in the card's action
+                    // colour. AppKit's `.borderedProminent` draws grey whenever the window isn't key
+                    // (and in every snapshot), so the Mac's primary read as a disabled grey bar.
+                    Button { model.runCardAction(taskID: taskID, card: card, action: action) } label: {
+                        HStack {
+                            if busy { ProgressView().controlSize(.small) }
+                            Text(action.label).font(.body.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .foregroundStyle(style.onAction)
+                        .background(Capsule().fill(style.action))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(busy ? 0.6 : 1)
+                    .disabled(busy).accessibilityIdentifier("confirm-approve")
+                    #else
                     Button { model.runCardAction(taskID: taskID, card: card, action: action) } label: {
                         HStack {
                             if busy { ProgressView().controlSize(.small) }
@@ -289,6 +307,7 @@ struct ConfirmActionBar: View {
                     .buttonStyle(.borderedProminent).tint(style.action).foregroundStyle(style.onAction)
                     .buttonBorderShape(style.capsHeaders ? .automatic : .capsule)
                     .disabled(busy).accessibilityIdentifier("confirm-approve")
+                    #endif
                 }
             }
         }
