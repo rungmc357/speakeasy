@@ -885,7 +885,8 @@ struct HistorySessionView: View {
     }
 
     private func workCard(_ work: ReplyWork, job: WorkInfo?) -> some View {
-        ReplyWorkCard(work: work, images: job?.images ?? [], imageIdentity: job?.runID ?? work.id,
+        // SPK-698: the same live line, stop reason and start time as the iPhone's row.
+        ReplyWorkCard(work: ReplyWorkLayout.live(work, job: job), images: job?.images ?? [], imageIdentity: job?.runID ?? work.id,
                       helpers: job?.subagents ?? []) { number in
             guard let run = job?.runID, let live = store.backend as? LiveHistoryBackend else { return nil }
             return try? await live.api.image(runID: run, index: number)

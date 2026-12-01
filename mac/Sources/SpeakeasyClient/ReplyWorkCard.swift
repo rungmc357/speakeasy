@@ -3,9 +3,11 @@ import SpeakeasyCore
 
 /// The same in-place work disclosure on phone, tablet and Mac. Raw evidence is selectable,
 /// not a code-answer block: no Copy action, navigation or progress-by-step-count.
-/// Done, it is one closed "How I did it" row (SPK-309 D2): what it did, the task's times, the
-/// thread's notes ("A helper reported back") and the steps all live inside, so the page reads as
-/// your ask, that row, then the answer. Running, the row is the plain live line.
+/// One closed row per job (SPK-309 D2, SPK-698): the task's times, the thread's notes ("A helper
+/// reported back") and the steps all live inside, so the page reads as your ask, that row, then the
+/// answer. The row says something about THIS job, never a fixed label: running, what it's doing now
+/// and for how long ("Comparing flights on 3 sites · 2 min"); done, what it did and how long it took
+/// ("Flights compared · 4 min"); stopped, why.
 public struct ReplyWorkCard: View {
     public let work: ReplyWork
     public let images: [ImageCard]
@@ -16,7 +18,6 @@ public struct ReplyWorkCard: View {
     public var times: String? = nil
     /// Notes the thread folded in here ("A helper reported back", "Earlier messages were summarized").
     public var notes: [String] = []
-    public static let title = "How I did it"
     @State private var expanded = false
     @State private var open: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -27,9 +28,16 @@ public struct ReplyWorkCard: View {
         self.work = work; self.images = images; self.imageIdentity = imageIdentity; self.loadImage = loadImage; self.helpers = helpers
         self.times = times; self.notes = notes
     }
-    /// The row's words: the live line while it works; "How I did it" once done and answered (a stop
-    /// says what went wrong; work with no answer after it says what it did, never "How I did it").
-    private var heading: String { work.running || work.failed || !work.answered ? work.line : Self.title }
+    /// The row's words (`ReplyWork.headline`), shared by iPhone and Mac.
+    private var heading: String { work.headline }
+    /// Inside, over the steps: what the steps add up to when the row shows the task's own label, else "Steps".
+    private var stepsHeading: String {
+        let plain = ToolCallLog.plainSummary(work.calls)
+        return !work.running && !work.failed && !plain.isEmpty && plain != heading ? plain : "Steps"
+    }
+    private var symbol: String {
+        work.failed ? "exclamationmark.circle" : work.running ? "sparkles" : work.answered ? "checkmark.circle" : "pause.circle"
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -37,20 +45,23 @@ public struct ReplyWorkCard: View {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: work.failed ? "exclamationmark.circle" : work.running ? "sparkles" : "checkmark.circle")
+                    Image(systemName: symbol)
                         .font(.system(size: 18))
-                        .foregroundStyle(work.failed ? Color.orange : Color.accentColor)
+                        .foregroundStyle(work.failed ? Color.orange : work.running || work.answered ? Color.accentColor : Color.secondary)
                     if work.running && !expanded && !typeSize.isAccessibilitySize {
                         // Its live line changes as it works: one fixed-height line crossfading in place,
                         // never a wrap onto the next row or a re-layout of the row (SPK-231 R4, B73-05).
-                        LiveStatusLine(work.line, font: .subheadline.weight(.medium), color: .primary)
+                        LiveStatusLine(heading, font: .subheadline.weight(.medium), color: .primary)
+                            .accessibilityIdentifier("reply-work-line")
                     } else {
                         Text(AgentMarkdown.attributed(heading)).font(.subheadline.weight(.medium))
                             .multilineTextAlignment(.leading)
                             .lineLimit(expanded || typeSize.isAccessibilitySize ? nil : 2)
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("reply-work-line")
                     }
                     Spacer(minLength: 4)
+                    duration
                     Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
                         .rotationEffect(.degrees(expanded ? 180 : 0)).foregroundStyle(.secondary)
                 }
@@ -63,8 +74,8 @@ public struct ReplyWorkCard: View {
             if expanded {
                 Divider().padding(.horizontal, 14)
                 VStack(alignment: .leading, spacing: 12) {
-                    // What it did in plain words (the row itself only says "How I did it"), then its clock.
-                    Text(AgentMarkdown.attributed(work.running || work.failed || !work.answered ? "Steps" : work.line))
+                    // What the steps add up to (when the row shows the task's own label), then its clock.
+                    Text(AgentMarkdown.attributed(stepsHeading))
                         .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("reply-work-steps")
@@ -133,6 +144,23 @@ public struct ReplyWorkCard: View {
         }
         // SPK-492: the same work-panel surface as Home's live panel (one token, one look).
         .background(WorkPanelSurface())
+    }
+
+    /// "2 min": how long it has been going (ticking while it runs) or took. Whole seconds/minutes only,
+    /// in its own fixed slot so the line beside it never re-lays out as the clock moves.
+    @ViewBuilder private var duration: some View {
+        if work.running {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if let text = work.duration(now: context.date) { durationText(text) }
+            }
+        } else if let text = work.duration() {
+            durationText(text)
+        }
+    }
+    private func durationText(_ text: String) -> some View {
+        Text(text).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            .fixedSize().accessibilityIdentifier("reply-work-duration")
+            .accessibilityLabel(work.running ? "Going for \(text)" : "Took \(text)")
     }
 
     private func evidence(_ call: JobActivityItem) -> some View {
