@@ -470,7 +470,7 @@ VIEWS_RULE = (
     "When the answer is something the user would rather see than hear (a place, a route, a flight, a package, "
     "a schedule, a comparison, a list, numbers over time, a recipe, a contact, a draft), also include a JSON array in "
     "a fenced block labeled `speakeasy-views` before DONE/SPOKEN; the app draws each object as a card. Each object has "
-    "a `kind` and only fields you verified. Kinds and their main fields: "
+    "a `kind` and only fields you verified. A card is optional: write the whole answer first (every link the user must tap as a markdown link in it); when you send none, the app picks the card from your answer after you finish, so send one only when your tools gave you data the answer text doesn't carry. Kinds and their main fields: "
     "place {name, category, address, rating, price, open_now, hours_today, url, photo_url, lat, lon}; "
     "places {title, items[{name, category, area (neighborhood), rating, price, distance, open_now, url, photo_url, lat, lon}]}; "
     "route {origin, destination, mode, minutes, distance, leave_by, steps[]}; "

@@ -46,6 +46,7 @@ from . import transcript as transcript_mod
 from . import session_titles
 from . import home_chat as home_chat_mod
 from . import quick as quick_mod
+from .cardpick import GENERIC as GENERIC_CARDS
 from . import view_fast as view_fast_mod
 from . import views as views_mod
 from . import activity as activity_mod
@@ -1616,10 +1617,16 @@ class SidebandWorker:
                 changed = True
             if shape:
                 visual = shape.pop("_visual", None)
-                if any(shape.get(k) for k in ("checks", "shipped", "open", "sections")):
+                card = shape.pop("_card", None)
+                shape.pop("_card_refused", None)
+                if len(report) >= router.SHAPE_MIN_CHARS and any(shape.get(k) for k in ("checks", "shipped", "open", "sections")):
                     changed = self.store.add_shape(idem, shape) or changed
+                if card:
+                    # SPK-646: the card picked now that the work is done replaces the agent's generic
+                    # cards (a complete card of a specific kind from the task's own tools stays).
+                    changed = self._apply_pick(idem, report, request, card) or changed
                 # A picture of the answer's data for agents that didn't draw one (thread tasks never can).
-                if visual and self.store.add_view(idem, visual):
+                if visual and not card and self.store.add_view(idem, visual):
                     changed = True
             if changed:
                 self.publish()
@@ -1627,6 +1634,27 @@ class SidebandWorker:
         task = asyncio.get_running_loop().create_task(run())
         self.dispatch_tasks.add(task)
         task.add_done_callback(self.dispatch_tasks.discard)
+
+    def _apply_pick(self, idem: str, report: str, request: str, card: dict[str, Any] | None) -> bool:
+        """Put the after-answer card on the stored result, through the same checks as any card."""
+        from . import cardpick
+        stored = (self.store.work(idem_key=idem) or {}).get("result") or {}
+        if not card or stored.get("question"):
+            return False
+        family = card.get("_family") or cardpick.family(card)
+        grounded = views_mod.shape([cardpick.public(card)], report, request)
+        if not grounded:
+            return False
+        pick = grounded[0]
+        if family in ("verdict", "event", "action"):
+            pick["_family"] = family
+        before = [v for v in stored.get("views") or [] if isinstance(v, dict)]
+        after = [cardpick.public(v) for v in cardpick.vet(before, report, pick)]
+        if after == before:
+            return False
+        source = "picker" if any(v == cardpick.public(pick) or v.get("kind") == pick.get("kind") and v.get("title") == pick.get("title")
+                                 for v in after) else "agent"
+        return self.store.set_views(idem, after, {"family": family, "source": source})
 
     def _no_names(self, title: str | None) -> str | None:
         """A title without the user's or the assistant's name (the list is the user's own)."""
@@ -7018,8 +7046,13 @@ class SidebandWorker:
             # Long reports get sorted into parts; any answer with numbers in it may also get a picture;
             # every answer gets its outcome headline (not a question: the question is the headline).
             if status == "completed" and result and not result.get("question"):
-                self.shape_result(idem, result["full"], shape=len(result.get("full") or "") >= 400 or (
-                    not result.get("views") and len(re.findall(r"\d", result.get("full") or "")) >= 4))
+                full_text = result.get("full") or ""
+                # SPK-646: any answer that carries data gets its card picked after the work (the same one
+                # side-model call that sorts long reports and writes the headline; never an extra one).
+                self.shape_result(idem, full_text, shape=len(full_text) >= router.SHAPE_MIN_CHARS or (
+                    len(full_text) >= router.CARD_MIN_CHARS and (
+                        len(re.findall(r"\d", full_text)) >= 4 or "https://" in full_text
+                        or any(v.get("kind") in GENERIC_CARDS for v in result.get("views") or []))))
             with self.interaction.lock:
                 wanted = idem in self.show_pending
                 self.show_pending.discard(idem)
