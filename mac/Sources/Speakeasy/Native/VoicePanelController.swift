@@ -487,7 +487,8 @@ final class VoicePanelController {
         if MacNowPresentation.shared.enabled {
             guard MacNowLayout.floats(nowSupported: true,
                                       callOpen: model.state.connection.isOpen && !model.state.workOnly,
-                                      homeFrontmost: MacNowPresentation.shared.homeFrontmost) else {
+                                      homeFrontmost: MacNowPresentation.shared.homeFrontmost,
+                                      expanded: MacNowPresentation.shared.callExpanded) else {
                 hide(); return
             }
         }

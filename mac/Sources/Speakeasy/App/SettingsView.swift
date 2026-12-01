@@ -221,7 +221,7 @@ private struct GeneralSettings: View {
                 Toggle(isOn: Binding(get: { UserDefaults.standard.bool(forKey: Prefs.showInDock) },
                                      set: { UserDefaults.standard.set($0, forKey: Prefs.showInDock) })) {
                     Text("Show in Dock")
-                    Text("Off: Speakeasy lives only in the menu bar.")
+                    Text("Off: Speakeasy lives in its menu bar icon. Its menus come back while one of its windows is open.")
                 }
             }
             Section {

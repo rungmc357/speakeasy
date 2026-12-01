@@ -2,22 +2,92 @@
 
 Speakeasy has two parts that update separately: the **Mac app** (updates through Check for Updates) and the **Hermes plugin** (updates when you run `hermes plugins update speakeasy`; the running plugin then loads the new version without a gateway restart). Each entry says which one it came with.
 
-## Plugin 0.3.64 · iPhone build 99: drafts that stay put, Undo you can reach
+From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
-- **Unsent words stay in the box.** What you've typed in Home's box, any chat's box, New chat's box or the call's box is still there after you close the app, it's quit, or it updates; it clears when you send. *(iPhone build 99)*
-- **Saved calls open on older plugins.** With plugin 0.3.46 or earlier, opening a saved call shows that call's conversation instead of saying it's no longer saved; when a call really can't load, it says "Couldn't load this call. Try again." *(iPhone build 99)*
-- **Undo you can reach.** Each pending Delete or Approve keeps its own full-size Undo that VoiceOver can reach; a second one no longer takes away the first one's Undo; a pending action still goes through if you leave the app; anything that spends money asks first. *(iPhone build 99)*
-- **Checks for the largest text on a small iPhone** now scroll a card's buttons clear of the message box before tapping them (no change to what you see). *(iPhone build 99)*
-- **Scheduled jobs keep their conversations after a Hermes update.** Scheduled-job runs stay linked to their conversation on Hermes 0.23.5. *(plugin 0.3.64)*
+## Build 101 · list rows show their names again
+iPhone build 101. Works with plugin 0.3.64 and Mac app 0.3.26.
+
+### You'll notice
+- **Clearer help if the app closes as you open it.** The tester notes now say to send TestFlight feedback right away and where the iPhone keeps the crash report (Settings → Privacy & Security → Analytics & Improvements → Analytics Data). Share diagnostics is still there for crashes while you're using the app.
+
+### Fixed
+- **List rows with a short label in front show their name.** A row like "#42 Add dark mode" in a list card showed a line of code instead of its name; it reads normally again.
+
+### Under the hood
+- The full-answer check on a small iPhone at the largest text scrolls its button clear of the message box before tapping it.
+
+### Removed
+- Nothing.
+
+## Build 100 · the whole answer on the job page
+iPhone build 100. Works with plugin 0.3.64 and Mac app 0.3.26.
+
+### You'll notice
+- **Opening a job shows its whole answer.** The job page shows the full written answer, not only its headline and key points.
+
+### Fixed
+- Nothing beyond the above.
+
+### Under the hood
+- Three outdated screen checks now follow how Home works today (a left swipe on a row with nothing to dismiss turns to Work; replies start their drag below the title).
+- The checks that attach a video put a short made-up clip in the test iPhone's Photos first, so they work on a fresh test device.
+- A plugin check that waits for a job's live line no longer fails now and then on a busy computer.
+
+### Removed
+- Nothing.
+
+## Build 99 · drafts that stay put, Undo you can reach
+iPhone build 99 with plugin 0.3.64. No Mac app change.
+
+### You'll notice
+- **Unsent words stay in the box.** What you've typed in Home's box, any chat's box, New chat's box or the call's box is still there after you close the app, it's quit, or it updates; it clears when you send.
 - **Home stays quick when your computer is busy.** A Home refresh with nothing new writes nothing, and Home answers with what it last had instead of stalling while the computer is under load. *(plugin 0.3.64)*
 
-## Plugin 0.3.63 · Mac app 0.3.26 · iPhone build 98: steps you can read, a message box that fits
+### Fixed
+- **Saved calls open on older plugins.** With plugin 0.3.46 or earlier, opening a saved call shows that call's conversation instead of saying it's no longer saved; when a call really can't load, it says "Couldn't load this call. Try again."
+- **Undo you can reach.** Each pending Delete or Approve keeps its own full-size Undo that VoiceOver can reach; a second one no longer takes away the first one's Undo; a pending action still goes through if you leave the app; anything that spends money asks first.
+- **Scheduled jobs keep their conversations after a Hermes update.** Scheduled-job runs stay linked to their conversation on Hermes 0.23.5. *(plugin 0.3.64)*
 
-- **The opened status pill tells you more.** Opening a running job's status on Home names the job instead of repeating the line you just tapped, and shows the newest step's note under the current step. *(plugin 0.3.63, iPhone build 98 and Mac app 0.3.26)*
-- **Calls show what each job is doing.** On a call, every running job in the strip shows its current step under its title, in the same words as the Work page, on one line. *(iPhone build 98)*
-- **The message box keeps + and Send inside at the largest text.** With a draft three lines long, the box's outline grows with it, so + and Send stay inside and stay tappable. *(iPhone build 98)*
-- **Attach choices fit on a small iPhone.** At the largest text on an iPhone SE, the attach pop-up fits whole on Home, in an opened chat and on a call. *(iPhone build 98)*
-- **A smaller chevron beside the Home title.** It sits one text size below the title, still centred on it. *(iPhone build 98)*
+### Under the hood
+- Checks for the largest text on a small iPhone scroll a card's buttons clear of the message box before tapping them.
+- A new check, run against a real Hermes, that updating Hermes keeps scheduled-job history working.
+
+### Removed
+- Nothing.
+
+## Build 98 · steps you can read, a message box that fits
+iPhone build 98 with plugin 0.3.63 and Mac app 0.3.26.
+
+### You'll notice
+- **The opened status pill tells you more.** Opening a running job's status on Home names the job instead of repeating the line you just tapped, and shows the newest step's note under the current step. *(plugin 0.3.63, iPhone and Mac)*
+- **Calls show what each job is doing.** On a call, every running job in the strip shows its current step under its title, in the same words as the Work page, on one line.
+- **A smaller chevron beside the Home title.** It sits one text size below the title, still centred on it.
+
+### Fixed
+- **The message box keeps + and Send inside at the largest text.** With a draft three lines long, the box's outline grows with it, so + and Send stay inside and stay tappable.
+- **Attach choices fit on a small iPhone.** At the largest text on an iPhone SE, the attach pop-up fits whole on Home, in an opened chat and on a call.
+
+### Under the hood
+- A step's note on Home comes from the job's own progress note or helper, never from the text of a command it ran.
+
+### Removed
+- Nothing.
+
+## Build 97 · attach without losing the keyboard
+iPhone build 97. No plugin or Mac app change (plugin 0.3.62). The first build to reach public testers since 95, so it also brings them build 96's fixes.
+
+### You'll notice
+- **Attaching keeps the keyboard up.** Tapping + opens the choices in a small pop-up, the keyboard stays where it is and the + doesn't move.
+
+### Fixed
+- **A decision and the widget under it both show.** On larger iPhones like the 17 Pro, a decision with a widget under it shows both again, as in build 95.
+- **Queued messages keep their buttons at the largest text.** On an iPhone SE, a message waiting behind a running task keeps Steer and Remove in view above the keyboard; its words shorten instead.
+
+### Under the hood
+- The attachment checks let the Files picker settle before closing it.
+
+### Removed
+- Nothing.
 
 ## Mac app 0.3.25 · iPhone build 96: readable "As of" times, steadier Home widgets
 
