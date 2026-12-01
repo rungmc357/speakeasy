@@ -1652,7 +1652,7 @@ struct WorkDetailView: View {
                     }
                     if let views = info?.views, !views.isEmpty {
                         VStack(spacing: 8) {
-                            ForEach(views) { card in ViewCardView(card) }
+                            ForEach(views) { card in ViewCardView(card).modifier(CardCopyMenu(card: card)) }
                                 .environment(\.questionActions, model.questionActions(for: model.selectedTask?.id ?? ""))
                         }
                     }

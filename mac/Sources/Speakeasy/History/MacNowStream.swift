@@ -209,7 +209,7 @@ private struct MacHomeWorkAnswer: View {
                         try? await now.api()?.image(runID: run, index: number)
                     }
                 }
-                ForEach(info.views.filter { $0.kind != "question" }) { ViewCardView($0) }
+                ForEach(info.views.filter { $0.kind != "question" }) { ViewCardView($0).modifier(CardCopyMenu(card: $0)) }
                 if let full = info.result?.full { Text(AgentMarkdown.attributed(full)).textSelection(.enabled) }
             } else if failed {
                 Button("Couldn't load the answer. Try again") { Task { await load() } }
