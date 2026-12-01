@@ -146,7 +146,7 @@ struct HistoryRootView: View {
                              earlier: sidebar ? nil : $earlierOpen)
                     .frame(width: fills ? nil : sidebar ? 420 : MacNowLayout.nowWidth(windowWidth: width))
                     .frame(maxWidth: fills ? .infinity : nil)
-                    .background(HistoryLook.sidebar.opacity(0.5))
+                    .clipped()   // Home draws its own gradient (Mac matches iPhone)
                 if !fills { divider }
             }
             if !fills {

@@ -62,6 +62,13 @@ enum NowMacShots {
                                    size: NSSize(width: 760, height: 560), path: "\(dir)/home-narrow-only-\(appearance).png")
                     try await shot(HistoryRootView(store: store, voice: voice),
                                    size: NSSize(width: 1400, height: 700), path: "\(dir)/home-wide-\(appearance).png")
+                    // Mac matches iPhone: on a call, the call's running jobs are rows in ONE strip (SPK-553 B).
+                    now.demo = callWorkHome()
+                    await now.refresh()
+                    try await shot(MacNowColumn(now: now, store: homeOnly, voice: voice),
+                                   size: NSSize(width: 460, height: 900), path: "\(dir)/home-call-work-\(appearance).png")
+                    now.demo = snapshotHome()
+                    await now.refresh()
                     // SPK-198: off a call, Home's composer with the round call button.
                     let idleVoice = VoicePanelModel()
                     let composer = MacHomeComposerModel.shared
@@ -218,6 +225,30 @@ enum NowMacShots {
         home.stream = stream
         now.demo = home
         await now.refresh()
+    }
+
+    /// A call that started three jobs (one gone quiet) and asked one question; invented data.
+    private static func callWorkHome() -> NowHome {
+        var home = snapshotHome()
+        let now = Date()
+        func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
+        var extra = [
+            NowItem(id: "s:s_city", kind: .working, sessionID: "s_city", title: "Saturday in the city",
+                    line: "Finding lunch within a short walk", startedAt: ago(4)),
+            NowItem(id: "s:s_bed", kind: .working, sessionID: "s_bed", title: "Raised-bed plan",
+                    line: "No new steps · 7 min", startedAt: ago(22), idleSeconds: 7 * 60),
+        ]
+        extra[1].steps = [NowStep(text: "Drawing the layout", kind: "tool")]
+        home.items += extra
+        home.items = home.items.map { var i = $0; i.onCurrentCall = true; return i }
+        home.call = NowCall(interactionID: "demo-call", startedAt: ago(3))
+        var entries = home.stream?.entries ?? []
+        for item in extra {
+            entries.append(NowStream.Entry(id: "a:" + item.id, kind: .ask, at: item.startedAt ?? now, text: item.title, itemID: item.id))
+            entries.append(NowStream.Entry(id: "c:" + item.id, kind: .card, at: item.startedAt ?? now, itemID: item.id))
+        }
+        home.stream = NowStream(entries: entries, needsYou: home.stream?.needsYou ?? [])
+        return home
     }
 
     private static func snapshotHome() -> NowHome {

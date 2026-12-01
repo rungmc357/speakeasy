@@ -30,6 +30,16 @@ public enum CardType {
     public static func size(_ base: CGFloat, at type: DynamicTypeSize) -> CGFloat {
         (base * factor(type)).rounded(.toNearestOrAwayFromZero)
     }
+
+    /// The card body font at `type`. Keeps the designed fractional sizes (12.5, 11.5) exact at Large.
+    public static func font(_ base: CGFloat, weight: Font.Weight? = nil, design: Font.Design? = nil,
+                            digits: Bool = false, italic: Bool = false, at type: DynamicTypeSize) -> Font {
+        let scaled = type == .large ? base : size(base, at: type)
+        var font = Font.system(size: scaled, weight: weight, design: design)
+        if digits { font = font.monospacedDigit() }
+        if italic { font = font.italic() }
+        return font
+    }
 }
 
 struct CardFontModifier: ViewModifier {
@@ -41,12 +51,7 @@ struct CardFontModifier: ViewModifier {
     let italic: Bool
 
     func body(content: Content) -> some View {
-        // Keep the designed fractional sizes (12.5, 11.5) exact at Large.
-        let scaled = type == .large ? size : CardType.size(size, at: type)
-        var font = Font.system(size: scaled, weight: weight, design: design)
-        if digits { font = font.monospacedDigit() }
-        if italic { font = font.italic() }
-        return content.font(font)
+        content.font(CardType.font(size, weight: weight, design: design, digits: digits, italic: italic, at: type))
     }
 }
 
@@ -55,5 +60,15 @@ public extension View {
     func cardFont(_ size: CGFloat, weight: Font.Weight? = nil, design: Font.Design? = nil,
                   digits: Bool = false, italic: Bool = false) -> some View {
         modifier(CardFontModifier(size: size, weight: weight, design: design, digits: digits, italic: italic))
+    }
+}
+
+public extension Text {
+    /// The same card font for a `Text` that must stay a `Text` so it can join another one in a single
+    /// text. The view-returning `cardFont` interpolated into a `Text` prints its type instead
+    /// ("ModifiedContent<Text, CardFontModifier>…", SPK-637); the caller reads `dynamicTypeSize`.
+    func cardFont(_ size: CGFloat, weight: Font.Weight? = nil, design: Font.Design? = nil,
+                  digits: Bool = false, italic: Bool = false, at type: DynamicTypeSize) -> Text {
+        font(CardType.font(size, weight: weight, design: design, digits: digits, italic: italic, at: type))
     }
 }

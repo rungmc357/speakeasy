@@ -58,13 +58,13 @@ public struct NowWorkStrip: View {
                     if let pill {
                         // One line at any volume: the counts, never a cut-off title.
                         HStack(spacing: 8) {
-                            Text(pill).fixedSize().foregroundStyle(needs > 0 ? Color.accentColor : Color.primary)
+                            Text(pill).fixedSize().foregroundStyle(needs > 0 ? NowWorkRow.needsInk : Color.primary)
                             Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
                         }
                     }
                     HStack(spacing: 8) {
                         Text(running > 0 ? "\(running) running" : "Work").fixedSize()
-                        if needs > 0 { Text("· \(needs) needs you").foregroundStyle(Color.accentColor).fixedSize() }
+                        if needs > 0 { Text("· \(needs) needs you").foregroundStyle(NowWorkRow.needsInk).fixedSize() }
                         Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 2) {
@@ -73,7 +73,7 @@ public struct NowWorkStrip: View {
                             Spacer(minLength: 0)
                             Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
                         }
-                        if needs > 0 { Text("\(needs) needs you").foregroundStyle(Color.accentColor).fixedSize(horizontal: false, vertical: true) }
+                        if needs > 0 { Text("\(needs) needs you").foregroundStyle(NowWorkRow.needsInk).fixedSize(horizontal: false, vertical: true) }
                     }.padding(.vertical, 6)
                 }
                 .font(.footnote.weight(.semibold)).padding(.horizontal, 16).frame(minHeight: 36)
@@ -167,6 +167,13 @@ public struct NowWorkRow: View {
     /// drop-down the bare hierarchical style rendered fully transparent on iOS 27 (status lines,
     /// state words and section titles vanished), while an opacity-derived colour drew.
     public static let quietInk = Color.primary.opacity(0.58)
+    /// What needs you: brass, as on the iPhone (Mac matches iPhone). The Mac app has no accent asset, so
+    /// `Color.accentColor` there was the system blue; the iPhone keeps its own accent.
+    #if os(macOS)
+    public static let needsInk = HomeAccent.brass
+    #else
+    public static let needsInk = Color.accentColor
+    #endif
     public let title: String
     public let line: String
     public let state: String
@@ -232,7 +239,7 @@ public struct NowWorkRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(state).font(.footnote.weight(tone == .needs ? .semibold : .regular))
-                .foregroundStyle(tone == .needs ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(NowWorkRow.quietInk))
+                .foregroundStyle(tone == .needs ? AnyShapeStyle(NowWorkRow.needsInk) : AnyShapeStyle(NowWorkRow.quietInk))
                 .lineLimit(1).fixedSize()
         }
         .padding(.vertical, 8)
@@ -243,7 +250,7 @@ public struct NowWorkRow: View {
     @ViewBuilder private var tile: some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         let glyph = Image(systemName: symbol).font(.footnote.weight(.medium))
-            .foregroundStyle(tone == .needs ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(NowWorkRow.quietInk))
+            .foregroundStyle(tone == .needs ? AnyShapeStyle(NowWorkRow.needsInk) : AnyShapeStyle(NowWorkRow.quietInk))
         Group {
             if let image, let url = URL(string: image) {
                 AsyncImage(url: url) { phase in
@@ -381,7 +388,7 @@ public struct NowWorkAllList: View {
             ForEach(NowWorkSections(items: items, background: background).sections) { section in
                 HStack {
                     Text(section.title).font(.footnote.weight(.semibold))
-                        .foregroundStyle(section.title == "Needs you" ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(NowWorkRow.quietInk))
+                        .foregroundStyle(section.title == "Needs you" ? AnyShapeStyle(NowWorkRow.needsInk) : AnyShapeStyle(NowWorkRow.quietInk))
                     Spacer()
                     Text("\(section.count)").font(.footnote).foregroundStyle(Color.secondary.opacity(0.7))
                 }

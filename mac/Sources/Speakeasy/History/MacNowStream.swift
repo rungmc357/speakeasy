@@ -13,6 +13,11 @@ struct MacNowThread: View {
     var body: some View {
         let scoped = now.home?.call == nil ? now.visible : now.visible.filter(\.onCurrentCall)
         let byID = Dictionary(scoped.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Mac matches iPhone (SPK-553 direction B): on a call, every running job is a row in ONE
+        // strip, drawn where the first of them sits in the thread, instead of a card per job.
+        let running = now.home?.call == nil ? [] : scoped.filter { $0.kind == .working && !$0.id.hasPrefix("pending:") }
+        let runningIDs = Set(running.map(\.id))
+        let stripAt = stream.entries.first { $0.kind == .card && $0.resultID == nil && runningIDs.contains($0.itemID ?? "") }?.id
         ForEach(stream.entries) { entry in
             switch entry.kind {
             case .result:
@@ -36,6 +41,11 @@ struct MacNowThread: View {
                     if let result = entry.resultID {
                         // Done: its email is further down; a tap goes there.
                         card(item) { onJump(result) }
+                    } else if runningIDs.contains(id) {
+                        if entry.id == stripAt {
+                            HomeRunningRows(items: running) { job in if let sid = job.sessionID { store.open(sid) } }
+                                .id(entry.id)
+                        }
                     } else {
                         card(item)
                     }
