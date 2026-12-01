@@ -418,7 +418,9 @@ struct HistoryRow: View {
                     // The phone's order (SPK-263): the title, then one quiet line of state · where ·
                     // when, then the last words.
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(session.title).font(.system(size: 12.5, weight: session.unread ? .semibold : .medium)).lineLimit(2)
+                        // SPK-642: a Telegram/Discord chat leads with where it lives; its topic goes below.
+                        Text(session.rowTitle).font(.system(size: 12.5, weight: session.unread ? .semibold : .medium))
+                            .lineLimit(session.place != nil ? 1 : 2)
                             .fixedSize(horizontal: false, vertical: true)
                             .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.92))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -428,6 +430,10 @@ struct HistoryRow: View {
                                 .accessibilityLabel("Archived")
                         }
                     }
+                    if let topic = session.topicLine {
+                        Text(topic).font(.system(size: 11.5, weight: .regular)).foregroundStyle(Color.primary.opacity(0.72))
+                            .lineLimit(1).accessibilityIdentifier("history-row-topic")
+                    }
                     HStack(spacing: 4) {
                         if session.state == .needsYou { NeedsYouMark(font: .system(size: 10, weight: .semibold)); dot }
                         else if session.state == .running { tag("Working", .secondary); dot }
@@ -435,7 +441,7 @@ struct HistoryRow: View {
                             Text(agent.name).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
                             dot
                         }
-                        Text(session.sourceLabel).font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary).lineLimit(1)
+                        Text(session.whereLabel).font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary).lineLimit(1)
                         dot
                         Text(HistoryLook.short(session.lastActivity, now: now)).font(.system(size: 10, weight: .medium).monospacedDigit())
                             .foregroundStyle(.tertiary).fixedSize()
@@ -456,7 +462,7 @@ struct HistoryRow: View {
         .padding(.horizontal, 6)
         .onHover { hover = $0 }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(session.title), \(HistoryLook.word(session.state))")
+        .accessibilityLabel([session.rowTitle, session.topicLine, HistoryLook.word(session.state)].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier("history-row-\(session.id)")
     }
@@ -767,7 +773,7 @@ struct HistorySessionView: View {
                 LiveDot(color: Live.tint(mood), size: 6, active: mood.isLive)
                 Text(HistoryLook.word(c.state).uppercased()).tracking(1.0)
                 Text("·").foregroundStyle(.secondary)
-                Text(c.sourceLabel.uppercased()).tracking(0.6).lineLimit(1).foregroundStyle(Color.primary.opacity(0.55))
+                Text((c.place?.detail ?? c.sourceLabel).uppercased()).tracking(0.6).lineLimit(1).foregroundStyle(Color.primary.opacity(0.55))
                 if let started = HistoryLook.long(c.entries.first?.at, now: store.now) {
                     Text("·").foregroundStyle(.secondary)
                     Text(started.uppercased()).tracking(0.6).foregroundStyle(Color.primary.opacity(0.55))
@@ -775,7 +781,12 @@ struct HistorySessionView: View {
             }
             .font(.system(size: 10.5, weight: .bold))
             .foregroundStyle(Live.tint(mood))
-            Text(c.card?.heading ?? c.title).font(.system(size: 24, weight: .bold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            // SPK-642: a Telegram/Discord chat's place leads; the session's topic sits under it.
+            Text(c.card?.heading ?? c.place?.name ?? c.title).font(.system(size: 24, weight: .bold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if c.card == nil, let topic = c.place?.topic(c.title) {
+                Text(topic).font(.system(size: 15, weight: .medium)).foregroundStyle(Color.primary.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             if let live = c.live, !c.jobs.contains(where: { !["completed", "failed", "cancelled"].contains($0.status) }) {
                 HistoryLiveLine(live: live).padding(.top, 2)
             }

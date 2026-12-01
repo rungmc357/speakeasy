@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from . import activity as A
+from . import places as PL
 from . import sqlbudget
 
 logger = logging.getLogger(__name__)
@@ -1277,6 +1278,7 @@ def _list_sessions(state_db: Path, *, _retry: bool = False, cursor: str | None =
             kind_where, kind_params = list(where), list(params)
             if q.strip():
                 hits, _ = _search_ids(db, q)
+                _place_hits(state_db, db, q, hits)
                 tips = {fold.get(t, t) for t in _tips(db, set(hits)).values()}
                 kind_where.append(f"s.id IN ({','.join('?' * len(tips))})" if tips else "1=0")
                 kind_params += sorted(tips)
@@ -1321,6 +1323,7 @@ def _list_sessions(state_db: Path, *, _retry: bool = False, cursor: str | None =
         search_kind = None
         if q.strip():
             hits, used_fts = _search_ids(db, q)
+            _place_hits(state_db, db, q, hits)   # SPK-642: "life admin" finds the chats in that topic
             search_kind = "fts" if used_fts else "like"
             tips = _tips(db, set(hits))
             tips = {sid: fold.get(tip, tip) for sid, tip in tips.items()}  # a linked task's hit is its chat's
@@ -1359,6 +1362,7 @@ def _list_sessions(state_db: Path, *, _retry: bool = False, cursor: str | None =
         more = len(rows) > limit
         out = []
         tail = rows[limit - 1] if more else None
+        where_at = _places(state_db, db) if any(r["source"] in PL.PLATFORMS for r in rows[:limit]) else None
         if tail is not None and tail["pin"]:
             # The page ended inside the pinned rows: the next page starts at the newest unpinned row.
             tail = {"last": 1e18, "id": "~"}
@@ -1379,6 +1383,8 @@ def _list_sessions(state_db: Path, *, _retry: bool = False, cursor: str | None =
             }
             if automated_row:
                 entry["automated"] = True
+            if not speakeasy and where_at is not None:
+                with_place(entry, where_at.get(sid))
             mark = marked.get(sid) or {}
             if row["pin"]:
                 entry["pinned"] = True
@@ -1404,6 +1410,45 @@ def _list_sessions(state_db: Path, *, _retry: bool = False, cursor: str | None =
             raise _Busy() from exc
         logger.warning("speakeasy: history list failed (%s)", _sqlite_why(exc))
         raise HistoryError(502, "I couldn't read the Hermes history.") from None
+    finally:
+        db.close()
+
+
+def _places(state_db: Path, db: sqlite3.Connection) -> PL.Index | None:
+    try:
+        return PL.index(state_db, db=db)
+    except Exception:  # noqa: BLE001 - no place names never breaks the list
+        logger.debug("speakeasy: chat places unavailable", exc_info=True)
+        return None
+
+
+def _place_hits(state_db: Path, db: sqlite3.Connection, q: str, hits: dict[str, str]) -> None:
+    where_at = _places(state_db, db)
+    for sid in where_at.matching(q) if where_at is not None else ():
+        hits.setdefault(sid, "")
+
+
+def with_place(entry: dict[str, Any], place: PL.Place | dict[str, Any] | None) -> dict[str, Any]:
+    """SPK-642: a Telegram/Discord chat's place on a chats-API entry: ``platform``, ``place_detail`` and,
+    when the chat has a name of its own, ``place_name`` (rows lead with it; ``title`` becomes the small
+    line). ``source_label`` names the place too, for older apps: "Telegram · Life admin"."""
+    if not place:
+        return entry
+    fields = place.fields() if isinstance(place, PL.Place) else dict(place)
+    entry.update(fields)
+    if fields.get("place_name"):
+        entry["source_label"] = _one_line(PL.place_line(fields) or "", 60)
+    return entry
+
+
+def place_of_session(state_db: Path, session_id: str) -> PL.Place | None:
+    """The place of one session (its chat's newest name), or None."""
+    db = _open(state_db)
+    if db is None:
+        return None
+    try:
+        where_at = _places(state_db, db)
+        return where_at.get(session_id) if where_at is not None else None
     finally:
         db.close()
 
@@ -1515,6 +1560,10 @@ def session_meta(state_db: Path, session_id: str) -> dict[str, Any] | None:
             result["model_provider"] = clean(billed[0], 80) if billed and isinstance(billed[0], str) else None
         effort = config_value.get("reasoning_effort")
         result["model_reasoning"] = effort if effort in {"none", "minimal", "low", "medium", "high", "xhigh", "max"} else None
+        if result.get("source") in PL.PLATFORMS:   # SPK-642: the channel / thread / topic it lives in
+            where_at = _places(state_db, db)
+            found = where_at.get(tip) if where_at is not None else None
+            result["place"] = found.fields() if found is not None else None
         return result
     except sqlite3.Error:
         return None
