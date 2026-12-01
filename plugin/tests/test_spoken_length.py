@@ -75,7 +75,9 @@ def test_the_call_prompt_sets_length_by_content_not_by_a_phrase():
     rules = (PLUGIN / "prompt" / "rules.md").read_text()
     personality = rules.split("\n# ", 1)[0]
     assert "Let the content set how long you talk, without waiting to be asked" in personality
-    assert "before going past about a minute, pause and check in briefly" in personality
+    assert "checking in briefly before going past about a minute" in personality
+    assert "summarize the reviews" in personality and "6:40, gate B12." in personality
+    assert personality.count('": ') >= 4                    # contrasting examples, short and long
     assert "one to three sentences" not in personality
     assert "rest of the call" not in personality and "too short" not in personality
     # the safety limits stay

@@ -36,8 +36,8 @@ CONFIRM_RULE = (
 
 PROMPT_DIR = Path(__file__).parent
 # ~12,500 tokens at ~4 chars/token (+1000 for SPK-561's plain-outcomes rule, so a full listening room
-# still fits beside the largest brief).
-MAX_INSTRUCTION_CHARS = 50_000
+# still fits beside the largest brief; +1000 on 12-01 for the spoken-length rule and SPK-697's read-back line).
+MAX_INSTRUCTION_CHARS = 51_000
 MAX_BRIEF_CHARS = 10_000
 RESULT_BACKGROUND_CHARS = 1900  # live-call appends over 2,000 characters are dropped
 
