@@ -10,9 +10,17 @@ struct SpeakeasyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
+        // SwiftUI needs a scene; Settings itself is an app-owned window (SettingsWindow.swift),
+        // because macOS 14+ won't open this scene from code. The app menu's Settings… (⌘,) opens
+        // that window, and anything that still reaches this scene is redirected to it.
         Settings {
-            SettingsView()
-                .environmentObject(AppModel.shared)
+            SettingsSceneRedirect()
+        }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { AppModel.shared.showSettings() }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
         }
     }
 }
@@ -163,6 +171,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         registerCallHotKey(app.callShortcut)
         observeModel()
 
+        if let i = args.firstIndex(of: "--settings-open-smoke"), i + 1 < args.count {
+            runSettingsOpenSmoke(dir: args[i + 1]); return
+        }
         if let link = pendingLink { pendingLink = nil; handlePairURL(link) }
         else if !app.isPaired || !UserDefaults.standard.bool(forKey: Prefs.onboardingDone) { showOnboarding() }
         Task { await app.refresh() }
@@ -392,7 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func configureIdle() {
         let continuity = IdleContinuity(config: app.config)
         continuity.onOpenWork = { [weak self] in self?.showRecentWork() }
-        continuity.onOpenSettings = { [weak self] in self?.openSettings() }
+        continuity.onOpenSettings = { [weak self] tab in self?.app.showSettings(tab) }
         continuity.onResume = { [weak self] in
             guard let self, self.native.isPaused else { self?.showRecentWork(); return }
             self.togglePause()
@@ -475,8 +486,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func openSettings() {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        app.showSettings()
+    }
+
+    /// SettingsOpenSmoke through this app's real wiring: the same menu items, notification handler,
+    /// Setup check button and call-problem fixes a user clicks.
+    private func runSettingsOpenSmoke(dir: String) {
+        let check = SetupCheckWindowController(app: app, backend: .demo(SettingsOpenSmoke.setupCheck))
+        let entries: [SettingsOpenSmoke.Entry] = [
+            .init(name: "menu-bar-settings", tab: nil) { [weak self] in
+                guard let menu = self?.statusMenu, let index = menu.items.firstIndex(where: { $0.title == "Settings…" })
+                else { print("no menu bar Settings… item"); return }
+                menu.performActionForItem(at: index)
+            },
+            .init(name: "app-menu-command-comma", tab: nil) { [weak self] in
+                guard let (menu, index) = self?.settingsItem(NSApp.mainMenu, key: ",") else { print("no ⌘, item in the app menu"); return }
+                print("app menu item: \(menu.items[index].title)")
+                menu.performActionForItem(at: index)
+            },
+            .init(name: "plugin-update-notification", tab: .about, hideFirst: true) { [weak self] in
+                self?.idle?.handleClick(category: IdleContinuity.pluginUpdateCategory)
+            },
+            .init(name: "setup-check-fix", tab: .delivery) {
+                check.show()
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if !SettingsOpenSmoke.pressSetupFix(check.shownWindow, row: "delivery") { print("setup check fix not pressed") }
+            },
+            .init(name: "call-problem-choose-voice", tab: .voice) { [weak self] in
+                self?.native.fixProblem(.chooseVoice)
+            },
+            .init(name: "panel-screen-set-up", tab: .general) { [weak self] in
+                self?.native.model.onOpenScreenSettings()
+            },
+        ]
+        SettingsOpenSmoke.run(dir: dir, entries: entries)
+    }
+
+    private func settingsItem(_ menu: NSMenu?, key: String) -> (NSMenu, Int)? {
+        guard let menu else { return nil }
+        for (index, item) in menu.items.enumerated() {
+            if item.keyEquivalent == key && item.keyEquivalentModifierMask == .command && item.action != nil { return (menu, index) }
+            if let found = settingsItem(item.submenu, key: key) { return found }
+        }
+        return nil
     }
 
     // MARK: Menu bar

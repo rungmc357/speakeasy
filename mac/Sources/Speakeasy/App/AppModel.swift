@@ -584,11 +584,10 @@ final class AppModel: ObservableObject {
 
     // MARK: Screen Recording ("Look at this")
 
-    /// Settings, at `tab` (nil: wherever it was).
+    /// Settings, at `tab` (nil: wherever it was), in front. Every "Open Settings" goes through here
+    /// (SettingsWindow.swift; macOS 14+ ignores the old `showSettingsWindow:` action, SPK-643).
     func showSettings(_ tab: SettingsTab? = nil) {
-        if let tab { settingsTab = tab }
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        SettingsWindowController.shared.open(tab)
     }
 
     /// Settings › General › Screen › Allow: macOS's own prompt, at most once per launch. A grant

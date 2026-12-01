@@ -4,28 +4,64 @@ import SpeakeasyCore
 import SpeakeasyClient
 import SwiftUI
 
-/// Settings window. Server-side values load from and save to `/voice/settings`;
-/// client values live in UserDefaults (`@AppStorage`).
-struct SettingsView: View {
-    @EnvironmentObject var app: AppModel
+/// The Settings window's pages (SettingsWindow.swift hosts them in a toolbar-tab window). Server-side
+/// values load from and save to `/voice/settings`; client values live in UserDefaults (`@AppStorage`).
+enum SettingsPages {
+    /// Wide enough for every toolbar tab (11 with Approvals) without an overflow chevron.
+    static let size = NSSize(width: 800, height: 470)
 
-    var body: some View {
-        TabView(selection: $app.settingsTab) {
-            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
-            ShortcutSettings().tabItem { Label("Shortcuts", systemImage: "keyboard") }.tag(SettingsTab.shortcuts)
-            VoiceSettings().tabItem { Label("Voice", systemImage: "waveform") }.tag(SettingsTab.voice)
-            BriefSettings().tabItem { Label("Voice brief", systemImage: "text.quote") }.tag(SettingsTab.brief)
-            BehaviorSettings().tabItem { Label("Behavior", systemImage: "slider.horizontal.3") }.tag(SettingsTab.behavior)
-            DeliverySettings().tabItem { Label("Delivery", systemImage: "paperplane") }.tag(SettingsTab.delivery)
-            if app.status?.capabilities?.approvalRules == true {
-                ApprovalSettings().tabItem { Label("Approvals", systemImage: "checkmark.shield") }.tag(SettingsTab.approvals)
-            }
-            HomeSettings().tabItem { Label("Home", systemImage: "house") }.tag(SettingsTab.home)
-            ConnectionSettings().tabItem { Label("Connection", systemImage: "network") }.tag(SettingsTab.connection)
-            AboutSettings().tabItem { Label("About", systemImage: "info.circle") }.tag(SettingsTab.about)
+    /// Toolbar order. Approvals shows only on servers with approval rules.
+    static func tabs(approvals: Bool) -> [SettingsTab] {
+        [.general, .shortcuts, .voice, .brief, .behavior, .delivery] + (approvals ? [.approvals] : [])
+            + [.home, .connection, .about]
+    }
+
+    static func title(_ tab: SettingsTab) -> String {
+        switch tab {
+        case .general: return "General"
+        case .shortcuts: return "Shortcuts"
+        case .voice: return "Voice"
+        case .brief: return "Voice brief"
+        case .behavior: return "Behavior"
+        case .delivery: return "Delivery"
+        case .approvals: return "Approvals"
+        case .home: return "Home"
+        case .connection: return "Connection"
+        case .about: return "About"
         }
-        .frame(width: 560, height: 470)
-        .task { await app.refresh() }
+    }
+
+    static func symbol(_ tab: SettingsTab) -> String {
+        switch tab {
+        case .general: return "gearshape"
+        case .shortcuts: return "keyboard"
+        case .voice: return "waveform"
+        case .brief: return "text.quote"
+        case .behavior: return "slider.horizontal.3"
+        case .delivery: return "paperplane"
+        case .approvals: return "checkmark.shield"
+        case .home: return "house"
+        case .connection: return "network"
+        case .about: return "info.circle"
+        }
+    }
+
+    @MainActor
+    static func page(_ tab: SettingsTab, app: AppModel) -> AnyView {
+        let view: AnyView
+        switch tab {
+        case .general: view = AnyView(GeneralSettings())
+        case .shortcuts: view = AnyView(ShortcutSettings())
+        case .voice: view = AnyView(VoiceSettings())
+        case .brief: view = AnyView(BriefSettings())
+        case .behavior: view = AnyView(BehaviorSettings())
+        case .delivery: view = AnyView(DeliverySettings())
+        case .approvals: view = AnyView(ApprovalSettings())
+        case .home: view = AnyView(HomeSettings())
+        case .connection: view = AnyView(ConnectionSettings())
+        case .about: view = AnyView(AboutSettings())
+        }
+        return AnyView(view.frame(width: size.width, height: size.height).environmentObject(app))
     }
 }
 

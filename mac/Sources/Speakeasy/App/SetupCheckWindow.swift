@@ -122,13 +122,18 @@ final class SetupCheckWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let app: AppModel
     private var model: SetupCheckModel?
+    private let backend: SetupCheckModel.Backend?
     var onStartCall: () -> Void = {}
 
-    init(app: AppModel) { self.app = app }
+    /// `backend`: nil = the paired server (the settings smoke passes invented rows).
+    init(app: AppModel, backend: SetupCheckModel.Backend? = nil) { self.app = app; self.backend = backend }
+
+    /// The window, once shown (the settings smoke presses its fix button).
+    var shownWindow: NSWindow? { window }
 
     func show() {
         if window == nil {
-            let model = SetupCheckModel(backend: app.api.map(SetupCheckModel.Backend.server) ?? .demo())
+            let model = SetupCheckModel(backend: backend ?? app.api.map(SetupCheckModel.Backend.server) ?? .demo())
             self.model = model
             let host = NSHostingController(rootView: SetupCheckHost(model: model, onStartCall: { [weak self] in
                 self?.window?.close(); self?.onStartCall()
