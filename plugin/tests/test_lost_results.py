@@ -75,7 +75,7 @@ def test_a_finished_run_whose_follower_stalled_settles_with_its_answer(server, s
         work = service.store.work(idem_key=key) or {}
         assert work["status"] == "completed"
         assert "composer crowds the keyboard" in work["result"]["full"]
-        assert work["result"]["spoken"] == "Three layout issues, all on screen."
+        assert work["result"]["spoken"] == "Three layout issues."   # SPK-647: "all on screen" is never said in place of the answer
         assert _backend(worker, key).status == "completed"                 # memory agrees with the row
         assert service.settle_stuck_tasks() == []                          # settled once
     finally:
