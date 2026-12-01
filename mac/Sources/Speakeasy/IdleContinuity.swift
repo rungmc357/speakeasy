@@ -15,7 +15,8 @@ final class IdleContinuity: NSObject, UNUserNotificationCenterDelegate {
     private var authorization: Bool?
     /// Opens the work-only panel (notification click or badge click).
     var onOpenWork: (() -> Void)?
-    var onOpenSettings: (() -> Void)?
+    /// Opens Settings at a tab (the plugin-update notice: About, where the update lives).
+    var onOpenSettings: ((SettingsTab) -> Void)?
     /// Resumes the paused call (Resume button, or a click on a paused-call notice).
     var onResume: (() -> Void)?
     nonisolated static let pausedCategory = "speakeasy-paused"
@@ -129,19 +130,21 @@ final class IdleContinuity: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         let category = response.notification.request.content.categoryIdentifier
-        let paused = category == Self.pausedCategory
         let action = response.actionIdentifier
-        Task { @MainActor in
-            self.onBadge?(false)
-            if category == Self.pluginUpdateCategory {
-                self.onOpenSettings?()
-            } else if paused && (action == Self.resumeAction || action == UNNotificationDefaultActionIdentifier) {
-                self.onResume?()
-            } else {
-                self.onOpenWork?()
-            }
-        }
+        Task { @MainActor in self.handleClick(category: category, action: action) }
         completionHandler()
+    }
+
+    /// A click on one of our notifications (the settings smoke drives it directly).
+    func handleClick(category: String, action: String = UNNotificationDefaultActionIdentifier) {
+        onBadge?(false)
+        if category == Self.pluginUpdateCategory {
+            onOpenSettings?(.about)
+        } else if category == Self.pausedCategory && (action == Self.resumeAction || action == UNNotificationDefaultActionIdentifier) {
+            onResume?()
+        } else {
+            onOpenWork?()
+        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
