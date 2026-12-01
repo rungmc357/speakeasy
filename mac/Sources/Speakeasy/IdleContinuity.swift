@@ -17,11 +17,11 @@ final class IdleContinuity: NSObject, UNUserNotificationCenterDelegate {
     var onOpenWork: (() -> Void)?
     /// Opens Settings at a tab (the plugin-update notice: About, where the update lives).
     var onOpenSettings: ((SettingsTab) -> Void)?
-    /// Resumes the paused call (Resume button, or a click on a paused-call notice).
+    /// Resumes the paused call: only the notice's explicit "Resume call" action (SPK-649).
     var onResume: (() -> Void)?
-    nonisolated static let pausedCategory = "speakeasy-paused"
-    nonisolated static let pluginUpdateCategory = "speakeasy-plugin-update"
-    nonisolated static let resumeAction = "speakeasy-resume"
+    nonisolated static let pausedCategory = NoticeClick.pausedCategory
+    nonisolated static let pluginUpdateCategory = NoticeClick.pluginUpdateCategory
+    nonisolated static let resumeAction = NoticeClick.resumeAction
     /// Fallback when notifications are unavailable: show a badge in the menu bar.
     var onBadge: ((Bool) -> Void)?
 
@@ -138,12 +138,12 @@ final class IdleContinuity: NSObject, UNUserNotificationCenterDelegate {
     /// A click on one of our notifications (the settings smoke drives it directly).
     func handleClick(category: String, action: String = UNNotificationDefaultActionIdentifier) {
         onBadge?(false)
-        if category == Self.pluginUpdateCategory {
-            onOpenSettings?(.about)
-        } else if category == Self.pausedCategory && (action == Self.resumeAction || action == UNNotificationDefaultActionIdentifier) {
-            onResume?()
-        } else {
-            onOpenWork?()
+        // SPK-649: only the explicit "Resume call" action resumes. A click on a paused notice's body
+        // opens the window (Home), like any other notice; the call stays paused.
+        switch NoticeClick.route(category: category, action: action) {
+        case .openSettingsAbout: onOpenSettings?(.about)
+        case .resumeCall: onResume?()
+        case .openHome: onOpenWork?()
         }
     }
 

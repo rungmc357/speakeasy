@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SpeakeasyCore
 import SwiftUI
@@ -49,3 +50,4 @@ enum OnboardingSnapshot {
         exit(0)
     }
 }
+#endif

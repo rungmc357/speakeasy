@@ -99,7 +99,7 @@ extension View {
     }
 }
 
-/// A plain sentence-case section title (\u{201C}Projects\u{201D}, \u{201C}Today\u{201D}).
+/// A plain sentence-case section title (\u{201C}Today\u{201D}).
 struct SidebarSectionTitle: View {
     var title: String
     var body: some View {
@@ -123,52 +123,101 @@ struct HistoryRootView: View {
         }
     }
 
-    /// Something is open in the right-hand pane (otherwise it only says "Pick a session").
+    /// Something is open in the middle instead of Home (a chat, New chat, Scheduled, Board, Files).
     private var detailOpen: Bool {
         store.target != nil || store.showingSchedules || store.showingBoard || store.showingFiles
     }
+
+    /// The Work panel on the right (Geo 11-30: "maybe you have the ability to open a side panel on
+    /// the right side with your work"). Remembered.
+    @AppStorage("speakeasy.workPanel") private var workPanel = false
 
     private var divider: some View {
         Rectangle().fill(Color.adaptive(dark: Color.black.opacity(0.45), light: Color.black.opacity(0.08))).frame(width: 1)
     }
 
+    // Geo (11-30, "go back to the drawing board"): ONE thing in the middle at a time. Chats (and
+    // Scheduled, Board, Files) on the left; Home OR the chat you clicked fills the middle, with one
+    // message box; Back (or esc, or ⌘1) closes the chat and Home returns. Work is an optional panel on
+    // the right. Before, a clicked chat opened in a third column beside Home: two message boxes and
+    // no way to close it.
     private func columns(sidebar: Bool, width: CGFloat) -> some View {
-        HStack(spacing: 0) {
+        let panel = workPanel && store.nowSupported && MacNowLayout.workPanelFits(windowWidth: width, sidebar: sidebar)
+        return HStack(spacing: 0) {
             if sidebar {
                 HistorySidebar(store: store)
                     .frame(width: store.nowSupported ? 260 : HistoryLook.sidebarWidth)
                     .background(HistoryLook.sidebar)
                 divider
             }
-            let fills = MacNowLayout.homeFillsWindow(sidebar: sidebar, nowSupported: store.nowSupported, detailOpen: detailOpen)
-            if store.nowSupported {
-                MacNowColumn(now: MacNowModel.shared, store: store, voice: voice,
-                             earlier: sidebar ? nil : $earlierOpen)
-                    .frame(width: fills ? nil : sidebar ? 420 : MacNowLayout.nowWidth(windowWidth: width))
-                    .frame(maxWidth: fills ? .infinity : nil)
-                    .clipped()   // Home draws its own gradient (Mac matches iPhone)
-                if !fills { divider }
+            Group {
+                if detailOpen || !store.nowSupported {
+                    HistoryDetailPane(store: store, sidebar: sidebar, onBack: store.nowSupported ? { store.goHome() } : nil)
+                        .background(HistoryLook.window)
+                } else {
+                    MacNowColumn(now: MacNowModel.shared, store: store, voice: voice,
+                                 earlier: sidebar ? nil : $earlierOpen)
+                        .clipped()   // Home draws its own gradient (Mac matches iPhone)
+                }
             }
-            if !fills {
-                HistoryDetailPane(store: store)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(HistoryLook.window)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .topTrailing) {
+                if store.nowSupported {
+                    WorkPanelToggle(open: panel) { workPanel.toggle() }
+                        .padding(.top, 8).padding(.trailing, panel ? 10 : 12)
+                }
+            }
+            if panel {
+                divider
+                MacWorkPanel(now: MacNowModel.shared, store: store) { workPanel = false }
+                    .frame(width: MacNowLayout.workPanelWidth)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: panel)
+        .animation(.easeInOut(duration: 0.18), value: detailOpen)
         .ignoresSafeArea(.container, edges: .top)   // under the transparent title bar
         .foregroundStyle(.primary)
         .background(HistoryLook.window)
         .background(shortcuts)
         .onChange(of: store.revealChats) { _, _ in if store.nowSupported { earlierOpen = true } }
+        .onChange(of: store.toggleWorkPanel) { _, _ in workPanel.toggle() }
     }
 
-    /// ⌘F search (⌘N lives on the New chat button).
+    /// ⌘F search (⌘N lives on the New chat button); esc closes the open chat (back to Home).
     private var shortcuts: some View {
-        Button("") {
-            if store.nowSupported { earlierOpen = true }
-            store.focusSearch += 1
-        }.keyboardShortcut("f", modifiers: .command).opacity(0).allowsHitTesting(false)
-            .accessibilityHidden(true)
+        ZStack {
+            Button("") {
+                if store.nowSupported { earlierOpen = true }
+                store.focusSearch += 1
+            }.keyboardShortcut("f", modifiers: .command)
+            Button("") { if store.nowSupported, detailOpen, !store.voice.reviewing, !store.slashOpen { store.goHome() } }
+                .keyboardShortcut(.cancelAction)
+                .disabled(!(store.nowSupported && detailOpen) || store.voice.reviewing || store.slashOpen)
+        }
+        .opacity(0).allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The top-right button that opens and closes the Work panel.
+struct WorkPanelToggle: View {
+    var open: Bool
+    var action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "sidebar.right").font(.system(size: 13, weight: .medium))
+                .foregroundStyle(open ? Live.brassText : .secondary)
+                .frame(width: 30, height: 26)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hover || open ? Color.primary.opacity(0.07) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(open ? "Hide Work (⌥⌘0)" : "Show Work: running and waiting on you (⌥⌘0)")
+        .accessibilityLabel(open ? "Hide Work" : "Show Work")
+        .accessibilityIdentifier("work-panel-toggle")
     }
 }
 
@@ -190,8 +239,8 @@ struct HistorySidebar: View {
             header.padding(.top, 34).padding(.horizontal, 16)
             search.padding(.horizontal, 12).padding(.top, 12)
             filterRow.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 8)
-            if store.supported {
-                MacProjectsSidebarSection(store: store, projects: store.projects, part: .home).padding(.horizontal, 6).padding(.bottom, 6)
+            if store.supported && store.nowSupported {
+                HomeSidebarRow(store: store, now: MacNowModel.shared).padding(.horizontal, 6).padding(.bottom, 6)
             }
             if store.supported && store.schedulesSupported {
                 ScheduledSidebarRow(store: store, schedules: store.schedules).padding(.horizontal, 6).padding(.bottom, 6)
@@ -201,9 +250,6 @@ struct HistorySidebar: View {
             }
             if store.supported && store.filesSupported {
                 FilesSidebarRow(store: store, files: store.files).padding(.horizontal, 6).padding(.bottom, 6)
-            }
-            if store.supported {
-                MacProjectsSidebarSection(store: store, projects: store.projects).padding(.horizontal, 6).padding(.bottom, 6)
             }
             if !store.supported { updateNote } else { listBody }
         }
@@ -232,7 +278,7 @@ struct HistorySidebar: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("Conversations").font(.system(size: 15, weight: .bold))
+            Text(store.nowSupported ? "Chats" : "Conversations").font(.system(size: 15, weight: .bold))
             Spacer()
             HistoryIconButton(symbol: "square.and.pencil", help: "New chat (⌘N)", prominent: store.target == .newChat) { store.newChat() }
                 .keyboardShortcut("n", modifiers: .command)
@@ -418,7 +464,9 @@ struct HistoryRow: View {
                     // The phone's order (SPK-263): the title, then one quiet line of state · where ·
                     // when, then the last words.
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(session.title).font(.system(size: 12.5, weight: session.unread ? .semibold : .medium)).lineLimit(2)
+                        // SPK-642: a Telegram/Discord chat leads with where it lives; its topic goes below.
+                        Text(session.rowTitle).font(.system(size: 12.5, weight: session.unread ? .semibold : .medium))
+                            .lineLimit(session.place != nil ? 1 : 2)
                             .fixedSize(horizontal: false, vertical: true)
                             .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.92))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -428,6 +476,10 @@ struct HistoryRow: View {
                                 .accessibilityLabel("Archived")
                         }
                     }
+                    if let topic = session.topicLine {
+                        Text(topic).font(.system(size: 11.5, weight: .regular)).foregroundStyle(Color.primary.opacity(0.72))
+                            .lineLimit(1).accessibilityIdentifier("history-row-topic")
+                    }
                     HStack(spacing: 4) {
                         if session.state == .needsYou { NeedsYouMark(font: .system(size: 10, weight: .semibold)); dot }
                         else if session.state == .running { tag("Working", .secondary); dot }
@@ -435,7 +487,7 @@ struct HistoryRow: View {
                             Text(agent.name).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
                             dot
                         }
-                        Text(session.sourceLabel).font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary).lineLimit(1)
+                        Text(session.whereLabel).font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary).lineLimit(1)
                         dot
                         Text(HistoryLook.short(session.lastActivity, now: now)).font(.system(size: 10, weight: .medium).monospacedDigit())
                             .foregroundStyle(.tertiary).fixedSize()
@@ -456,7 +508,7 @@ struct HistoryRow: View {
         .padding(.horizontal, 6)
         .onHover { hover = $0 }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(session.title), \(HistoryLook.word(session.state))")
+        .accessibilityLabel([session.rowTitle, session.topicLine, HistoryLook.word(session.state)].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier("history-row-\(session.id)")
     }
@@ -562,6 +614,10 @@ struct HistoryIconButton: View {
 
 struct HistoryDetailPane: View {
     @ObservedObject var store: HistoryStore
+    /// The sidebar is showing (the window buttons sit over it, not over this pane).
+    var sidebar = true
+    /// Geo 11-30: what's open in the middle closes back to Home (nil: no Home on this server).
+    var onBack: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -582,7 +638,25 @@ struct HistoryDetailPane: View {
             }
             }
         }
-        .overlay(alignment: .topTrailing) { agentInTitleBar }
+        .overlay(alignment: .top) { topBar }
+    }
+
+    /// Geo 11-30: a solid title-bar strip over the middle (the thread scrolls under it, never
+    /// under "‹ Home"), with Back at its left; the agent chip sits on it at the right.
+    @ViewBuilder private var topBar: some View {
+        if let onBack {
+            HStack(spacing: 0) {
+                HistoryBackButton(action: onBack)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, sidebar ? 14 : MacNowLayout.trafficLightInset)
+            .frame(height: 34)
+            .frame(maxWidth: .infinity)
+            .background(HistoryLook.window.opacity(0.97))
+            .overlay(alignment: .topTrailing) { agentInTitleBar }
+        } else {
+            agentInTitleBar.frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
 
     /// In the window's title bar: New chat's agent chip, or the agent a chat talks to.
@@ -592,7 +666,7 @@ struct HistoryDetailPane: View {
                 if store.showsAgentChip { AgentChip(store: store) }
                 else if case .session = store.target, let agent = store.openAgent { AgentBadge(agent: agent) }
             }
-            .padding(.top, 9).padding(.trailing, 16)
+            .padding(.top, 9).padding(.trailing, onBack == nil ? 16 : 56)   // clear of the Work button
         }
     }
 
@@ -633,10 +707,21 @@ struct HistorySessionView: View {
     let conversation: HistoryConversation
     /// Token counts, context and cost are opt-in (Settings › General › Display).
     @AppStorage(Prefs.showUsage) private var showUsage = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// SPK-675: opened from a card's panel, the page lands on the top of the latest reply, marked New
+    /// with a soft highlight that fades once read (state shared, so a redraw keeps it).
+    @ObservedObject private var landing = MacSessionLanding.shared
+    /// This page has landed (once per open).
+    @State private var landedOn: String?
+    /// Where the thread's end sits in the visible page, and the page's height ("Latest" hides when
+    /// the end is on screen).
+    @State private var endY: CGFloat = 0
+    @State private var viewport: CGFloat = 0
+    private var endVisible: Bool { viewport <= 0 || endY <= viewport + 8 }
 
     var body: some View {
         let c = conversation
-        let workThread = ReplyWorkThread(entries: c.entries, running: c.isWorking, failed: c.jobs.first?.status == "failed")
+        let workThread = ReplyWorkThread(entries: c.entries, running: c.workInFlight, failed: c.jobs.first?.status == "failed")
         let thread = store.thread(workThread.conversation(c))
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -668,10 +753,12 @@ struct HistorySessionView: View {
                             let mark = marks[m.id]
                             VStack(spacing: 12) {
                                 if let mark { HistoryTimeMark(mark: mark) }
+                                if m.id == landing.newReply[c.id] { MacSessionNewDivider().padding(.top, 2) }
                                 HistoryMessageView(message: m, sessionID: c.id, store: store,
                                                    via: ChatLabel.fromChat(m.id) ? via : nil,
                                                    lastInGroup: next?.role != m.role || next.map { ChatLabel.fromChat($0.id) } != ChatLabel.fromChat(m.id)
                                                        || (next.map { marks[$0.id] != nil } ?? false))
+                                    .modifier(MacSessionReplyHighlight(on: m.id == landing.highlighted))
                             }
                                 .padding(.top, mark == nil && i > 0 && messages[i - 1].role == m.role && m.role != .note ? -12 : 0)
                                 .id(m.id)
@@ -705,26 +792,89 @@ struct HistorySessionView: View {
                             Text(error).font(.system(size: 11.5)).foregroundStyle(Live.red)
                         }
                         Color.clear.frame(height: 4).id("end")
+                            .background(GeometryReader { g in
+                                Color.clear.preference(key: SessionEndKey.self, value: g.frame(in: .named("session-scroll")).minY)
+                            })
                     }
                     .frame(maxWidth: HistoryLook.readable, alignment: .leading)
                     .padding(.horizontal, 28).padding(.top, 34).padding(.bottom, 18)
                     .frame(maxWidth: .infinity)
                 }
+                .coordinateSpace(name: "session-scroll")
+                .background(GeometryReader { g in
+                    Color.clear.onAppear { viewport = g.size.height }.onChange(of: g.size.height) { _, h in viewport = h }
+                })
+                .onPreferenceChange(SessionEndKey.self) { endY = $0 }
                 .background(alignment: .top) { MoodGlow(mood: HistoryLook.mood(c.state)).frame(height: 260).opacity(0.75) }
                 .onAppear {
+                    // SPK-675: opened from a card's panel, it lands on the top of the latest reply.
+                    if land(proxy, c, thread) { return }
                     proxy.scrollTo("end", anchor: .bottom)
                     // Again once the thread has laid out (long sessions land on the newest message).
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { proxy.scrollTo("end", anchor: .bottom) }
                 }
                 .onChange(of: thread.messages.count) { _, _ in withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: c.id) { _, _ in
+                    landedOn = nil
+                    if land(proxy, c, thread) { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { proxy.scrollTo("end", anchor: .bottom) }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: Self.toLatest)) { _ in
+                    withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
+                }
+                // Opened from a card's panel while this page is already open: land again.
+                .onReceive(landing.$armedSession.dropFirst()) { armed in
+                    guard armed == c.id else { return }
+                    landedOn = nil
+                    _ = land(proxy, c, thread)
+                }
+            }
+            // SPK-675: "↓ Latest" once the page opened at a reply's top and its end is out of view, in
+            // its own row above the message box, so it never covers a message.
+            if landedOn != nil && !endVisible {
+                Button { NotificationCenter.default.post(name: Self.toLatest, object: nil) } label: {
+                    Label("Latest", systemImage: "arrow.down").font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(.regularMaterial, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: HistoryLook.readable, alignment: .trailing)
+                .padding(.horizontal, 28).padding(.top, 4)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("session-latest")
+                .transition(.opacity)
             }
             HistoryComposer(store: store, placeholder: "Message “\(TaskMessageCopy.shortName(c.title, limit: 34))”", enabled: true)
         }
         .animation(.snappy(duration: 0.3), value: c.jobs.map { "\($0.runID ?? "")\($0.status)" })
     }
+
+    /// SPK-675: opened from a card's panel, the page scrolls to the top of the latest reply
+    /// (`ThreadLanding`), marks it New and gives it a highlight that fades once read. False when the
+    /// page wasn't opened from a panel or there's no reply to land on: it keeps its end.
+    private func land(_ proxy: ScrollViewProxy, _ c: HistoryConversation, _ thread: HistoryThread) -> Bool {
+        guard landing.isArmed(c.id), let target = MacSessionLanding.target(thread.messages) else { return false }
+        landedOn = target
+        let first = landing.newReply[c.id] != target
+        landing.landed(c.id, on: target)
+        if first { landing.highlighted = target }
+        Task { @MainActor in
+            // The thread lays its rows out over a few frames: land again once it has.
+            for delay in [0, 60, 250] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                proxy.scrollTo(target, anchor: .top)
+            }
+            guard first else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 1.2)) {
+                if landing.highlighted == target { landing.highlighted = nil }
+            }
+        }
+        return true
+    }
+
+    static let toLatest = Notification.Name("speakeasy.mac.sessionToLatest")
 
     static func layout(_ c: HistoryConversation, _ thread: HistoryThread) -> SessionTaskLayout {
         // A task waiting on an approval or a question shows as that card only (no twin above it).
@@ -767,7 +917,7 @@ struct HistorySessionView: View {
                 LiveDot(color: Live.tint(mood), size: 6, active: mood.isLive)
                 Text(HistoryLook.word(c.state).uppercased()).tracking(1.0)
                 Text("·").foregroundStyle(.secondary)
-                Text(c.sourceLabel.uppercased()).tracking(0.6).lineLimit(1).foregroundStyle(Color.primary.opacity(0.55))
+                Text((c.place?.detail ?? c.sourceLabel).uppercased()).tracking(0.6).lineLimit(1).foregroundStyle(Color.primary.opacity(0.55))
                 if let started = HistoryLook.long(c.entries.first?.at, now: store.now) {
                     Text("·").foregroundStyle(.secondary)
                     Text(started.uppercased()).tracking(0.6).foregroundStyle(Color.primary.opacity(0.55))
@@ -775,7 +925,12 @@ struct HistorySessionView: View {
             }
             .font(.system(size: 10.5, weight: .bold))
             .foregroundStyle(Live.tint(mood))
-            Text(c.card?.heading ?? c.title).font(.system(size: 24, weight: .bold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            // SPK-642: a Telegram/Discord chat's place leads; the session's topic sits under it.
+            Text(c.card?.heading ?? c.place?.name ?? c.title).font(.system(size: 24, weight: .bold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if c.card == nil, let topic = c.place?.topic(c.title) {
+                Text(topic).font(.system(size: 15, weight: .medium)).foregroundStyle(Color.primary.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             if let live = c.live, !c.jobs.contains(where: { !["completed", "failed", "cancelled"].contains($0.status) }) {
                 HistoryLiveLine(live: live).padding(.top, 2)
             }
@@ -805,6 +960,11 @@ struct HistorySessionView: View {
 
 private extension HistoryConversation {
     var isSpeakeasy: Bool { source == "speakeasy" }
+}
+
+private struct SessionEndKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 /// A board worker's card as the top of its chat: the issue and its one-line goal, a link to the
@@ -1327,157 +1487,6 @@ struct HistoryFinishedRow: View {
     }
 }
 
-struct HistoryTaskCard: View {
-    let job: WorkInfo
-    /// Token counts, context and cost are opt-in (Settings › General › Display).
-    @AppStorage(Prefs.showUsage) private var showUsage = false
-    private var running: Bool { !["completed", "failed", "cancelled"].contains(job.status) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: icon).font(.system(size: 11, weight: .bold)).foregroundStyle(tint).accessibilityHidden(true)
-                Text(job.title ?? job.summary ?? "Task").font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                Spacer(minLength: 6)
-                Text(word).font(.system(size: 11, weight: .semibold)).foregroundStyle(tint)
-            }
-            // What it is doing now, from its real steps (the plugin's live line), then what it has done
-            // so far. Never the opening plan: that was a guess made at handoff.
-            if running, let now = Self.nowLine(job) {
-                HStack(spacing: 6) {
-                    LiveDot(color: Live.brass, size: 6)
-                    Text(now).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
-                }
-                .accessibilityIdentifier("history-task-now-line")
-            }
-            if running, let soFar = Self.soFar(job) {
-                Text("So far: \(soFar)").font(.system(size: 11.5)).foregroundStyle(.tertiary).lineLimit(2)
-                    .accessibilityIdentifier("history-task-so-far")
-            }
-            if job.status == "failed", let why = job.failureReason ?? job.failure?.text {
-                Text(why).font(.system(size: 12)).foregroundStyle(Live.red).lineLimit(3)
-            }
-            if showUsage, let ctx = job.context { ContextUseLine(context: ctx, text: ctx.line, size: 10.5) }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Live.card))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(running ? 0.4 : 0.15), lineWidth: 0.75))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("history-task-card")
-    }
-
-    static func nowLine(_ job: WorkInfo) -> String? { TaskLiveLine.now(job) }
-    static func soFar(_ job: WorkInfo) -> String? { TaskLiveLine.soFar(job) }
-
-    /// A finished card says when: "Done 9:05 PM".
-    private var word: String {
-        switch job.status {
-        case "completed", "failed", "cancelled": return TaskLineCopy.outcome(job)
-        case "waiting_for_approval": return "Needs your OK"
-        default: return "Working"
-        }
-    }
-    private var icon: String {
-        switch job.status {
-        case "completed": return "checkmark.circle.fill"
-        case "failed": return "exclamationmark.triangle.fill"
-        case "cancelled": return "stop.circle.fill"
-        case "waiting_for_approval": return "hand.raised.fill"
-        default: return "sparkles"
-        }
-    }
-    private var tint: Color {
-        switch job.status {
-        case "completed": return Live.green
-        case "failed", "waiting_for_approval": return Live.red
-        case "cancelled": return .secondary
-        default: return Live.brass
-        }
-    }
-}
-
-struct HistoryHelpersCard: View {
-    let helpers: [JobSubagent]
-    let sessionID: String
-    @ObservedObject var store: HistoryStore
-
-    var body: some View {
-        let working = helpers.filter(\.isRunning).count
-        LiveCard(title: helpers.count == 1 ? "Helper" : "Helpers", symbol: "person.2.fill",
-                 trailing: working > 0 ? "\(working) of \(helpers.count) working" : "\(helpers.count)", padding: 4) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(helpers.enumerated()), id: \.element.id) { i, h in
-                    if i > 0 { Divider().overlay(Live.hairline).padding(.leading, 30) }
-                    row(h)
-                }
-            }
-        }
-        .accessibilityIdentifier("history-helpers")
-    }
-
-    private func row(_ h: JobSubagent) -> some View {
-        let key = "\(sessionID)|helper:\(h.id)"
-        let open = store.openSections.contains(key)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Group {
-                    switch h.status {
-                    case .running: LiveDot(color: Live.brass, size: 7)
-                    case .done: Circle().fill(Live.green).frame(width: 7, height: 7)
-                    case .failed: Circle().fill(Live.red).frame(width: 7, height: 7)
-                    case .stopped: Circle().strokeBorder(Color.primary.opacity(0.45), lineWidth: 1.3).frame(width: 8, height: 8)
-                    }
-                }
-                .frame(width: 14)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(h.title).font(.system(size: 12.5, weight: .semibold)).lineLimit(2)
-                    if let line = h.line, !open || h.isRunning {
-                        Text(line).font(.system(size: 11.5)).foregroundStyle(h.status == .failed ? Live.red.opacity(0.9) : .secondary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 6)
-                if let d = h.elapsed(now: store.now) {
-                    Text(Live.clock(d)).font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(open ? 90 : 0))
-            }
-            .padding(.horizontal, 8).padding(.vertical, 8).contentShape(Rectangle())
-            .onTapGesture {
-                withAnimation(Live.reduceMotion ? nil : .snappy(duration: 0.22)) {
-                    if open { store.openSections.remove(key) } else { store.openSections.insert(key) }
-                }
-            }
-            if open {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let goal = h.goal { label("Asked to"); Text(goal).font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.75)).textSelection(.enabled) }
-                    if let summary = h.summary {
-                        label(h.status == .failed ? "What went wrong" : "What it found")
-                        Text(summary).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !h.activity.isEmpty {
-                        label(h.activity.count == 1 ? "Its step" : "Its steps")
-                        ForEach(h.activity.reversed()) { item in
-                            ToolCallRow(item: item, live: h.isRunning && item.status == .running, now: store.now,
-                                        open: store.openSections.contains("\(key)|\(item.id)")) {
-                                let k = "\(key)|\(item.id)"
-                                if store.openSections.contains(k) { store.openSections.remove(k) } else { store.openSections.insert(k) }
-                            }
-                        }
-                        .padding(.leading, -8)
-                    }
-                }
-                .padding(.leading, 32).padding(.trailing, 4).padding(.bottom, 10)
-                .transition(.opacity)
-            }
-        }
-    }
-
-    private func label(_ t: String) -> some View {
-        Text(t.uppercased()).font(.system(size: 9.5, weight: .semibold)).tracking(0.6).foregroundStyle(.tertiary)
-    }
-}
-
 /// An approval card a task in this chat sent (SPK-540, the Mac half of SPK-522): the shared preview
 /// card (what will be posted, sent or bought, exactly), and while it's pending its own Approve
 /// (the button names the action: Post, Send, Buy for $X) and a quiet ✕ Cancel, which post that
@@ -1750,7 +1759,17 @@ struct HistoryComposer: View {
     var enabled: Bool
     /// New chat: sits in the middle of the page, no bar behind it.
     var inline = false
-    @FocusState private var focused: Bool
+    /// The words being typed (Geo 11-30, latency): observed here only.
+    @ObservedObject private var words: ComposerText
+    @ObservedObject private var tray: AttachmentTray
+    @State private var focused = false
+    @State private var focusToken = 0
+
+    init(store: HistoryStore, placeholder: String, enabled: Bool, inline: Bool = false) {
+        self.store = store; self.placeholder = placeholder; self.enabled = enabled; self.inline = inline
+        _words = ObservedObject(wrappedValue: store.composerText)
+        _tray = ObservedObject(wrappedValue: store.attachments)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1765,11 +1784,12 @@ struct HistoryComposer: View {
         .frame(maxWidth: .infinity)
         .background(inline ? Color.clear : HistoryLook.window.opacity(0.96))
         .overlay(alignment: .top) { if !inline { Rectangle().fill(Live.hairline).frame(height: 1) } }
-        .onChange(of: store.focusComposer) { _, _ in focused = true }
+        .onChange(of: store.focusComposer) { _, _ in focusToken += 1 }
+        .composerDrop(enabled: enabled) { tray.add($0) }
     }
 
     private var typing: some View {
-        let empty = TaskMessageRequest.clean(store.draft) == nil
+        let empty = words.isBlank && tray.isEmpty
         let reviewing = store.voice.reviewing
         return VStack(alignment: .leading, spacing: 7) {
             if let replying = store.replyingTo {
@@ -1799,30 +1819,39 @@ struct HistoryComposer: View {
             if store.slashOpen {
                 SlashSkillList(store: store).transition(.opacity.combined(with: .move(edge: .bottom)))
             }
+            AttachmentTrayRow(tray: tray)
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(placeholder, text: Binding(get: { store.draft }, set: { store.draft = $0 }), axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 13.5)).lineLimit(1...8)
-                    .focused($focused)
-                    .disabled(!enabled)
-                    .onSubmit { store.send() }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                HStack(alignment: .bottom, spacing: 2) {
+                    Button { tray.choose() } label: {
+                        Image(systemName: "plus").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28).contentShape(Circle())
+                    }
+                    .buttonStyle(.plain).help("Attach a picture or document (or drop one here, or paste ⌘V)")
+                    .accessibilityLabel("Attach").accessibilityIdentifier("history-attach")
+                    .disabled(!enabled || reviewing)
+                    .padding(.bottom, 6)
+                    MacComposerField(text: words, placeholder: tray.isEmpty ? placeholder : "Add a message, or just send",
+                                     enabled: enabled, focusToken: focusToken, identifier: "history-composer",
+                                     onSubmit: { store.send() }, onFiles: { tray.add($0) },
+                                     onKey: { key in
+                                         guard store.slashOpen else { return false }
+                                         switch key {
+                                         case .up: store.slash.move(-1)
+                                         case .down: store.slash.move(1)
+                                         case .escape: store.slash.dismiss()
+                                         case .tab: if let skill = store.slash.highlightedSkill { store.pickSkill(skill) }
+                                         }
+                                         return true
+                                     },
+                                     onFocus: { focused = $0 })
+                        .padding(.vertical, 11)
+                }
+                    .padding(.leading, 6).padding(.trailing, 14)
                     .frame(minHeight: 40)
                     .background(RoundedRectangle(cornerRadius: 20, style: .circular).fill(reviewing ? Live.brass.opacity(0.08) : HistoryLook.field))
                     .overlay(RoundedRectangle(cornerRadius: 20, style: .circular)
                         .strokeBorder(reviewing ? Live.brass.opacity(0.5) : focused ? Live.brass.opacity(0.5) : Live.hairline,
                                       lineWidth: focused || reviewing ? 1 : 0.5))
-                    .accessibilityIdentifier("history-composer")
-                    .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape]) { press in
-                        guard store.slashOpen else { return .ignored }
-                        switch press.key {
-                        case .upArrow: store.slash.move(-1)
-                        case .downArrow: store.slash.move(1)
-                        case .escape: store.slash.dismiss()
-                        default: if let skill = store.slash.highlightedSkill { store.pickSkill(skill) }
-                        }
-                        return .handled
-                    }
-                    .onChange(of: store.draft) { _, new in store.slash.update(text: store.skillsSupported ? new : "") }
                 if store.voice.micVisible && (empty || reviewing) {
                     circle(reviewing ? "arrow.counterclockwise" : "mic.fill",
                            help: reviewing ? "Record again" : "Record a voice message",
@@ -1864,6 +1893,7 @@ struct HistoryComposer: View {
                     Text(finishing ? "Finishing" : asking ? "Waiting" : VoiceMessageFlow.clock(flow.elapsed(now: store.now) ?? 0))
                         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(finishing || asking ? Color.secondary : Live.red)
+                        .lineLimit(1).fixedSize()
                 }
                 LevelBars(level: store.level, active: flow.isRecording, now: store.now).frame(height: 18)
                 Spacer(minLength: 6)
@@ -2033,6 +2063,8 @@ struct MacVoiceNoteBubble<S: Shape>: View {
                 if let d = message.voiceDuration {
                     Text(VoiceMessageFlow.clock(playing ? d * player.progress : d))
                         .font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(ChatInk.onBrass.opacity(0.8))
+                        // SPK-672: a short note's "0:01" must never wrap to "0:" / "01" beside the waveform.
+                        .lineLimit(1).fixedSize().layoutPriority(1)
                 }
             }
             if !message.text.isEmpty {

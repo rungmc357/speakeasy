@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import SpeakeasyCore
 import SpeakeasyClient
@@ -46,3 +47,4 @@ enum RoomSmoke {
         }
     }
 }
+#endif

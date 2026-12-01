@@ -9,6 +9,8 @@ import hashlib
 import hmac
 import json
 import re
+import sqlite3
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -226,7 +228,41 @@ def claim(store: Any, run_id: str, index: int, expected: str, action: str, *, so
         store._db.execute("INSERT INTO confirmation_claims VALUES (?,?,?,?,?)",
                           (run_id, index, expected, view["state"], source))
         store._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (canonical(result), key))
+        touch(store._db, key)
         return key, view, action == "approve"
+
+
+def touch(db: Any, key: str) -> None:
+    """The run's card changed after it finished (Approved, Ordered, Cancelled): move the run's
+    ``updated`` so the apps' Home item moves and their cached copy of the card is redrawn. Before
+    this the run kept its finish time, so Home's checkout stayed on its Buy preview after the order
+    went through (the Roborock order, Nov 30)."""
+    try:
+        db.execute("UPDATE runs SET updated=? WHERE idem_key=?", (time.time(), key))
+    except sqlite3.OperationalError:
+        pass   # a bare runs table (tests) has no ``updated``
+
+
+def line(result: Any) -> str | None:
+    """Home's line for a finished task whose approval card has moved on: what happened, in place of
+    the headline written while it waited ("…staged, awaiting approval"). None while it still waits."""
+    views = result.get("views") if isinstance(result, dict) else None
+    for view in views if isinstance(views, list) else []:
+        if not isinstance(view, dict) or view.get("kind") != "confirm":
+            continue
+        state = view.get("state")
+        receipt = view.get("receipt") if isinstance(view.get("receipt"), dict) else {}
+        if state == "done":
+            summary = str(receipt.get("summary") or "Confirmed.")
+            ref = receipt.get("reference")
+            return f"{summary} · #{ref}" if ref and str(ref) not in summary else summary
+        if state == "approved":
+            return "Approved. Waiting for the confirmation."
+        if state == "cancelled":
+            return "Cancelled."
+        if state in {"unverified", "failed"}:
+            return str(view.get("error") or "Not confirmed. Check before trying again.")
+    return None
 
 
 def edit(store: Any, run_id: str, index: int, payload: Any) -> str:

@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import SpeakeasyCore
 import SpeakeasyClient
@@ -427,3 +428,4 @@ extension PreviewFixtures {
         return (s, false)
     }
 }
+#endif

@@ -2,6 +2,14 @@ import XCTest
 @testable import SpeakeasyCore
 
 final class MacNowLayoutTests: XCTestCase {
+    /// Geo 11-30: the Work panel sits beside the middle only while a chat stays readable (480 pt).
+    func testWorkPanelKeepsTheMiddleReadable() {
+        XCTAssertTrue(MacNowLayout.workPanelFits(windowWidth: 1100, sidebar: true))     // 1100-261-340-1 = 498
+        XCTAssertFalse(MacNowLayout.workPanelFits(windowWidth: 1040, sidebar: true))    // 438: hidden
+        XCTAssertTrue(MacNowLayout.workPanelFits(windowWidth: 821, sidebar: false))
+        XCTAssertFalse(MacNowLayout.workPanelFits(windowWidth: MacNowLayout.windowMinimum.width, sidebar: false))
+    }
+
     func testEarlierCollapsesOnlyForHomeBelowOneThousand() {
         XCTAssertFalse(MacNowLayout.showsSidebar(width: 999, nowSupported: true))
         XCTAssertTrue(MacNowLayout.showsSidebar(width: 1000, nowSupported: true))

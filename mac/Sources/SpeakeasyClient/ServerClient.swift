@@ -21,21 +21,14 @@ extension ClientIdentity {
     }()
 
     /// Sets the header on a request to the plugin (all of them: authenticated routes, pairing, probes).
-    /// Also says `X-Speakeasy-Projects: off` when this app holds Projects out (iOS sets the
-    /// `SpeakeasyProjectsHeldOut` default at launch): the plugin then files nothing this app starts
-    /// into a project, and the person's selection on their Hermes is never changed.
     public static func tag(_ request: inout URLRequest, defaults: UserDefaults = .standard) {
         if let value = current { request.setValue(value, forHTTPHeaderField: headerName) }
-        if defaults.bool(forKey: projectsHeldOutKey) { request.setValue("off", forHTTPHeaderField: projectsHeaderName) }
         // Build 75: the profile the app shows (a NAME; the plugin reaches it with that profile's own
         // key on the server). Set only by an app that switches; older plugins ignore it.
         if let profile = defaults.string(forKey: ProfileRoster.currentKey), !profile.isEmpty {
             request.setValue(profile, forHTTPHeaderField: ProfileRoster.headerName)
         }
     }
-
-    public static let projectsHeaderName = "X-Speakeasy-Projects"
-    public static let projectsHeldOutKey = "SpeakeasyProjectsHeldOut"
 
     #if os(iOS)
     private static func machine() -> String {
@@ -569,13 +562,11 @@ public final class ServerClient: @unchecked Sendable {
     /// A New chat: `startJob`, plus the Hermes session it runs in (plugins from 0.3.34 reply with
     /// `session_id` at once; nil from older ones, which the caller then looks up by run id).
     public func startChatSession(text: String, attachments: [String] = [], clientID: String = UUID().uuidString,
-                                 choice: ModelChoice? = nil, agent: String? = nil,
-                                 projectID: String? = nil) async throws -> (runID: String?, sessionID: String?) {
+                                 choice: ModelChoice? = nil, agent: String? = nil) async throws -> (runID: String?, sessionID: String?) {
         let clean = TaskMessageRequest.clean(text)
         guard clean != nil || !attachments.isEmpty else { throw HTTPError(status: 400, message: "The job is empty.") }
         var body: [String: Any] = ["text": clean ?? "", "source": "typed", "client_id": clientID]
         if !attachments.isEmpty { body["attachments"] = attachments }
-        if let projectID { body["project_id"] = projectID }   // SPK-254: a new chat inside a project
         if let agent {
             body["agent"] = agent   // another agent runs on its own model: no model fields
         } else if let choice, !choice.isEmpty { body.merge(choice.body()) { _, new in new } }
@@ -616,6 +607,16 @@ public final class ServerClient: @unchecked Sendable {
         let reply = try await post("/voice/home/message", body)
         guard let parsed = HomeChatReply(json: reply) else {
             throw HTTPError(status: 502, message: reply["error"] as? String ?? "Your Hermes didn't take that message.")
+        }
+        return parsed
+    }
+
+    /// SPK-644 Go deeper on a quick answer (servers with `home_quick`): the full job for the same
+    /// question. *replyID* is the quick answer's entry id; the reply is the job's acknowledgement.
+    public func homeGoDeeper(replyID: String, clientID: String = UUID().uuidString) async throws -> HomeChatReply {
+        let reply = try await post("/voice/home/message", ["text": "Go deeper", "client_id": clientID, "deeper": replyID])
+        guard let parsed = HomeChatReply(json: reply) else {
+            throw HTTPError(status: 502, message: reply["error"] as? String ?? "Your Hermes didn't start that.")
         }
         return parsed
     }

@@ -24,6 +24,7 @@ from typing import Any, Callable
 from . import __version__
 from . import calls as CALLS
 from . import agents as AG
+from . import instructions as instructions_mod
 from . import attachments as A
 from . import runstate as RS
 from . import questions as Q
@@ -34,6 +35,7 @@ from . import vocabulary as vocabulary_mod
 from . import settings as S
 from . import files as F
 from . import history as H
+from . import places as PL
 from . import usage as U
 from . import context_use as CU
 from . import messages as M
@@ -47,7 +49,7 @@ from .calls import (ACTIVE_RUN_STATES, SHARE_NOTE_KEY, APPROVED_MILESTONE, INPUT
                     Interaction, Notices, Runtime, SidebandWorker, call_work_running, end_shared, interaction_tasks, publish_state,
                     is_greeting, typed_text)
 from .cards import ImageRejected, _sniff, default_image_roots, fetch_image, read_local_image
-from .devices import CLIENT_HEADER, PROJECTS_HEADER, DeviceStore, parse_client
+from .devices import CLIENT_HEADER, DeviceStore, parse_client
 from .emails import CONTEXT_KEY, DraftInvalid, apply_edit, canonical_json, extract_email_drafts
 from . import agent_slot
 from .backends.hermes import hermes_agent
@@ -63,7 +65,6 @@ from .threads import THREAD_PLATFORMS
 from .settings import (GROK_BETA_OFF, max_call_seconds, OPENAI_KEY_NAME, Settings, SettingsError, default_voice, find_codex, hermes_api_base,
                        grok_beta_on, hermes_secret, openai_api_key, valid_delivery_target)
 from .secure_service import SecureInputMixin
-from . import projects as P_
 from .store import StateStore
 from .suggest import SuggestError, suggest
 from .threads import ThreadRunner, capability, sync_routes
@@ -165,7 +166,7 @@ CAPABILITIES["voice_notes"] = True
 # the way POST /voice/work starts one from typed words.
 CAPABILITIES["new_voice_notes"] = True
 # SPK-523: that new-chat voice note also carries New chat's picks (X-Speakeasy-Model, -Reasoning,
-# -Agent, -Project), the same fields typed words carry on POST /voice/work.
+# -Agent), the same fields typed words carry on POST /voice/work.
 CAPABILITIES["new_voice_note_choice"] = True
 # POST /voice/push + GET /voice/push/events/{id}: notifications while the app is closed (push.py).
 CAPABILITIES["push"] = True
@@ -193,6 +194,9 @@ CAPABILITIES["slash_skills"] = True
 # device-code login (codex_login.py). The plugin first looks for a working sign-in in every Codex
 # copy on the machine, and installs Codex when there is none; the app asks only when nothing works.
 CAPABILITIES["codex_login"] = True
+# SPK-678: POST /voice/drafts/{id} takes action "later" ("Not now": kept, sendable, no longer needs
+# you), and work rows carry ``drafts_waiting`` (does a pending draft here need you right now).
+CAPABILITIES["draft_later"] = True
 # Decision cards: POST /voice/tasks/{run_id}/question/{dismiss|undo}, history messages may name the
 # question they answer ("answers": run_id), and work carries question_closed (dismissed | moved_on).
 CAPABILITIES["question_actions"] = True
@@ -234,18 +238,14 @@ CAPABILITIES["now_focus"] = True  # SPK-124 phase 3: call.focus, on_call (asking
 # SPK-208: POST /voice/home/message (+ /voice/home/voice-message): Home is a chat with a coordinator;
 # ``stream`` entries of kind ``message`` (user / assistant) interleave with the job cards.
 CAPABILITIES["home_chat"] = True
+# SPK-644: a typed Home question can be answered by the quick lane (its reply carries `lane`, a label
+# and Go deeper; `POST /voice/home/message {"deeper": message_id}` starts the full job for it).
+CAPABILITIES["home_quick"] = True
 # b73 (home_state.py): ``stream.current`` + ``current: true`` on the current exchange's entries (clean
 # after 20 min without a message), ``stack`` {items, count, on_work} and ``recommendations`` on
 # /voice/now; GET /voice/home/stack, POST /voice/home/stack/{id}/dismiss {from: home|work},
 # GET /voice/home/recommendations, POST /voice/home/recommendations/{id}/dismiss.
 CAPABILITIES["home_stack"] = True
-# SPK-254: GET/POST /voice/projects, GET /voice/projects/{id}, PUT /voice/projects/{id}/notes,
-# POST /voice/projects/file, POST /voice/projects/offer/dismiss, PUT /voice/projects/selected (the
-# Home chip; GET /voice/projects carries ``selected``), ``project_id`` on POST /voice/work,
-# ``project`` on history rows and ``project`` / ``project_suggestion`` on Home's job cards. Off on a
-# Hermes without first-class projects, and held out of builds 73/74 unless SPEAKEASY_PROJECTS=1
-# (SPK-362, projects.held_out). status() asks again on every call.
-CAPABILITIES["projects"] = P_.available()
 
 
 _SHORTCUT_RE = re.compile(r"^[^\x00-\x1f<>{}]{1,24}$")
@@ -530,14 +530,6 @@ class VoiceService(SecureInputMixin):
         from .home_state import HomeState
         # b73: Home's current exchange, widget stack, dismiss rules and recommendations (home_state.py).
         self.home_state = HomeState(self, clock=lambda: self.now_model.clock())
-        # SPK-254: Hermes' projects plus Speakeasy's chat/job links (projects.py).
-        self.projects = P_.Projects(self.store, self.home, lambda: self.rt.state_db)
-        self.store.project_brief = self.projects.for_start  # a filed job's standing notes, in its brief
-        self.store.project_auto = self._project_auto  # a call's job joins the project Home works in
-        # Apps that hold Projects out (iOS build 73+) say so on every request (`X-Speakeasy-Projects:
-        # off`): nothing they start, from Home or on a call, is filed into a project, and the person's
-        # selection on this Hermes is left as it is. device id -> off, from that device's latest request.
-        self._projects_off: dict[str, bool] = {}
         self.history_events.after_change = self._now_changed
         self.rt.history_events = self.history_events
         Q.wire(self.store, self.rt)  # every closed question: decision_resolved + the push withdrawn
@@ -984,7 +976,6 @@ class VoiceService(SecureInputMixin):
             raise ServiceError(401, "unauthorized")
         if presence:
             self.push.seen(device_id)
-        self._projects_off[device_id] = str(headers.get(PROJECTS_HEADER) or "").strip().lower() == "off"
         # Profile switching: the app names the profile it looks at (a NAME, never a key). Checked
         # against the profiles this gateway serves; an unknown one is refused, never redirected.
         raw = headers.get(AG.PROFILE_HEADER)
@@ -1098,17 +1089,6 @@ class VoiceService(SecureInputMixin):
                 out["recommendations"] = {**body["recommendations"], "items": []}
         return out
 
-    def projects_off(self, device_id: str | None) -> bool:
-        """This device's app holds Projects out (``X-Speakeasy-Projects: off`` on its latest request):
-        new work it starts goes to no project, whatever is selected."""
-        return bool(device_id) and self._projects_off.get(device_id or "", False)
-
-    def _project_auto(self, key: str, device_id: str = "") -> str | None:
-        """A call's job joins the selected project, unless the call's app holds Projects out."""
-        if self.projects_off(device_id):
-            return None
-        return self.projects.auto_file(key)
-
     # -- push notifications (push.py) ----------------------------------------------------------
     def register_push(self, device_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return self.push.register(device_id, body)
@@ -1178,7 +1158,8 @@ class VoiceService(SecureInputMixin):
                                          delivery_label=label, channels=s["delivery"]["channels"],
                                          tour=P.tour_block(names, tour, label, s["delivery"]["channels"])
                                          if tour is not None else "", room=room, open_work=open_work,
-                                         vocabulary=vocabulary_mod.terms(self.home), max_chars=max_chars)
+                                         vocabulary=vocabulary_mod.terms(self.home),
+                                         standing=instructions_mod.standing(self.home), max_chars=max_chars)
 
     def create_session(self, body: dict[str, Any], request_id: str, device_id: str = "",
                        local: bool = False) -> dict[str, Any]:
@@ -2779,14 +2760,15 @@ class VoiceService(SecureInputMixin):
             digest, after = (value if isinstance(value, str) else shown), None
         if not isinstance(digest, str):
             raise ServiceError(400, "sha256 must be the draft's hash")
-        decide = {"send": "approve", "discard": "deny", "save": "save"}
+        decide = {"send": "approve", "discard": "deny", "save": "save", "later": "later"}
         if action == "discard":
             # Discarding never sends: a card a step behind the user's own edit still discards it.
             draft_id, digest = self._edit_base(draft_id, digest)
         if action in decide:
             out = self.decide_draft(draft_id, {"action": decide[action], "sha256": digest})
             return {"ok": True, "message": {"send": "Sending.", "discard": "Discarded.",
-                                            "save": "Saving it to your Drafts."}[action], **out}
+                                            "save": "Saving it to your Drafts.",
+                                            "later": "It'll wait on its job."}[action], **out}
         if action == "edit":
             if not isinstance(value, dict) or after not in (None, "send", "save"):
                 raise ServiceError(400, "edit takes the changed fields (and after: send or save)")
@@ -3315,19 +3297,8 @@ class VoiceService(SecureInputMixin):
         chats = body.get("chat_replies", False)
         if not isinstance(chats, bool):
             raise ServiceError(400, "chat_replies must be true or false.")
-        project_id = body.get("project_id")
-        if project_id is not None and not P_.available():
-            project_id = None   # SPK-362: a project page left open across the switch still starts the job, unfiled
-        if project_id is not None:
-            # SPK-254: a job started inside a project (or "for <project>, ..." at Home) is filed there,
-            # and the project's standing notes go into its first brief.
-            if not isinstance(project_id, str):
-                raise ServiceError(400, "project_id is a project's id.")
-            try:
-                project_id = self.projects._get(project_id).id
-            except P_.ProjectError as exc:
-                raise ServiceError(exc.status, exc.message) from None
         agent = self._body_agent(body)
+        # ``project_id`` (old apps, SPK-254 Projects, removed in SPK-650) is accepted and ignored.
         choice = self._body_choice({k: v for k, v in body.items() if k not in {"agent", "project_id", "chat_replies"}})
         if agent:
             choice = {"agent": agent}  # another agent runs on its own model and level
@@ -3354,18 +3325,8 @@ class VoiceService(SecureInputMixin):
                               route="work", text=text)
 
         def start(staged: list[A.Attachment]) -> dict[str, Any]:
-            if project_id:
-                self.projects.expect(text, project_id)
-            got = self._start_job(text, staged, choice=choice, new_chat=True, never_wait=never_wait, asked=asked,
-                                  **({"earlier": earlier} if earlier else {}))
-            if project_id:
-                key = self.store.key_for_task(got.get("task_id") or "") if got.get("task_id") else None
-                key = key or (self.store.key_for_run(got["run_id"]) if got.get("run_id") else None)
-                if key:
-                    self.projects.link("job", self.projects._job_key(key), project_id)
-                    got["project"] = {"id": project_id}
-                self._projects_changed()
-            return got
+            return self._start_job(text, staged, choice=choice, new_chat=True, never_wait=never_wait, asked=asked,
+                                   **({"earlier": earlier} if earlier else {}))
 
         return self._once(client_id, lambda: self._with_staged(device_id, ids, start), route="work", text=text)
 
@@ -4492,24 +4453,7 @@ class VoiceService(SecureInputMixin):
         return out
 
     def _history(self, query: dict[str, str], for_now: bool = False) -> dict[str, Any]:
-        page = self._history_raw(query, for_now)
-        self._mark_projects(page.get("sessions") or [])
-        return page
-
-    def _mark_projects(self, rows: list[dict[str, Any]]) -> None:
-        """SPK-254: each conversation in a project carries ``project`` {id, name} (Move to project
-        shows where it is; the list can badge it)."""
-        projects = getattr(self, "projects", None)
-        if projects is None or not rows:
-            return
-        known = {p.id: p for p in projects._read()}
-        if not known:
-            return
-        where = projects.session_projects()
-        for row in rows:
-            p = known.get(where.get(row.get("id") or ""))
-            if p is not None:
-                row["project"] = {"id": p.id, "name": p.name}
+        return self._history_raw(query, for_now)
 
     def _history_raw(self, query: dict[str, str], for_now: bool = False) -> dict[str, Any]:
         if self._view_strict() and not for_now:
@@ -4675,7 +4619,7 @@ class VoiceService(SecureInputMixin):
                      # SPK-522: an approval card waiting on its Post / Send / Buy button.
                      or any(isinstance(v, dict) and v.get("kind") == "confirm" and v.get("state", "pending") == "pending"
                             for j in jobs for v in (j.get("result") or {}).get("views") or []))
-        return {"session": {
+        return {"session": H.with_place({
             "id": sid, "title": H.tidy_title(title) if title else (
                 H.tidy_title(H.preview_text(first_user, 60)) if first_user else "Untitled conversation"),
             "source": "speakeasy" if own else meta["source"],
@@ -4690,7 +4634,7 @@ class VoiceService(SecureInputMixin):
             "jobs": jobs, "approvals": self._session_approvals(keys), **self._session_models(sid, meta, jobs),
             "queued": self.queued_for(keys, sid), "steered": self.steered_for(keys, sid),
             **({"agent": agent} if (agent := self._agent_info(sid)) else {}),
-            **self._session_usage(sid, continued), **self._session_context(sid, continued)}}
+            **self._session_usage(sid, continued), **self._session_context(sid, continued)}, None if own else meta.get("place"))}
 
     def _session_context(self, sid: str, continued: list[str]) -> dict[str, Any]:
         """``context``: which model answered this conversation's latest call and how full its context
@@ -4977,6 +4921,7 @@ class VoiceService(SecureInputMixin):
             return {"ok": True, "session_id": sid, "via": "linked", "run_id": got.get("run_id"),
                     "delivered_as": "follow_up", "task": got.get("task")}
         label = H.source_label(meta["source"], meta.get("display_name"), meta.get("chat_type"), False)
+        label = PL.place_line(meta.get("place") or {}) or label   # SPK-642: "Telegram · Life admin"
         title = (meta.get("title") or "").strip() or "this conversation"
         context = self._sessions_for(sid).linked_context(sid, title, label, text)
         got = self._start_job(text, staged, context=context, link_to=sid)
@@ -4985,134 +4930,6 @@ class VoiceService(SecureInputMixin):
                 "delivered_as": "linked", "task": got.get("task")}
 
     # -- session actions from the panel's context menu (rename, pin, archive, read) -------------------
-    # -- Projects (SPK-254, projects.py) -----------------------------------------------------------
-    def _projects_call(self, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-        if not P_.available():
-            if P_.held_out():
-                raise ServiceError(501, "Projects aren't in this version of Speakeasy yet.")
-            raise ServiceError(501, f"This {self.agent_name} doesn't have projects yet. Update Hermes to use them.")
-        try:
-            return fn()
-        except P_.ProjectError as exc:
-            raise ServiceError(exc.status, exc.message) from None
-
-    def _projects_changed(self) -> None:
-        """Every device's panel, project page and Home cards refresh (one event, the history feed)."""
-        self.forget_history_cache()
-        self.history_events.publish("projects_changed", {})
-        self._now_changed()
-
-    def projects_list(self) -> dict[str, Any]:
-        """``GET /voice/projects``: Hermes' projects with chat/job counts, plus at most one offer."""
-        return self._projects_call(self.projects.list)
-
-    def project_create(self, body: dict[str, Any]) -> dict[str, Any]:
-        """``POST /voice/projects {name, icon?, color?, from_offer?, sessions?}``: a name-only Hermes
-        project (``hermes project list`` shows it too)."""
-        out = self._projects_call(lambda: self.projects.create(body))
-        self._projects_changed()
-        return out
-
-    def project_page(self, project_id: str) -> dict[str, Any]:
-        """``GET /voice/projects/{id}``: the project, its chats, its jobs and its Kanban board."""
-        name = self.settings.get()["assistant_name"]
-
-        def history(ids: set[str]) -> dict[str, Any]:
-            page = self._history_one({"limit": str(H.MAX_PAGE), "include_archived": "1"}, self.rt.state_db,
-                                     set(ids), False)
-            self._mark_projects(page.get("sessions") or [])
-            return page
-
-        def work(key: str) -> dict[str, Any] | None:
-            got = self.store.work(idem_key=self.store.newest_in_job(key) or key, assistant_name=name)
-            if not got:
-                return None
-            keep = ("run_id", "task_id", "title", "status", "session_id", "started_at", "finished_at",
-                    "short_status", "now_line", "summary")
-            return {k: got.get(k) for k in keep if got.get(k) is not None}
-
-        def board(slug: str) -> dict[str, Any] | None:
-            try:
-                rows = self.boards.list().get("boards") or []
-            except Exception:  # noqa: BLE001 - a missing board just isn't shown
-                return None
-            return next((b for b in rows if b.get("slug") == slug), None)
-
-        return self._projects_call(lambda: self.projects.page(project_id, history, work, board))
-
-    def project_notes(self, project_id: str, body: dict[str, Any]) -> dict[str, Any]:
-        """``PUT /voice/projects/{id}/notes {notes}``: standing notes added to jobs filed into it."""
-        out = self._projects_call(lambda: self.projects.set_notes(project_id, body))
-        self._projects_changed()
-        return out
-
-    def project_file(self, body: dict[str, Any]) -> dict[str, Any]:
-        """``POST /voice/projects/file {session_id | run_id, project_id}``: file a chat or a job into a
-        project; ``project_id`` null takes it out, "" declines the job card's suggestion. Always an
-        explicit action by the person; nothing is ever filed on its own."""
-        if not isinstance(body, dict) or "project_id" not in body or len(
-                [k for k in ("session_id", "run_id") if k in body]) != 1 or not set(body) <= {
-                "session_id", "run_id", "project_id"}:
-            raise ServiceError(400, "Send a session_id or a run_id, and a project_id.")
-        pid = body["project_id"]
-        if pid is not None and not isinstance(pid, str):
-            raise ServiceError(400, "project_id is a project's id, null or \"\".")
-
-        def go() -> dict[str, Any]:
-            project = self.projects._get(pid).id if pid else pid
-            if "session_id" in body:
-                sid = body["session_id"]
-                if not isinstance(sid, str) or not H.valid_session_id(sid):
-                    raise ServiceError(404, "I couldn't find that conversation.")
-                if project == "":
-                    raise ServiceError(400, "A conversation is filed into a project or taken out (null).")
-                # Taken out = an explicit "not in a project" ("" overrides a folder match too).
-                self.projects.link("session", sid, project if project else "")
-                # Its Speakeasy jobs move with it.
-                with self.store._lock:
-                    keys = [r[0] for r in self.store._db.execute(
-                        "SELECT idem_key FROM runs WHERE session_id=?", (sid,)).fetchall()]
-                for key in keys:
-                    self.projects.link("job", self.projects._job_key(key), project if project else "")
-                return {"ok": True, "session_id": sid, "project_id": project}
-            run_id = body["run_id"]
-            key = (self.store.key_for_run(run_id) or self.store.key_for_task(run_id)) if isinstance(run_id, str) else None
-            if not key:
-                raise ServiceError(404, "I couldn't find that task.")
-            job = self.projects._job_key(key)
-            if self.projects.is_auto(job):
-                self.projects.asked(key)
-                if project == "":
-                    # Declining "file into X?" on a job the Home chip filed keeps it where it is.
-                    return {"ok": True, "run_id": run_id, "project_id": self.projects.project_of_key(key)}
-            self.projects.link("job", self.projects._job_key(key), project if project else "")
-            session = self.store.session_for(key)
-            if session and project:
-                self.projects.link("session", session, project)
-            elif session and project is None:
-                self.projects.link("session", session, "")
-            return {"ok": True, "run_id": run_id, "project_id": project}
-
-        out = self._projects_call(go)
-        self._projects_changed()
-        return out
-
-    def project_select(self, body: dict[str, Any]) -> dict[str, Any]:
-        """``PUT /voice/projects/selected {project_id}``: the project Home works in (the composer chip,
-        the call dock and the side panel share it), or null for Home."""
-        out = self._projects_call(lambda: self.projects.select(body))
-        self._projects_changed()
-        self._now_changed()
-        return out
-
-    def project_offer_dismiss(self, body: dict[str, Any]) -> dict[str, Any]:
-        """``POST /voice/projects/offer/dismiss {subject}``: never offer a project for it again."""
-        if not isinstance(body, dict) or set(body) != {"subject"}:
-            raise ServiceError(400, "Send the offer's subject.")
-        out = self._projects_call(lambda: self.projects.dismiss_offer(body["subject"]))
-        self._projects_changed()
-        return out
-
     def history_action(self, session_id: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
         """``POST /voice/history/{id}/{rename|pin|archive|read}``. Rename and archive go through Hermes' own
         ``PATCH /api/sessions/{id}`` (so Hermes' other apps show the same title and hide the same
@@ -5383,8 +5200,7 @@ class VoiceService(SecureInputMixin):
             fields["client_id"] = client_id
         for header, name in (("X-Speakeasy-Mode", "mode"), ("X-Speakeasy-Answers", "answers"),
                              ("X-Speakeasy-Reply-To", "reply_to"), ("X-Speakeasy-Model", "model"),
-                             ("X-Speakeasy-Reasoning", "reasoning"), ("X-Speakeasy-Agent", "agent"),
-                             ("X-Speakeasy-Project", "project_id")):
+                             ("X-Speakeasy-Reasoning", "reasoning"), ("X-Speakeasy-Agent", "agent")):
             value = (headers.get(header) or "").strip()
             if value:
                 fields[name] = value
@@ -5406,8 +5222,8 @@ class VoiceService(SecureInputMixin):
         if target == "new":
             return self._voice_message_new(fields, upload, data, device_id)
         # A new chat's picks (SPK-523) mean nothing to an existing chat or task: that chat keeps its own.
-        for key in ("model", "reasoning", "agent", "project_id"):
-            if target != "home" or key == "project_id":
+        if target != "home":
+            for key in ("model", "reasoning", "agent"):
                 fields.pop(key, None)
         if target == "home":
             return self._voice_message_home(fields, upload, data, device_id)
@@ -5887,9 +5703,9 @@ class VoiceService(SecureInputMixin):
         """approve | deny | revise one draft, bound to the exact hash the user saw."""
         action, digest, instructions = body.get("action"), body.get("sha256"), body.get("instructions")
         if (not set(body) <= {"action", "sha256", "instructions", "edit"}
-                or action not in {"approve", "deny", "revise", "edit", "save"}
+                or action not in {"approve", "deny", "revise", "edit", "save", "later"}
                 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
-            raise ServiceError(400, "action (approve|deny|revise|edit|save) and sha256 are required")
+            raise ServiceError(400, "action (approve|deny|revise|edit|save|later) and sha256 are required")
         if ("edit" in body) != (action == "edit"):
             raise ServiceError(400, "edit carries the changed fields, and only for action edit")
         if action == "revise":
@@ -5908,6 +5724,8 @@ class VoiceService(SecureInputMixin):
             return self._edit_draft(draft, body["edit"])
         if action == "save":
             return self._save_draft(draft)
+        if action == "later":
+            return self._later_draft(draft)
         target = {"approve": "approved", "deny": "denied", "revise": "revising"}[action]
         # Idempotent: repeating a decision already taken returns the current state, never re-sends.
         already = {"approve": {"approved", "sent", "failed"}, "deny": {"denied"}, "revise": {"revising"}}[action]
@@ -5964,6 +5782,21 @@ class VoiceService(SecureInputMixin):
         self.store.progress(draft["_key"], "milestone", "You edited the email draft")
         self.publish_all(draft["_key"])
         return self._draft_view(fresh)
+
+    def _later_draft(self, draft: dict[str, Any]) -> dict[str, Any]:
+        """"Not now" (SPK-678): the draft stays pending and sendable from its job page and Work, but
+        stops needing you: no amber orb, no Lock Screen or widget row, no call-board carry, no Home
+        recommendation. Nothing runs in Hermes. Idempotent; only a pending draft can be put off."""
+        if draft["status"] != "pending":
+            raise ServiceError(409, f"draft is {draft['status']}")
+        self.store.later_draft(draft["draft_id"])
+        home = getattr(self, "home_state", None)
+        if home is not None:
+            home.invalidate()
+        self.publish_all(draft["_key"])
+        view = self._draft_view(self.store.draft(draft["draft_id"]) or draft)
+        view["draft"]["later"] = True
+        return view
 
     def _save_draft(self, draft: dict[str, Any]) -> dict[str, Any]:
         """Save draft: the task puts exactly this email in the mail account's Drafts (or updates the
@@ -6366,8 +6199,7 @@ class VoiceService(SecureInputMixin):
             "version": __version__,
             # What this server supports from the UX contract; a missing flag means an older server.
             # Features the agent doesn't offer are off (agent_slot.capabilities).
-            # ``projects`` is asked now, the same way the projects routes ask (SPK-362's flag).
-            "capabilities": agent_slot.capabilities({**CAPABILITIES, "projects": P_.available()}, self.agent),
+            "capabilities": agent_slot.capabilities(CAPABILITIES, self.agent),
             # Which agent this server talks to (older apps ignore it; no field = Hermes).
             "agent": agent_slot.agent_info(self.agent, self.host),
         }

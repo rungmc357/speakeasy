@@ -13,6 +13,7 @@ protocol HistoryBackend: AnyObject {
     /// New chat; returns the new task's run id (or a session id). `agent`: the Hermes profile it
     /// talks to (servers with `agents`; nil = Speakeasy's own).
     func startChat(text: String, clientID: String, choice: ModelChoice?, agent: String?) async throws -> String?
+    func startChat(text: String, clientID: String, choice: ModelChoice?, agent: String?, attachments: [String]) async throws -> String?
     /// Servers with `agents`: the agent picker's list.
     func agents() async throws -> AgentRoster
     func answerApproval(sessionID: String, runID: String, choice: String) async throws
@@ -43,6 +44,10 @@ enum HistorySessionAction: Equatable {
 }
 
 extension HistoryBackend {
+    /// New chat with pictures or documents (Geo 11-30). Backends without uploads start it without them.
+    func startChat(text: String, clientID: String, choice: ModelChoice?, agent: String?, attachments: [String]) async throws -> String? {
+        try await startChat(text: text, clientID: clientID, choice: choice, agent: agent)
+    }
     func act(_ action: HistorySessionAction, sessionID: String) async throws {}
     func dismissQuestion(runID: String, undo: Bool) async throws {}
     func cancelQueued(sessionID: String, clientID: String) async throws {}
@@ -71,6 +76,13 @@ final class LiveHistoryBackend: HistoryBackend {
     func send(_ request: HistoryMessageRequest) async throws -> HistoryMessageReply { try await api.sendToSession(request) }
     func startChat(text: String, clientID: String, choice: ModelChoice?, agent: String?) async throws -> String? {
         try await api.startChat(text: text, clientID: clientID, choice: choice, agent: agent)
+    }
+    func startChat(text: String, clientID: String, choice: ModelChoice?, agent: String?, attachments: [String]) async throws -> String? {
+        guard !attachments.isEmpty else { return try await startChat(text: text, clientID: clientID, choice: choice, agent: agent) }
+        switch try await api.startNewChat(text: text, attachments: attachments, clientID: clientID, choice: choice, agent: agent) {
+        case .job(let runID, let sessionID): return sessionID ?? runID
+        case .chat: return nil
+        }
     }
     func agents() async throws -> AgentRoster { try await api.agents() }
     func answerApproval(sessionID: String, runID: String, choice: String) async throws {
@@ -105,14 +117,26 @@ final class HistoryStore: ObservableObject {
     @Published private(set) var list = HistoryList(shown: HistoryAutomation.shown)
     /// nil: nothing open yet.
     @Published private(set) var target: HistoryTarget? {
-        didSet { if oldValue != target { choosingSendMode = false } }
+        didSet {
+            guard oldValue != target else { return }
+            choosingSendMode = false
+            syncComposer()
+            // Picks belong to the chat they were added in.
+            if !attachments.isEmpty { for p in attachments.picks { attachments.remove(p.id) }; attachments.notice = nil }
+        }
     }
+    /// The open composer's words (Geo 11-30, latency): typing changes only this box, so the thread
+    /// and the sidebar don't redraw on every keystroke.
+    let composerText = ComposerText()
+    /// The open composer's pictures and documents (Geo 11-30: threads take uploads too).
+    let attachments = AttachmentTray()
     @Published private(set) var conversations: [String: HistoryConversation] = [:]
     @Published private(set) var detailErrors: [String: String] = [:]
     @Published private(set) var outbox = HistoryOutbox()
     @Published var searchText = "" { didSet { scheduleSearch() } }
-    /// What's typed, per target ("new" for New chat).
-    @Published var drafts: [String: String] = [:]
+    /// What's typed, per target ("new" for New chat). Not published: the open one is mirrored in
+    /// `composerText`, which only the composer observes.
+    var drafts: [String: String] = [:] { didSet { syncComposer() } }
     @Published private(set) var voice = MacVoiceMessage()
     @Published private(set) var level: Float = 0
     @Published var openSections: Set<String> = []
@@ -170,8 +194,6 @@ final class HistoryStore: ObservableObject {
         didSet { if showingBoard { showingFiles = false } else { board.stopRefreshing() } }
     }
     /// Files your agent made (servers with `files`): the sidebar row and its pane.
-    /// Hermes' projects and where Home works (servers with `projects`, SPK-254).
-    let projects = ProjectsModel()
     let files = AgentFilesModel()
     @Published var filesSupported = false
     @Published private(set) var showingFiles = false { didSet { if showingFiles { showingBoard = false } } }
@@ -186,7 +208,7 @@ final class HistoryStore: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var clockTimer: Timer?
 
-    init() { bindPending() }
+    init() { bindPending(); wireComposer(); attachments.api = { [weak self] in (self?.backend as? LiveHistoryBackend)?.api } }
 
     // MARK: List
 
@@ -219,7 +241,22 @@ final class HistoryStore: ObservableObject {
         board.stopRefreshing()
         pollTask?.cancel(); pollTask = nil
         feed?.stop()
-        cancelVoice()
+        holdVoice()
+    }
+
+    static let heldVoiceText = "Not sent: window closed"
+
+    /// The window is closing (SPK-670): a voice message being recorded is kept, never thrown away and
+    /// never sent unasked. A voice note stays on the page as an unsent bubble with Retry (play it
+    /// first); dictated words stop and land in the field for review.
+    func holdVoice() {
+        guard voice.flow.isRecording else { cancelVoice(); return }
+        if voice.sendsOnStop {
+            _ = voice.handle(.micTapped(now: Date()))   // back to idle; the clip is kept, not sent
+            sendVoiceNote(hold: true)
+        } else {
+            tapMic()   // stop: the recognizer's words go into the draft, as when you press Stop
+        }
     }
 
     func refresh() { run(list.reset()) }
@@ -354,6 +391,7 @@ final class HistoryStore: ObservableObject {
         showingBoard = false
         showingFiles = false
         guard target != .session(sessionID) else { return }
+        MacSessionLanding.shared.opened(sessionID)
         cancelVoice()
         target = .session(sessionID)
         newChatError = nil; answerError = nil
@@ -386,6 +424,8 @@ final class HistoryStore: ObservableObject {
 
     /// View › Chats (⌘2): the conversation list (the sidebar's search, or Earlier when it's narrow).
     @Published var revealChats = 0
+    /// View › Work Panel (⌥⌘0): bumped to open or close the Work panel on the right.
+    @Published var toggleWorkPanel = 0
     func showChats() {
         revealChats += 1
         focusSearch += 1
@@ -482,7 +522,30 @@ final class HistoryStore: ObservableObject {
     var draftKey: String { target?.sessionID ?? "new" }
     var draft: String {
         get { drafts[draftKey] ?? "" }
-        set { drafts[draftKey] = newValue; slash.update(text: skillsSupported ? newValue : "") }
+        set { drafts[draftKey] = newValue; updateSlash(newValue) }
+    }
+
+    /// The composer box shows the open target's draft (after a switch, a send, a restore).
+    private func syncComposer() {
+        let want = drafts[draftKey] ?? ""
+        if composerText.text != want { composerText.text = want }
+    }
+
+    /// Typing in the box: keep the draft, and touch the "/" list only when it really changes (an
+    /// assignment to a published property redraws every page that watches the store).
+    func wireComposer() {
+        composerText.changed = { [weak self] text in
+            guard let self else { return }
+            let key = self.draftKey
+            if (self.drafts[key] ?? "") != text { self.drafts[key] = text }
+            self.updateSlash(text)
+        }
+    }
+
+    private func updateSlash(_ text: String) {
+        var next = slash
+        next.update(text: skillsSupported ? text : "")
+        if next != slash { slash = next }
     }
 
     // MARK: Skills ("/" in the composer; servers with `slash_skills`)
@@ -578,8 +641,11 @@ final class HistoryStore: ObservableObject {
         let source: HistoryMessageRequest.Source = voice.reviewing ? .voiceMessage : .typed
         let answers = replyingTo.flatMap { r in conversations[target?.sessionID ?? ""].map { thread($0) }?
             .waiting.contains(where: { $0.id == r.id }) == true ? r.questionRunID : nil }
+        // Uploads still going (or failed) hold the send; the field says why.
+        guard attachments.ready else { attachments.notice = "Wait for the upload to finish, or remove it."; return }
         guard deliver(draft, source: source, answers: answers, mode: answers == nil ? mode : nil) else { return }
         drafts[draftKey] = nil
+        attachments.clear()
         replyingTo = nil
         voice.handle(.sent)
     }
@@ -590,7 +656,8 @@ final class HistoryStore: ObservableObject {
     private func deliver(_ text: String, source: HistoryMessageRequest.Source, answers: String? = nil,
                          mode: MessageMode? = nil) -> Bool {
         if let id = target?.sessionID, !pendingModels.isEmpty || (modelEpoch > 0 && modelConfirmed[id] != modelEpoch) { return false }
-        guard let target, let outgoing = target.outgoing(text, source: source, answers: answers), let backend else { return false }
+        guard let target, let outgoing = target.outgoing(text, source: source, attachments: attachments.serverIDs, answers: answers),
+              let backend else { return false }
         switch outgoing {
         case .message(var request):
             request.mode = mode
@@ -603,10 +670,11 @@ final class HistoryStore: ObservableObject {
                 queuedForNewChat.append((text, source)); return true
             }
             startingChat = true; newChatError = nil
+            let files = attachments.serverIDs
             Task { [weak self] in
                 do {
                     let ref = try await backend.startChat(text: text, clientID: clientID, choice: self?.newChatModel,
-                                                          agent: self?.pickedAgent?.id)
+                                                          agent: self?.pickedAgent?.id, attachments: files)
                     await self?.openStarted(ref)
                 } catch {
                     self?.startingChat = false
@@ -937,10 +1005,11 @@ final class HistoryStore: ObservableObject {
 
     /// Stop = sent: the whole recording goes to the session as a voice note. The bubble shows at
     /// once (play, waveform, length); Hermes writes it down on arrival and the words appear under it.
-    private func sendVoiceNote() {
+    private func sendVoiceNote(hold: Bool = false) {
         level = 0
         guard let clip = recorder.finishClip(), clip.duration >= 0.4 else {
-            apply(voice.handle(.failed(VoiceMessageFlow.nothingHeardText))); return
+            if !hold { apply(voice.handle(.failed(VoiceMessageFlow.nothingHeardText))) }
+            return
         }
         guard let session = target?.sessionID, let backend else { return }
         let answers = replyingTo.flatMap { r in conversations[session].map { thread($0) }?
@@ -953,6 +1022,7 @@ final class HistoryStore: ObservableObject {
                             meta: .init(duration: clip.duration, levels: VoiceClipStore.bars(clip.levels)))
         replyingTo = nil
         outbox.add(voiceNote: note, session: session, at: Date())
+        if hold { outbox.mark(note.clientID, .failed(Self.heldVoiceText)); return }
         transmit(voiceNote: note, session: session, backend)
     }
 

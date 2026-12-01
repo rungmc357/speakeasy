@@ -158,6 +158,7 @@ struct HomeStepContent: View {
 
 // MARK: Home smoke (development only)
 
+#if DEBUG
 /// `--home-smoke <dir>`: snapshots the Home tab and the setup step with a sample device list
 /// (no server or Home Assistant is contacted). Run on a development machine, never a user's.
 @MainActor
@@ -200,7 +201,9 @@ enum HomeSmoke {
         }
     }
 }
+#endif
 
+#if DEBUG
 /// The Settings tab body without its network loading, for the smoke snapshot.
 private struct HomeSettingsPreview: View {
     @EnvironmentObject var app: AppModel
@@ -215,7 +218,9 @@ private struct HomeSettingsPreview: View {
         .padding(20)
     }
 }
+#endif
 
+#if DEBUG
 private struct HomeStepPreview: View {
     @State private var selection: Set<String> = Set(HomeSmoke.sample.includedIDs)
     var body: some View {
@@ -228,3 +233,4 @@ private struct HomeStepPreview: View {
         }
     }
 }
+#endif

@@ -100,12 +100,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyDockPolicy()
         MacAppearance.apply()
         let args = ProcessInfo.processInfo.arguments
+        // Release keeps only the update check, which runs on a copy of the signed app before a release.
+        if let i = args.firstIndex(of: "--update-smoke"), i + 1 < args.count {
+            AppUpdater.shared.runSmoke(feed: args[i + 1]); return
+        }
+        // SPK-650: every other launch-arg harness (smoke runs, screenshots, film frames, previews) is
+        // test scaffolding and exists only in Debug builds.
         #if DEBUG
         if let i = args.firstIndex(of: "--confirm-shots"), i + 1 < args.count { ConfirmationShots.run(dir: args[i + 1]); return }
-        #endif
         if let i = args.firstIndex(of: "--welcome-shots"), i + 1 < args.count { DispatchQueue.main.async { WelcomeShots.run(dir: args[i + 1]) }; return }
         if let i = args.firstIndex(of: "--now-mac-shots"), i + 1 < args.count { NowMacShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--history-shots"), i + 1 < args.count { HistoryShots.run(dir: args[i + 1]); return }
+        if let i = args.firstIndex(of: "--hold-recording-smoke"), i + 1 < args.count { HoldRecordingSmoke.run(dir: args[i + 1]); return }
+        if let i = args.firstIndex(of: "--card-panel-smoke"), i + 1 < args.count { CardPanelSmoke.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--secure-input-shots"), i + 1 < args.count { SecureInputShots.run(dir: args[i + 1]); return }
         if args.contains("--native-offer-smoke") { NativeSmoke.offer(); return }
         if args.contains("--native-mic-smoke") { NativeSmoke.mic(); return }
@@ -143,9 +150,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             CardsSmoke.run(json: args[i + 1], dir: args[i + 2]); return
         }
         if let index = args.firstIndex(of: "--ui-preview") { runPreview(args, index: index); return }
-        if let i = args.firstIndex(of: "--update-smoke"), i + 1 < args.count {
-            AppUpdater.shared.runSmoke(feed: args[i + 1]); return
-        }
         if let i = args.firstIndex(of: "--home-smoke"), i + 1 < args.count {
             HomeSmoke.run(app: app, dir: args[i + 1]); return
         }
@@ -161,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let i = args.firstIndex(of: "--settings-smoke"), i + 3 < args.count {
             SettingsSmoke.run(app: app, dir: args[i + 1], provider: args[i + 2], model: args[i + 3]); return
         }
+        #endif
 
         native = NativeVoiceClient(config: app.config)
         history.voice = native.model
@@ -195,12 +200,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         registerCallHotKey(app.callShortcut)
         observeModel()
 
+        #if DEBUG
         if let i = args.firstIndex(of: "--settings-open-smoke"), i + 1 < args.count {
             runSettingsOpenSmoke(dir: args[i + 1]); return
         }
         // `--chrome-smoke <dir>` (ChromeSmoke.swift): the real app delegate, menus and windows, with
         // no server, no setup window and no update checks.
         let chromeSmoke = args.firstIndex(of: "--chrome-smoke").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+        #else
+        let chromeSmoke: String? = nil
+        #endif
         if chromeSmoke == nil {
             if let link = pendingLink { pendingLink = nil; handlePairURL(link) }
             else if !app.isPaired || !UserDefaults.standard.bool(forKey: Prefs.onboardingDone) { showOnboarding() }
@@ -228,7 +237,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.history.store.boardsSupported = caps?.boards ?? false
                     self.history.store.skillsSupported = caps?.slashSkills ?? false
                     self.history.store.filesSupported = caps?.files ?? false
-                    self.wireProjects(caps?.projects ?? false)
                     self.wireNow(caps?.now ?? false)
                 }
             }
@@ -264,10 +272,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Task { await self?.app.checkPluginVersion() }
             }
             .store(in: &bag)
+        #if DEBUG
         if let dir = chromeSmoke {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.runChromeSmoke(dir: dir) }
             return
         }
+        #endif
         Task { await app.checkPluginVersion() }
         configurePluginUpdate()
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self] in
@@ -351,6 +361,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             if MacNowPresentation.shared.callExpanded { self.collapseCall() } else { self.expandCall() }
         }
+        commands.toggleWorkPanel = { [weak self] in
+            guard let self else { return }
+            self.showHistory()
+            self.history.store.toggleWorkPanel += 1
+        }
         commands.showWindow = { [weak self] in self?.showMainWindow() }
         commands.checkForUpdates = { [weak self] in self?.checkForUpdatesFromMenu() }
         commands.openSettings = { [weak self] in self?.openSettings() }
@@ -403,6 +418,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if active { native.end() }
+        // SPK-670: quitting mid-recording keeps Home's voice message (and typed words) for next launch.
+        MacHomeComposerModel.shared.holdRecording()
         room?.discard()   // what listening mode heard lives only in memory; quitting drops it
     }
 
@@ -555,14 +572,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Home (SPK-124): the window's Now column, and the menu bar dot while a question waits.
     private var questionsWaiting = 0
-    /// SPK-254: Hermes' projects (sidebar section + Home's chip), one stored choice with the phone.
-    private func wireProjects(_ on: Bool) {
-        let projects = history.store.projects
-        if projects.backend == nil { projects.backend = LiveProjectsBackend { [weak self] in self?.native.api } }
-        MacHomeComposerModel.shared.projects = projects
-        if projects.supported != on { projects.supported = on }
-    }
-
     func wireNow(_ on: Bool) {
         history.store.nowSupported = on
         MacNowPresentation.shared.enabled = on
@@ -573,6 +582,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         now.api = { [weak self] in self?.native.api }
         MacHomeComposerModel.shared.api = { [weak self] in self?.native.api }
         MacHomeComposerModel.shared.status = { [weak self] in self?.app.status }
+        // SPK-670: Home's unsent words and a kept voice message survive quitting.
+        if !MacHomeComposerModel.shared.keeps { MacHomeComposerModel.shared.keepAcrossLaunches() }
         now.onQuestions = { [weak self] n in
             guard let self, n != self.questionsWaiting else { return }
             self.questionsWaiting = n
@@ -631,6 +642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         app.showSettings()
     }
 
+    #if DEBUG
     /// SettingsOpenSmoke through this app's real wiring: the same menu items, notification handler,
     /// Setup check button and call-problem fixes a user clicks.
     private func runSettingsOpenSmoke(dir: String) {
@@ -663,6 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ]
         SettingsOpenSmoke.run(dir: dir, entries: entries)
     }
+    #endif
 
     private func settingsItem(_ menu: NSMenu?, key: String) -> (NSMenu, Int)? {
         guard let menu else { return nil }
@@ -909,7 +922,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.skillsSupported = app.status?.capabilities?.slashSkills ?? false
         if store.files.backend == nil { store.files.backend = LiveAgentFilesBackend { [weak self] in self?.native.api } }
         store.filesSupported = app.status?.capabilities?.files ?? false
-        wireProjects(app.status?.capabilities?.projects ?? false)
         wireNow(app.status?.capabilities?.now ?? false)
         store.setCallLive(native.model.state.connection.isInCall)
         prepareToShowWindow()
@@ -1332,6 +1344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Previews (offline; no network)
 
+    #if DEBUG
     private func runPreview(_ args: [String], index: Int) {
         let name = index + 1 < args.count ? args[index + 1] : "listening"
         guard let fixture = PreviewFixtures.state(name) else {
@@ -1360,6 +1373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
     }
+    #endif
 }
 
 /// What the menu bar follows of the call's screen sharing.

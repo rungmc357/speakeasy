@@ -43,6 +43,7 @@ def _update(service: Any, run_id: str, index: int, expected: str, changes: dict)
         store._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (C.canonical(result), key))
         store._db.execute("UPDATE confirmation_claims SET state=? WHERE run_id=? AND card_index=? AND sha256=?",
                           (claim_state, run_id, index, expected))
+        C.touch(store._db, key)
     service.publish_all(key)
 
 
