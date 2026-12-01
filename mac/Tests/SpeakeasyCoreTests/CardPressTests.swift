@@ -22,6 +22,11 @@ final class CardPressTests: XCTestCase {
         XCTAssertEqual(CardPress(state: .failed, label: "Couldn't reach Hermes").title(for: "Start the fix"), "Try again")
         XCTAssertEqual(CardPress(state: .queued, label: "").line, "Queued · starts when the current step ends")
         XCTAssertEqual(CardPress(state: .started, runID: "run_9").line, "Working on it · Open")
+        XCTAssertEqual(CardPress(state: .started, label: "Rebasing on main", runID: "run_9").line, "Rebasing on main · Open")
+        XCTAssertEqual(CardPress(state: .started, label: "Rebasing on main").line, "Rebasing on main")
+        XCTAssertEqual(CardPress(state: .sending).announcement(for: "Start the fix"), "Sending Start the fix")
+        XCTAssertEqual(CardPress(state: .queued).announcement(for: "Start the fix"), "Sent. Queued · starts when the current step ends")
+        XCTAssertEqual(CardPress(state: .done, runID: "r").announcement(for: "Start the fix"), "Start the fix: done. See result")
         XCTAssertEqual(CardPress(state: .failed, label: "Couldn't reach Hermes").line, "Didn't go through · Couldn't reach Hermes")
         XCTAssertNil(CardPress(state: .sent).line)
     }

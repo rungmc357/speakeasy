@@ -2249,11 +2249,20 @@ class StateStore:
         key = self.key_for_run(run_id)
         return self.run_status(key) if key else None
 
+    def line_of_run(self, run_id: str) -> str | None:
+        """A running task's short status line by its run id, else None (card_press: Started's line)."""
+        key = self.key_for_run(run_id)
+        if not key:
+            return None
+        with self._lock:
+            row = self._db.execute("SELECT short_status FROM runs WHERE idem_key=?", (key,)).fetchone()
+        return row[0] if row and row[0] else None
+
     def press_progress(self, result: Any) -> Any:
         """A stored result with each card button the user pressed carrying its ``progress`` (SPK-686)."""
         from .card_press import resolve, with_progress
         return with_progress(result, lambda press: resolve(
-            press, queued=self.queued_message, steered=self.steered_message, run_status=self.status_of_run))
+            press, queued=self.queued_message, steered=self.steered_message, run_status=self.status_of_run, run_line=self.line_of_run))
 
     def settle_steered(self, client_id: str, state: str, seen_at: float | None = None,
                        follow_up_run: str | None = None) -> bool:

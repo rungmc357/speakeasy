@@ -150,9 +150,24 @@ public struct CardPress: Equatable, Sendable {
         switch state {
         case .sending, .sent: return nil
         case .queued: return label.isEmpty ? "Queued · starts when the current step ends" : label
-        case .started: return runID == nil ? "Working on it" : "Working on it · Open"
+        case .started:
+            // The task's own live line when the server sent one ("Rebasing on main"), then Open.
+            let live = label.isEmpty ? "Working on it" : label
+            return runID == nil ? live : "\(live) · Open"
         case .done: return nil
         case .failed: return label.isEmpty || label == "Didn't go through" ? "Didn't go through" : "Didn't go through · \(label)"
+        }
+    }
+
+    /// What VoiceOver hears when the button moves to this state (the toast that used to say it is gone).
+    public func announcement(for label: String) -> String {
+        let title = title(for: label)
+        switch state {
+        case .sending: return "Sending \(label)"
+        case .done: return "\(label): done. See result"
+        default:
+            if let line { return "\(title). \(line)" }
+            return title
         }
     }
 

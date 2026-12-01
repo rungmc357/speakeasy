@@ -49,18 +49,32 @@ def record(result: dict[str, Any], index: int, action: str, press: dict[str, Any
     return {**result, PRESSES: presses}
 
 
-def _run_state(status: Any, reason: str | None = None) -> dict[str, Any]:
+def _run_state(status: Any, reason: str | None = None, line: str | None = None) -> dict[str, Any]:
     if status == "completed":
         return {"state": "done", "label": LABELS["done"]}
     if status in TERMINAL:
         return {"state": "failed", "label": reason or "It stopped before finishing"}
-    return {"state": "started", "label": LABELS["started"]}
+    # Started: the task's own live line ("Rebasing on main") when it has one.
+    live = " ".join(str(line).split())[:80] if isinstance(line, str) and line.strip() else ""
+    return {"state": "started", "label": live or LABELS["started"]}
 
 
 def resolve(press: dict[str, Any], *, queued: Callable[[str], dict[str, Any] | None],
             steered: Callable[[str], dict[str, Any] | None],
-            run_status: Callable[[str], Any]) -> dict[str, Any]:
-    """What became of one press, from the message records it left (store lookups passed in)."""
+            run_status: Callable[[str], Any],
+            run_line: Callable[[str], str | None] | None = None) -> dict[str, Any]:
+    """What became of one press, from the message records it left (store lookups passed in).
+    *run_line*: the running task's live status line, shown under a Started button."""
+    def run_state(run: str | None) -> dict[str, Any]:
+        status = run_status(run) if run else None
+        line = None
+        if run and run_line is not None and status not in TERMINAL:
+            try:
+                line = run_line(run)
+            except Exception:
+                line = None
+        return _run_state(status, line=line)
+
     if press.get("error"):
         return {"state": "failed", "label": press["error"], "at": press.get("at")}
     cid = press.get("client_id") or ""
@@ -81,9 +95,9 @@ def resolve(press: dict[str, Any], *, queued: Callable[[str], dict[str, Any] | N
         if state == "unused":
             return {**out, "state": "failed", "label": "The task stopped before reading this"}
         if state == "follow_up" and row.get("follow_up_run"):
-            return {**out, **_run_state(run_status(row["follow_up_run"])), "run_id": row["follow_up_run"]}
+            return {**out, **run_state(row["follow_up_run"]), "run_id": row["follow_up_run"]}
         if state == "seen":
-            return {**out, **_run_state(run_status(run) if run else None), **({"run_id": run} if run else {})}
+            return {**out, **run_state(run), **({"run_id": run} if run else {})}
         return {**out, "state": "sent", "label": LABELS["sent"], **({"run_id": run} if run else {})}
     if delivered == "pending":
         return {**out, "state": "sent", "label": LABELS["sent"]}
@@ -91,7 +105,7 @@ def resolve(press: dict[str, Any], *, queued: Callable[[str], dict[str, Any] | N
         status = run_status(run)
         if status is None:
             return {**out, "state": "sent", "label": LABELS["sent"], "run_id": run}
-        return {**out, **_run_state(status), "run_id": run}
+        return {**out, **run_state(run), "run_id": run}
     return {**out, "state": "sent", "label": LABELS["sent"]}
 
 
