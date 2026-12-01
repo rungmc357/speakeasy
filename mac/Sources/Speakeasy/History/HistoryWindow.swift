@@ -576,6 +576,23 @@ enum HistoryShots {
                     exit(1)
                 }
             }
+            if ProcessInfo.processInfo.environment["HISTORY_NAV"] != nil {
+                // Geo 11-30: the new window: Home in the middle; a chat replaces it (one message box,
+                // Back to Home); Work as a panel on the right; a dropped screenshot in a thread.
+                UserDefaults.standard.set(false, forKey: "speakeasy.workPanel")
+                await shot("nav-1-home") { store.goHome() }
+                await shot("nav-2-chat") { store.openSections = []; store.open("s_dinner") }
+                await shot("nav-3-chat-work") { UserDefaults.standard.set(true, forKey: "speakeasy.workPanel") }
+                await shot("nav-4-home-work") { store.goHome() }
+                await shot("nav-5-thread-attachment") {
+                    UserDefaults.standard.set(false, forKey: "speakeasy.workPanel")
+                    store.open("s_dinner")
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    if let data = DemoReviewPanel.picture(2), let url = ComposerDrop.write(data) { store.attachments.demoAdd(url) }
+                    store.draft = "Which of these fits eight best?"
+                }
+                exit(0)
+            }
             await shot("1-session-tool-calls") {
                 store.open("s_flaky")
                 try? await Task.sleep(nanoseconds: 300_000_000)
