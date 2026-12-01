@@ -367,6 +367,7 @@ final class HistoryStore: ObservableObject {
         showingBoard = false
         showingFiles = false
         guard target != .session(sessionID) else { return }
+        MacSessionLanding.shared.opened(sessionID)
         cancelVoice()
         target = .session(sessionID)
         newChatError = nil; answerError = nil

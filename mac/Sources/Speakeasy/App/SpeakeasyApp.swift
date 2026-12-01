@@ -112,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let i = args.firstIndex(of: "--now-mac-shots"), i + 1 < args.count { NowMacShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--history-shots"), i + 1 < args.count { HistoryShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--hold-recording-smoke"), i + 1 < args.count { HoldRecordingSmoke.run(dir: args[i + 1]); return }
+        if let i = args.firstIndex(of: "--card-panel-smoke"), i + 1 < args.count { CardPanelSmoke.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--secure-input-shots"), i + 1 < args.count { SecureInputShots.run(dir: args[i + 1]); return }
         if args.contains("--native-offer-smoke") { NativeSmoke.offer(); return }
         if args.contains("--native-mic-smoke") { NativeSmoke.mic(); return }

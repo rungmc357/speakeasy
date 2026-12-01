@@ -138,6 +138,8 @@ final class MacNowModel: ObservableObject {
     @Published private(set) var resultCards: [String: ViewCard] = [:]
     /// Screenshots: the result cards to draw, by run (no server).
     var demoCards: [String: ViewCard] = [:]
+    /// Screenshots and smoke checks: each run's whole written answer for its panel (SPK-675; no server).
+    var demoFull: [String: String] = [:]
     private var loadingCards: Set<String> = []
 
     /// Home's stack as shown: the plugin's (or one worked out from an older plugin's items), less
@@ -179,6 +181,8 @@ struct MacNowColumn: View {
     /// Narrow window (no sidebar): the Earlier toggle's popover state; nil when the sidebar shows.
     var earlier: Binding<Bool>? = nil
     @ObservedObject var composer = MacHomeComposerModel.shared
+    /// SPK-675: the open card's panel (card → panel → thread).
+    @ObservedObject var panel = MacCardPanelModel.shared
     @State private var workOpen = false
     @State private var focusID: String?
     /// SPK-533: Home's chat follows its newest message unless you've scrolled up to read.
@@ -220,7 +224,7 @@ struct MacNowColumn: View {
                     } else {
                         ForEach(now.visible) { item in
                             MacNowCard(item: item, now: now, selected: isOpen(item), focused: now.home?.call?.focus == item.id) {
-                                if let sid = item.sessionID { store.open(sid) }
+                                panel.present(item)
                             }
                         }
                     }
@@ -271,6 +275,11 @@ struct MacNowColumn: View {
             MacHomeBottomBar(voice: voice, composer: composer)
         }
         .onAppear { now.start() }
+        // SPK-675: a card's panel over Home: the card, its decision and the whole answer; its handle
+        // opens the conversation at the latest reply.
+        .sheet(item: $panel.item) { item in
+            MacCardPanel(item: item, now: now, store: store) { panel.close() }
+        }
         // Mac matches iPhone (phase 1): Home draws the iPhone's page gradient at Home's strength,
         // its cards are the see-through direction-B cards, and the accent is brass, not system blue.
         .background(HomeCanvasView(strength: HomeCanvas.homeStrength))
@@ -358,6 +367,8 @@ struct MacNowCard: View {
     @ObservedObject var now: MacNowModel
     var selected = false
     var focused = false
+    /// SPK-675: drawn inside its own panel: the whole-card click is off (the pills still answer).
+    var inPanel = false
     let onOpen: () -> Void
 
     @Environment(\.cardStyle) private var look
@@ -386,11 +397,13 @@ struct MacNowCard: View {
                           lineWidth: focused ? 1.5 : 1))
         .opacity(item.kind == .seenAnswer && !selected ? 0.85 : 1)
         .contentShape(Rectangle())
-        .onTapGesture(perform: onOpen)
+        // SPK-675: a click anywhere on the card opens its panel (never straight to the conversation).
+        .onTapGesture { if !inPanel { onOpen() } }
         // No Clear on Home (b72): a card leaves from its own menu, to Earlier.
-        .contextMenu { Button("Dismiss") { now.dismiss(item) } }
+        .contextMenu { if !inPanel { Button("Open") { onOpen() }; Button("Dismiss") { now.dismiss(item) } } }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("mac-now-\(item.id)")
+        .accessibilityAction { if !inPanel { onOpen() } }
+        .accessibilityIdentifier(inPanel ? "mac-panel-card" : "mac-now-\(item.id)")
     }
 
     @ViewBuilder private func choices(_ q: NowQuestion) -> some View {

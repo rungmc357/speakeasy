@@ -633,6 +633,17 @@ struct HistorySessionView: View {
     let conversation: HistoryConversation
     /// Token counts, context and cost are opt-in (Settings › General › Display).
     @AppStorage(Prefs.showUsage) private var showUsage = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// SPK-675: opened from a card's panel, the page lands on the top of the latest reply, marked New
+    /// with a soft highlight that fades once read (state shared, so a redraw keeps it).
+    @ObservedObject private var landing = MacSessionLanding.shared
+    /// This page has landed (once per open).
+    @State private var landedOn: String?
+    /// Where the thread's end sits in the visible page, and the page's height ("Latest" hides when
+    /// the end is on screen).
+    @State private var endY: CGFloat = 0
+    @State private var viewport: CGFloat = 0
+    private var endVisible: Bool { viewport <= 0 || endY <= viewport + 8 }
 
     var body: some View {
         let c = conversation
@@ -668,10 +679,12 @@ struct HistorySessionView: View {
                             let mark = marks[m.id]
                             VStack(spacing: 12) {
                                 if let mark { HistoryTimeMark(mark: mark) }
+                                if m.id == landing.newReply[c.id] { MacSessionNewDivider().padding(.top, 2) }
                                 HistoryMessageView(message: m, sessionID: c.id, store: store,
                                                    via: ChatLabel.fromChat(m.id) ? via : nil,
                                                    lastInGroup: next?.role != m.role || next.map { ChatLabel.fromChat($0.id) } != ChatLabel.fromChat(m.id)
                                                        || (next.map { marks[$0.id] != nil } ?? false))
+                                    .modifier(MacSessionReplyHighlight(on: m.id == landing.highlighted))
                             }
                                 .padding(.top, mark == nil && i > 0 && messages[i - 1].role == m.role && m.role != .note ? -12 : 0)
                                 .id(m.id)
@@ -705,26 +718,89 @@ struct HistorySessionView: View {
                             Text(error).font(.system(size: 11.5)).foregroundStyle(Live.red)
                         }
                         Color.clear.frame(height: 4).id("end")
+                            .background(GeometryReader { g in
+                                Color.clear.preference(key: SessionEndKey.self, value: g.frame(in: .named("session-scroll")).minY)
+                            })
                     }
                     .frame(maxWidth: HistoryLook.readable, alignment: .leading)
                     .padding(.horizontal, 28).padding(.top, 34).padding(.bottom, 18)
                     .frame(maxWidth: .infinity)
                 }
+                .coordinateSpace(name: "session-scroll")
+                .background(GeometryReader { g in
+                    Color.clear.onAppear { viewport = g.size.height }.onChange(of: g.size.height) { _, h in viewport = h }
+                })
+                .onPreferenceChange(SessionEndKey.self) { endY = $0 }
                 .background(alignment: .top) { MoodGlow(mood: HistoryLook.mood(c.state)).frame(height: 260).opacity(0.75) }
                 .onAppear {
+                    // SPK-675: opened from a card's panel, it lands on the top of the latest reply.
+                    if land(proxy, c, thread) { return }
                     proxy.scrollTo("end", anchor: .bottom)
                     // Again once the thread has laid out (long sessions land on the newest message).
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { proxy.scrollTo("end", anchor: .bottom) }
                 }
                 .onChange(of: thread.messages.count) { _, _ in withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: c.id) { _, _ in
+                    landedOn = nil
+                    if land(proxy, c, thread) { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { proxy.scrollTo("end", anchor: .bottom) }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: Self.toLatest)) { _ in
+                    withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
+                }
+                // Opened from a card's panel while this page is already open: land again.
+                .onReceive(landing.$armedSession.dropFirst()) { armed in
+                    guard armed == c.id else { return }
+                    landedOn = nil
+                    _ = land(proxy, c, thread)
+                }
+            }
+            // SPK-675: "↓ Latest" once the page opened at a reply's top and its end is out of view, in
+            // its own row above the message box, so it never covers a message.
+            if landedOn != nil && !endVisible {
+                Button { NotificationCenter.default.post(name: Self.toLatest, object: nil) } label: {
+                    Label("Latest", systemImage: "arrow.down").font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(.regularMaterial, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: HistoryLook.readable, alignment: .trailing)
+                .padding(.horizontal, 28).padding(.top, 4)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("session-latest")
+                .transition(.opacity)
             }
             HistoryComposer(store: store, placeholder: "Message “\(TaskMessageCopy.shortName(c.title, limit: 34))”", enabled: true)
         }
         .animation(.snappy(duration: 0.3), value: c.jobs.map { "\($0.runID ?? "")\($0.status)" })
     }
+
+    /// SPK-675: opened from a card's panel, the page scrolls to the top of the latest reply
+    /// (`ThreadLanding`), marks it New and gives it a highlight that fades once read. False when the
+    /// page wasn't opened from a panel or there's no reply to land on: it keeps its end.
+    private func land(_ proxy: ScrollViewProxy, _ c: HistoryConversation, _ thread: HistoryThread) -> Bool {
+        guard landing.isArmed(c.id), let target = MacSessionLanding.target(thread.messages) else { return false }
+        landedOn = target
+        let first = landing.newReply[c.id] != target
+        landing.landed(c.id, on: target)
+        if first { landing.highlighted = target }
+        Task { @MainActor in
+            // The thread lays its rows out over a few frames: land again once it has.
+            for delay in [0, 60, 250] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                proxy.scrollTo(target, anchor: .top)
+            }
+            guard first else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 1.2)) {
+                if landing.highlighted == target { landing.highlighted = nil }
+            }
+        }
+        return true
+    }
+
+    static let toLatest = Notification.Name("speakeasy.mac.sessionToLatest")
 
     static func layout(_ c: HistoryConversation, _ thread: HistoryThread) -> SessionTaskLayout {
         // A task waiting on an approval or a question shows as that card only (no twin above it).
@@ -810,6 +886,11 @@ struct HistorySessionView: View {
 
 private extension HistoryConversation {
     var isSpeakeasy: Bool { source == "speakeasy" }
+}
+
+private struct SessionEndKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 /// A board worker's card as the top of its chat: the issue and its one-line goal, a link to the
