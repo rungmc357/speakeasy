@@ -79,6 +79,7 @@ extension Notification.Name {
 
 // MARK: - Demo (screenshots; invented, work-first data, in the server's JSON shapes)
 
+#if DEBUG
 @MainActor
 final class DemoHistoryBackend: HistoryBackend {
     var sessions: [HistorySession]
@@ -184,6 +185,7 @@ final class DemoHistoryBackend: HistoryBackend {
         }
     }
 }
+#endif
 
 enum DemoHistory {
     static func snippet(_ text: String, around q: String) -> String {
@@ -439,6 +441,7 @@ enum DemoHistory {
 
 // MARK: - Screenshots (`--history-shots <dir>`)
 
+#if DEBUG
 /// The panel state behind the demo dinner chat's review cards: one task with an email draft, one
 /// with three pictures (drawn here; invented data, no network).
 @MainActor
@@ -503,7 +506,9 @@ enum DemoReviewPanel {
         return rep.representation(using: .png, properties: [:])
     }
 }
+#endif
 
+#if DEBUG
 @MainActor
 enum HistoryShots {
     private static var controller: HistoryWindowController?
@@ -523,9 +528,6 @@ enum HistoryShots {
         c.store.boardsSupported = true
         c.store.files.backend = DemoAgentFilesBackend()
         c.store.filesSupported = true
-        c.store.projects.backend = DemoProjectsBackend()
-        c.store.projects.supported = true
-        MacHomeComposerModel.shared.projects = c.store.projects
         if ProcessInfo.processInfo.environment["HISTORY_NOW"] != nil {
             c.store.nowSupported = true
             MacNowModel.shared.demo = MacDemoNow.home()
@@ -1029,6 +1031,7 @@ enum HistoryShots {
         try png.write(to: URL(fileURLWithPath: path))
     }
 }
+#endif
 
 /// Screenshots: no mic.
 @MainActor

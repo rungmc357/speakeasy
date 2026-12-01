@@ -99,7 +99,7 @@ extension View {
     }
 }
 
-/// A plain sentence-case section title (\u{201C}Projects\u{201D}, \u{201C}Today\u{201D}).
+/// A plain sentence-case section title (\u{201C}Today\u{201D}).
 struct SidebarSectionTitle: View {
     var title: String
     var body: some View {
@@ -190,9 +190,6 @@ struct HistorySidebar: View {
             header.padding(.top, 34).padding(.horizontal, 16)
             search.padding(.horizontal, 12).padding(.top, 12)
             filterRow.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 8)
-            if store.supported {
-                MacProjectsSidebarSection(store: store, projects: store.projects, part: .home).padding(.horizontal, 6).padding(.bottom, 6)
-            }
             if store.supported && store.schedulesSupported {
                 ScheduledSidebarRow(store: store, schedules: store.schedules).padding(.horizontal, 6).padding(.bottom, 6)
             }
@@ -201,9 +198,6 @@ struct HistorySidebar: View {
             }
             if store.supported && store.filesSupported {
                 FilesSidebarRow(store: store, files: store.files).padding(.horizontal, 6).padding(.bottom, 6)
-            }
-            if store.supported {
-                MacProjectsSidebarSection(store: store, projects: store.projects).padding(.horizontal, 6).padding(.bottom, 6)
             }
             if !store.supported { updateNote } else { listBody }
         }
@@ -639,6 +633,17 @@ struct HistorySessionView: View {
     let conversation: HistoryConversation
     /// Token counts, context and cost are opt-in (Settings › General › Display).
     @AppStorage(Prefs.showUsage) private var showUsage = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// SPK-675: opened from a card's panel, the page lands on the top of the latest reply, marked New
+    /// with a soft highlight that fades once read (state shared, so a redraw keeps it).
+    @ObservedObject private var landing = MacSessionLanding.shared
+    /// This page has landed (once per open).
+    @State private var landedOn: String?
+    /// Where the thread's end sits in the visible page, and the page's height ("Latest" hides when
+    /// the end is on screen).
+    @State private var endY: CGFloat = 0
+    @State private var viewport: CGFloat = 0
+    private var endVisible: Bool { viewport <= 0 || endY <= viewport + 8 }
 
     var body: some View {
         let c = conversation
@@ -674,10 +679,12 @@ struct HistorySessionView: View {
                             let mark = marks[m.id]
                             VStack(spacing: 12) {
                                 if let mark { HistoryTimeMark(mark: mark) }
+                                if m.id == landing.newReply[c.id] { MacSessionNewDivider().padding(.top, 2) }
                                 HistoryMessageView(message: m, sessionID: c.id, store: store,
                                                    via: ChatLabel.fromChat(m.id) ? via : nil,
                                                    lastInGroup: next?.role != m.role || next.map { ChatLabel.fromChat($0.id) } != ChatLabel.fromChat(m.id)
                                                        || (next.map { marks[$0.id] != nil } ?? false))
+                                    .modifier(MacSessionReplyHighlight(on: m.id == landing.highlighted))
                             }
                                 .padding(.top, mark == nil && i > 0 && messages[i - 1].role == m.role && m.role != .note ? -12 : 0)
                                 .id(m.id)
@@ -711,26 +718,89 @@ struct HistorySessionView: View {
                             Text(error).font(.system(size: 11.5)).foregroundStyle(Live.red)
                         }
                         Color.clear.frame(height: 4).id("end")
+                            .background(GeometryReader { g in
+                                Color.clear.preference(key: SessionEndKey.self, value: g.frame(in: .named("session-scroll")).minY)
+                            })
                     }
                     .frame(maxWidth: HistoryLook.readable, alignment: .leading)
                     .padding(.horizontal, 28).padding(.top, 34).padding(.bottom, 18)
                     .frame(maxWidth: .infinity)
                 }
+                .coordinateSpace(name: "session-scroll")
+                .background(GeometryReader { g in
+                    Color.clear.onAppear { viewport = g.size.height }.onChange(of: g.size.height) { _, h in viewport = h }
+                })
+                .onPreferenceChange(SessionEndKey.self) { endY = $0 }
                 .background(alignment: .top) { MoodGlow(mood: HistoryLook.mood(c.state)).frame(height: 260).opacity(0.75) }
                 .onAppear {
+                    // SPK-675: opened from a card's panel, it lands on the top of the latest reply.
+                    if land(proxy, c, thread) { return }
                     proxy.scrollTo("end", anchor: .bottom)
                     // Again once the thread has laid out (long sessions land on the newest message).
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { proxy.scrollTo("end", anchor: .bottom) }
                 }
                 .onChange(of: thread.messages.count) { _, _ in withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: c.id) { _, _ in
+                    landedOn = nil
+                    if land(proxy, c, thread) { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { proxy.scrollTo("end", anchor: .bottom) }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: Self.toLatest)) { _ in
+                    withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
+                }
+                // Opened from a card's panel while this page is already open: land again.
+                .onReceive(landing.$armedSession.dropFirst()) { armed in
+                    guard armed == c.id else { return }
+                    landedOn = nil
+                    _ = land(proxy, c, thread)
+                }
+            }
+            // SPK-675: "↓ Latest" once the page opened at a reply's top and its end is out of view, in
+            // its own row above the message box, so it never covers a message.
+            if landedOn != nil && !endVisible {
+                Button { NotificationCenter.default.post(name: Self.toLatest, object: nil) } label: {
+                    Label("Latest", systemImage: "arrow.down").font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(.regularMaterial, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: HistoryLook.readable, alignment: .trailing)
+                .padding(.horizontal, 28).padding(.top, 4)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("session-latest")
+                .transition(.opacity)
             }
             HistoryComposer(store: store, placeholder: "Message “\(TaskMessageCopy.shortName(c.title, limit: 34))”", enabled: true)
         }
         .animation(.snappy(duration: 0.3), value: c.jobs.map { "\($0.runID ?? "")\($0.status)" })
     }
+
+    /// SPK-675: opened from a card's panel, the page scrolls to the top of the latest reply
+    /// (`ThreadLanding`), marks it New and gives it a highlight that fades once read. False when the
+    /// page wasn't opened from a panel or there's no reply to land on: it keeps its end.
+    private func land(_ proxy: ScrollViewProxy, _ c: HistoryConversation, _ thread: HistoryThread) -> Bool {
+        guard landing.isArmed(c.id), let target = MacSessionLanding.target(thread.messages) else { return false }
+        landedOn = target
+        let first = landing.newReply[c.id] != target
+        landing.landed(c.id, on: target)
+        if first { landing.highlighted = target }
+        Task { @MainActor in
+            // The thread lays its rows out over a few frames: land again once it has.
+            for delay in [0, 60, 250] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                proxy.scrollTo(target, anchor: .top)
+            }
+            guard first else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 1.2)) {
+                if landing.highlighted == target { landing.highlighted = nil }
+            }
+        }
+        return true
+    }
+
+    static let toLatest = Notification.Name("speakeasy.mac.sessionToLatest")
 
     static func layout(_ c: HistoryConversation, _ thread: HistoryThread) -> SessionTaskLayout {
         // A task waiting on an approval or a question shows as that card only (no twin above it).
@@ -816,6 +886,11 @@ struct HistorySessionView: View {
 
 private extension HistoryConversation {
     var isSpeakeasy: Bool { source == "speakeasy" }
+}
+
+private struct SessionEndKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 /// A board worker's card as the top of its chat: the issue and its one-line goal, a link to the
@@ -1335,157 +1410,6 @@ struct HistoryFinishedRow: View {
             }
         }
         .frame(maxWidth: .infinity)
-    }
-}
-
-struct HistoryTaskCard: View {
-    let job: WorkInfo
-    /// Token counts, context and cost are opt-in (Settings › General › Display).
-    @AppStorage(Prefs.showUsage) private var showUsage = false
-    private var running: Bool { !["completed", "failed", "cancelled"].contains(job.status) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: icon).font(.system(size: 11, weight: .bold)).foregroundStyle(tint).accessibilityHidden(true)
-                Text(job.title ?? job.summary ?? "Task").font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                Spacer(minLength: 6)
-                Text(word).font(.system(size: 11, weight: .semibold)).foregroundStyle(tint)
-            }
-            // What it is doing now, from its real steps (the plugin's live line), then what it has done
-            // so far. Never the opening plan: that was a guess made at handoff.
-            if running, let now = Self.nowLine(job) {
-                HStack(spacing: 6) {
-                    LiveDot(color: Live.brass, size: 6)
-                    Text(now).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
-                }
-                .accessibilityIdentifier("history-task-now-line")
-            }
-            if running, let soFar = Self.soFar(job) {
-                Text("So far: \(soFar)").font(.system(size: 11.5)).foregroundStyle(.tertiary).lineLimit(2)
-                    .accessibilityIdentifier("history-task-so-far")
-            }
-            if job.status == "failed", let why = job.failureReason ?? job.failure?.text {
-                Text(why).font(.system(size: 12)).foregroundStyle(Live.red).lineLimit(3)
-            }
-            if showUsage, let ctx = job.context { ContextUseLine(context: ctx, text: ctx.line, size: 10.5) }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Live.card))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(running ? 0.4 : 0.15), lineWidth: 0.75))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("history-task-card")
-    }
-
-    static func nowLine(_ job: WorkInfo) -> String? { TaskLiveLine.now(job) }
-    static func soFar(_ job: WorkInfo) -> String? { TaskLiveLine.soFar(job) }
-
-    /// A finished card says when: "Done 9:05 PM".
-    private var word: String {
-        switch job.status {
-        case "completed", "failed", "cancelled": return TaskLineCopy.outcome(job)
-        case "waiting_for_approval": return "Needs your OK"
-        default: return "Working"
-        }
-    }
-    private var icon: String {
-        switch job.status {
-        case "completed": return "checkmark.circle.fill"
-        case "failed": return "exclamationmark.triangle.fill"
-        case "cancelled": return "stop.circle.fill"
-        case "waiting_for_approval": return "hand.raised.fill"
-        default: return "sparkles"
-        }
-    }
-    private var tint: Color {
-        switch job.status {
-        case "completed": return Live.green
-        case "failed", "waiting_for_approval": return Live.red
-        case "cancelled": return .secondary
-        default: return Live.brass
-        }
-    }
-}
-
-struct HistoryHelpersCard: View {
-    let helpers: [JobSubagent]
-    let sessionID: String
-    @ObservedObject var store: HistoryStore
-
-    var body: some View {
-        let working = helpers.filter(\.isRunning).count
-        LiveCard(title: helpers.count == 1 ? "Helper" : "Helpers", symbol: "person.2.fill",
-                 trailing: working > 0 ? "\(working) of \(helpers.count) working" : "\(helpers.count)", padding: 4) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(helpers.enumerated()), id: \.element.id) { i, h in
-                    if i > 0 { Divider().overlay(Live.hairline).padding(.leading, 30) }
-                    row(h)
-                }
-            }
-        }
-        .accessibilityIdentifier("history-helpers")
-    }
-
-    private func row(_ h: JobSubagent) -> some View {
-        let key = "\(sessionID)|helper:\(h.id)"
-        let open = store.openSections.contains(key)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Group {
-                    switch h.status {
-                    case .running: LiveDot(color: Live.brass, size: 7)
-                    case .done: Circle().fill(Live.green).frame(width: 7, height: 7)
-                    case .failed: Circle().fill(Live.red).frame(width: 7, height: 7)
-                    case .stopped: Circle().strokeBorder(Color.primary.opacity(0.45), lineWidth: 1.3).frame(width: 8, height: 8)
-                    }
-                }
-                .frame(width: 14)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(h.title).font(.system(size: 12.5, weight: .semibold)).lineLimit(2)
-                    if let line = h.line, !open || h.isRunning {
-                        Text(line).font(.system(size: 11.5)).foregroundStyle(h.status == .failed ? Live.red.opacity(0.9) : .secondary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 6)
-                if let d = h.elapsed(now: store.now) {
-                    Text(Live.clock(d)).font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(open ? 90 : 0))
-            }
-            .padding(.horizontal, 8).padding(.vertical, 8).contentShape(Rectangle())
-            .onTapGesture {
-                withAnimation(Live.reduceMotion ? nil : .snappy(duration: 0.22)) {
-                    if open { store.openSections.remove(key) } else { store.openSections.insert(key) }
-                }
-            }
-            if open {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let goal = h.goal { label("Asked to"); Text(goal).font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.75)).textSelection(.enabled) }
-                    if let summary = h.summary {
-                        label(h.status == .failed ? "What went wrong" : "What it found")
-                        Text(summary).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !h.activity.isEmpty {
-                        label(h.activity.count == 1 ? "Its step" : "Its steps")
-                        ForEach(h.activity.reversed()) { item in
-                            ToolCallRow(item: item, live: h.isRunning && item.status == .running, now: store.now,
-                                        open: store.openSections.contains("\(key)|\(item.id)")) {
-                                let k = "\(key)|\(item.id)"
-                                if store.openSections.contains(k) { store.openSections.remove(k) } else { store.openSections.insert(k) }
-                            }
-                        }
-                        .padding(.leading, -8)
-                    }
-                }
-                .padding(.leading, 32).padding(.trailing, 4).padding(.bottom, 10)
-                .transition(.opacity)
-            }
-        }
-    }
-
-    private func label(_ t: String) -> some View {
-        Text(t.uppercased()).font(.system(size: 9.5, weight: .semibold)).tracking(0.6).foregroundStyle(.tertiary)
     }
 }
 

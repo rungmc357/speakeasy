@@ -6156,23 +6156,6 @@ class SidebandWorker:
         if earlier:
             prompt = prompt.rstrip() + "\n\n" + P.earlier_reply_block(earlier)
         self.store.set_meta("turn_context:" + session_id, context[-MAX_TRANSCRIPT:])
-        project_auto = getattr(self.store, "project_auto", None)  # SPK-254: Home's project chip
-        if project_auto is not None and not self.VOICELESS:
-            try:
-                # a job started on a call files into the project Home works in (not from an app
-                # that holds Projects out: Service.projects_off)
-                project_auto(idem, device_id=self.interaction.device_id)
-            except Exception:  # noqa: BLE001 - filing is a bonus; the job still starts
-                logger.debug("speakeasy: couldn't file a call's job", exc_info=True)
-        project_brief = getattr(self.store, "project_brief", None)  # SPK-254: a filed job's standing notes
-        if project_brief is not None:
-            try:
-                block = project_brief(idem, request or "")
-            except Exception:  # noqa: BLE001 - notes are a bonus; the job still starts
-                logger.debug("speakeasy: project notes unavailable", exc_info=True)
-                block = ""
-            if block:
-                prompt = prompt.rstrip() + "\n\n" + block
         try:
             choice = await self.model_choice(task_id, idem, session_id, request)
             extra: dict[str, Any] = {**({"images": images} if images else {}), **({"choice": choice} if choice else {})}

@@ -1382,6 +1382,7 @@ struct UsageDisplaySection: View {
     }
 }
 
+#if DEBUG
 /// `--settings-calls-snapshot <dir>`: the On calls section with invented values (default, and No
 /// limit), as PNGs. Development only; no server.
 @MainActor
@@ -1479,9 +1480,11 @@ enum CallLimitsSnapshot {
         }
     }
 }
+#endif
 
 // MARK: Settings smoke (development only)
 
+#if DEBUG
 /// `--settings-smoke <dir>`: the real Behavior tab against the paired server. Walks the routing
 /// picker through the same state changes its dropdowns make, checks the Save/Revert bar at each
 /// step, saves, and snapshots each state. Run on a development machine, never a user's.
@@ -1536,8 +1539,10 @@ enum SettingsSmoke {
         }
     }
 }
+#endif
 
 
+#if DEBUG
 /// `--voice-smoke <dir>`: renders the real ChatGPT-sign-in voice picker, snapshots it, and checks that
 /// every voice marked with a preview resolves to a bundled clip AVAudioPlayer can open. Development only.
 @MainActor
@@ -1570,3 +1575,4 @@ enum VoiceSmoke {
         }
     }
 }
+#endif

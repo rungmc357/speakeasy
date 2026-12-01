@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import SpeakeasyCore
 import SpeakeasyClient
@@ -141,3 +142,4 @@ enum LiveCallSmoke {
         var errorDescription: String? { message }
     }
 }
+#endif

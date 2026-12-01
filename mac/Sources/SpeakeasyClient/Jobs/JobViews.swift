@@ -712,40 +712,6 @@ public struct JobTile: View {
     }
 }
 
-/// Plan steps as segments: done green, current blue, the rest grey.
-public struct StepBar: View {
-    var done: Int
-    var total: Int
-    public init(done: Int, total: Int) { self.done = done; self.total = total }
-    public var body: some View {
-        if JobLook.touch {
-            // One thin bar in the accent, like the system's linear progress.
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.12))
-                    Capsule().fill(JobLook.brass)
-                        .frame(width: g.size.width * CGFloat(min(done + 1, total)) / CGFloat(max(total, 1)))
-                }
-            }
-            .frame(height: 4)
-            .accessibilityElement()
-            .accessibilityLabel("Step \(min(done + 1, total)) of \(total)")
-        } else {
-            segments
-        }
-    }
-
-    private var segments: some View {
-        HStack(spacing: 3) {
-            ForEach(0..<max(total, 1), id: \.self) { i in
-                Capsule().fill(i < done ? JobStyle.green.opacity(0.85) : i == done ? JobStyle.nowBlue : Color.primary.opacity(0.12))
-                    .frame(height: 4)
-            }
-        }
-        .accessibilityLabel("Step \(min(done + 1, total)) of \(total)")
-    }
-}
-
 // MARK: - Job view
 
 /// A job view's content under its header: the decision brief, approval, cards, live steps, report,

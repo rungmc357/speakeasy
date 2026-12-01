@@ -22,7 +22,12 @@ enum Live {
     static let well = Color.adaptive(dark: Color.black.opacity(0.32), light: Color.black.opacity(0.05))
 
     /// Reduce Motion, read from the system (hosted scroll content doesn't inherit the environment).
-    static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || FilmFrames.stillMotion }
+    static var reduceMotion: Bool {
+        #if DEBUG
+        if FilmFrames.stillMotion { return true }
+        #endif
+        return NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     static func tint(_ mood: LiveMood) -> Color {
         switch mood {

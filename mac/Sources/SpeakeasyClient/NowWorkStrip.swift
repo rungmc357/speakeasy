@@ -371,36 +371,3 @@ public struct NowWorkRowList: View {
             .padding(.leading, CleanGrid.glyphTile + CleanGrid.glyphGap)
     }
 }
-
-/// All work: one continuous vertical list in the board's sections (Needs you · Running · Scheduled ·
-/// Done today). The host gives it its glass, height, scrolling and handle.
-public struct NowWorkAllList: View {
-    let items: [NowItem]
-    let background: [NowBackgroundItem]
-    let onOpen: (NowItem) -> Void
-    let onBackground: (NowBackgroundItem) -> Void
-    public init(items: [NowItem], background: [NowBackgroundItem],
-                onOpen: @escaping (NowItem) -> Void, onBackground: @escaping (NowBackgroundItem) -> Void) {
-        self.items = items; self.background = background; self.onOpen = onOpen; self.onBackground = onBackground
-    }
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(NowWorkSections(items: items, background: background).sections) { section in
-                HStack {
-                    Text(section.title).font(.footnote.weight(.semibold))
-                        .foregroundStyle(section.title == "Needs you" ? AnyShapeStyle(NowWorkRow.needsInk) : AnyShapeStyle(NowWorkRow.quietInk))
-                    Spacer()
-                    Text("\(section.count)").font(.footnote).foregroundStyle(Color.secondary.opacity(0.7))
-                }
-                .padding(.horizontal, CleanGrid.margin).padding(.top, 12).padding(.bottom, 2)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(section.title)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("home-work-section")
-                NowWorkRowList(items: section.items, background: section.background,
-                               onOpen: onOpen, onBackground: onBackground)
-            }
-        }
-        .padding(.bottom, CleanGrid.s)
-    }
-}

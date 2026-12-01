@@ -19,7 +19,13 @@ public final class PendingPicks: ObservableObject {
     }
     private static let app = PendingPicks(defaults: isDemoRun ? nil : .standard)
     private nonisolated static let isUnitTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    private nonisolated static let isDemoRun = ProcessInfo.processInfo.arguments.contains("-demo")
+    private nonisolated static let isDemoRun: Bool = {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("-demo")
+        #else
+        return false
+        #endif
+    }()
     public nonisolated static let defaultsKey = "speakeasy.pendingPicks"
 
     @Published public private(set) var store: PickStore

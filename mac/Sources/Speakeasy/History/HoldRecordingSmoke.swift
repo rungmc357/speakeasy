@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SpeakeasyClient
 import SpeakeasyCore
@@ -139,3 +140,4 @@ final class FakeClipRecorder: VoiceMessageRecording {
         return (Data(repeating: 7, count: 4096), duration, (0..<40).map { Double($0 % 7) / 7 })
     }
 }
+#endif
