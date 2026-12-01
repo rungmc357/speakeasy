@@ -55,6 +55,13 @@ def no_real_routing_model(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fresh_history_counts():
+    """SPK-681: history's filter-count cache is per process; every test starts without one."""
+    from speakeasy import history
+    history.forget_counts()
+
+
+@pytest.fixture(autouse=True)
 def no_real_volume(monkeypatch):
     """Never touch the Mac's real output volume from tests: services get no volume backend unless a
     test passes its own ``volume_backend``."""

@@ -4182,19 +4182,50 @@ class VoiceService(SecureInputMixin):
     SESSION_CACHE_S = 120.0
     _HISTORY_CACHE_MAX = 64
 
+    # SPK-681: how long a request waits for an identical read already in flight before giving up
+    # (the apps stop waiting well before this).
+    HISTORY_FLIGHT_WAIT_S = 60.0
+
     def _cached(self, key: tuple[Any, ...], stamp: Any, ttl: float, build: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """A cached reply, or a fresh one. Single flight (SPK-681): while a read for the same key is
+        running, an identical request waits for it and gets its reply instead of starting a second
+        copy. On a busy gateway every copy competes for the same Python lock, so overlapping copies
+        made each one slower (the apps poll, and a slow read was asked for again before it finished).
+        A waiter's reply comes from a read that started at most one read's time before it asked."""
         cache = self.__dict__.setdefault("_history_cache", {})
         lock = self.__dict__.setdefault("_history_cache_lock", threading.Lock())
+        flights = self.__dict__.setdefault("_history_flights", {})
         now = time.monotonic()
         if stamp is not None:
             with lock:
                 hit = cache.get(key)
             if hit is not None and hit[0] == stamp and now - hit[1] < ttl:
                 return copy.deepcopy(hit[2])
-        reply = build()
+        with lock:
+            flight = flights.get(key)
+            leader = flight is None
+            if leader:
+                flight = flights[key] = {"done": threading.Event(), "reply": None, "error": None}
+        if not leader:
+            if not flight["done"].wait(self.HISTORY_FLIGHT_WAIT_S):
+                raise ServiceError(503, "Your history is taking a while to read. Try again in a moment.")
+            if flight["error"] is not None:
+                raise flight["error"]
+            return copy.deepcopy(flight["reply"])
+        try:
+            reply = build()
+            flight["reply"] = copy.deepcopy(reply)
+        except BaseException as exc:
+            flight["error"] = exc
+            raise
+        finally:
+            with lock:
+                if flights.get(key) is flight:
+                    del flights[key]
+            flight["done"].set()
         if stamp is not None:
             with lock:
-                cache[key] = (stamp, now, copy.deepcopy(reply))
+                cache[key] = (stamp, now, flight["reply"])   # never handed out: readers get copies
                 while len(cache) > self._HISTORY_CACHE_MAX:
                     cache.pop(next(iter(cache)))
         return reply

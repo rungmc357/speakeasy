@@ -14,7 +14,7 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
 from . import __version__
@@ -219,6 +219,15 @@ class Handler(BaseHTTPRequestHandler):
             self._hung_up()
             return False
         return True
+
+    def _read_reply(self, make: Callable[[], dict[str, Any]]) -> None:
+        """A read the apps poll (Home, the history list, a conversation) (SPK-681): when the app has
+        already given up on this request (it waited in line on a busy gateway), don't start the read
+        at all; it would only slow the reads someone is still waiting for."""
+        if self._peer_gone():
+            self._hung_up()
+            return
+        self._reply(200, make(), check_peer=True)
 
     def _hung_up(self) -> None:
         # The app gave up waiting (its request timeout) before the reply was ready: say how long it
@@ -801,7 +810,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/voice/now/recent":
                 self._reply(200, self.service.now_recent(self._query()))
             elif path == "/voice/now":
-                self._reply(200, self.service.now(self._query()))
+                self._read_reply(lambda: self.service.now(self._query()))
             elif path == "/voice/home/stack":
                 self._reply(200, self.service.home_stack(self._query()))
             elif path == "/voice/home/recommendations":
@@ -809,9 +818,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/voice/history/events":
                 self._history_events()
             elif path == "/voice/history":
-                self._reply(200, self.service.history(self._query()))
+                self._read_reply(lambda: self.service.history(self._query()))
             elif history_one:
-                self._reply(200, self.service.history_session(unquote(history_one.group(1)), self._query()))
+                self._read_reply(lambda: self.service.history_session(unquote(history_one.group(1)), self._query()))
             elif match:
                 self._reply(200, self.service.interaction(match.group(1)).snapshot())
             else:
