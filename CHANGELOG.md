@@ -4,6 +4,24 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 105 · easier taps on smaller iPhones, schedule buttons that fit, level card buttons on the Mac
+iPhone build 105, plugin 0.3.68 and Mac app 0.3.31.
+
+### You'll notice
+- **A schedule's Run now, Pause and Edit buttons fit on one line** on the smallest iPhones and the iPhone Duo's outer screen, and stack neatly at the largest text size instead of wrapping (iPhone).
+
+### Fixed
+- **On the Mac, a card button that shows a line under it after you press it now stays level with the button beside it.**
+- **Back on Scheduled and Files, a schedule's More button and the Files type filters are easier to tap** on smaller iPhones (a full 44 pt touch).
+- **Home's "3 more" row and the Board's Back button are easier to tap** on smaller iPhones.
+
+### Under the hood
+- Hermes can take a push-to-talk recording from a paired screenless device and answer it out loud, with a spoken yes required before anything risky goes ahead.
+- Release checks are steadier: thirteen plugin timing tests and a Home timing test judge what they claim instead of a busy machine's clock, the iPhone swipe tests drive measured strokes, the accessibility tests follow a confirm card's Undo into the card, and the older-iPhone launch check pairs to its local test server again.
+
+### Removed
+- Nothing this build.
+
 ## Build 104 · the voice reads as much as the answer needs, calls keep separate asks separate, work rows that never say done early
 iPhone build 104, plugin 0.3.67 and Mac app 0.3.30.
 
@@ -20,7 +38,8 @@ iPhone build 104, plugin 0.3.67 and Mac app 0.3.30.
 
 ### Under the hood
 - Work you ask for on a call starts about a second sooner, and the agent picks the right ongoing chat more reliably.
-- The release checks no longer trip on timing tests when the test machine is busy, and the iPhone Undo tests follow the Undo that now sits inside a card.
+- The release checks no longer trip on four timing tests when the test machine is busy.
+- On the iPhone, the touch tracking that keeps an Undo bar in its own pane runs only while the iPhone Duo's open screen shows two panes.
 
 ### Removed
 - The voice's word cap and its phrase-triggered "read-out" and "meeting" modes.

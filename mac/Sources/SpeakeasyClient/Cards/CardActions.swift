@@ -47,12 +47,14 @@ public struct CardActionBar: View {
     public var body: some View {
         Group {
             if style.capsHeaders {
-                HStack(spacing: 6) { buttons(natural: false); Spacer(minLength: 0) }
+                // SPK-712: top-aligned (both rows), so a pressed button's line hangs under its own
+                // capsule instead of pushing the plain button beside it down.
+                HStack(alignment: .top, spacing: 6) { buttons(natural: false); Spacer(minLength: 0) }
             } else {
                 // Side by side while every label fits whole with its padding; otherwise one under
                 // another at full width (two labels squeezed edge to edge read as cramped).
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { buttons(natural: true) }
+                    HStack(alignment: .top, spacing: 8) { buttons(natural: true) }
                     VStack(spacing: 8) { buttons(natural: true) }
                 }
             }
