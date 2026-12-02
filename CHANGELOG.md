@@ -20,7 +20,8 @@ iPhone build 104, plugin 0.3.67 and Mac app 0.3.30.
 
 ### Under the hood
 - Work you ask for on a call starts about a second sooner, and the agent picks the right ongoing chat more reliably.
-- The release checks no longer trip on timing tests when the test machine is busy, and the iPhone Undo tests follow the Undo that now sits inside a card.
+- The release checks no longer trip on four timing tests when the test machine is busy.
+- On the iPhone, the touch tracking that keeps an Undo bar in its own pane runs only while the iPhone Duo's open screen shows two panes.
 
 ### Removed
 - The voice's word cap and its phrase-triggered "read-out" and "meeting" modes.
