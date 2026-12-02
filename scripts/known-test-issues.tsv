@@ -3,5 +3,3 @@
 # Every line needs an open issue; delete the line when the issue's fix lands.
 test_parallel_tasks_get_their_own_sessions	SPK-167	under load both tasks can land in one Hermes session (seen in a 12-way run)
 test_a_picture_from_a_thread_task_still_pops_up	SPK-167	picture card raced on apollo
-test_wanting_to_see_something_asks_for_a_picture_and_opens_it	SPK-713	picture card raced on a loaded apollo (build 105 release run)
-test_home_builds_well_under_a_second_on_a_store_with_thousands_of_rows	SPK-713	wall-clock budget on a loaded host (build 105 release run)
