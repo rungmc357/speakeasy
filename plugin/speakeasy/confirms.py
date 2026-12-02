@@ -191,7 +191,7 @@ def claim(store: Any, run_id: str, index: int, expected: str, action: str, *, so
     Returned bool says whether dispatch is newly authorized. A retry only reads the state.
     Updating the saved result in the same transaction keeps all client surfaces in agreement.
     """
-    if source not in {"tap", "voice"} or (source == "voice" and not live_call):
+    if source not in {"tap", "voice", "walkie"} or (source == "voice" and not live_call):
         raise Conflict("Outside a live call, tap the card to approve.")
     if action not in {"approve", "cancel"}:
         raise Conflict("Unknown confirmation action.")

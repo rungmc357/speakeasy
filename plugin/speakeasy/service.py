@@ -168,6 +168,9 @@ CAPABILITIES["new_voice_notes"] = True
 # SPK-523: that new-chat voice note also carries New chat's picks (X-Speakeasy-Model, -Reasoning,
 # -Agent), the same fields typed words carry on POST /voice/work.
 CAPABILITIES["new_voice_note_choice"] = True
+# SPK-706: POST /voice/walkie + GET /voice/walkie/{turn}[/audio]: one push-to-talk clip in, a status
+# and a spoken reply out, for a paired device with no screen (walkie.py).
+CAPABILITIES["walkie"] = True
 # POST /voice/push + GET /voice/push/events/{id}: notifications while the app is closed (push.py).
 CAPABILITIES["push"] = True
 # Build 86: Home answers notify (kind "home", sealed with the Home entry to open), and the app says
@@ -521,6 +524,8 @@ class VoiceService(SecureInputMixin):
         self.rt.home_origin = self.home_chat.home_origin   # a Home job's result notifies as Home's answer
         # SPK-407: a job Home's chat started says in the thread when it's done (whichever HomeChat is current).
         self.store.settle_listeners.append(lambda key, status: self.home_chat.note_settled(key, status))
+        from .walkie import Walkie
+        self.walkie = Walkie(self)   # SPK-706: push-to-talk clips from a screenless paired device
         # The view fast path (view_fast.py): "show me build 75 tickets" answered by the coordinator's
         # fast model with two read-only tools, as a native list widget, never a full agent task.
         from . import view_fast

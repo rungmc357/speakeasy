@@ -410,6 +410,30 @@ class Handler(BaseHTTPRequestHandler):
             if not read:
                 self._drain(length)
 
+    def _walkie(self) -> None:
+        """``POST /voice/walkie``: one push-to-talk clip as the raw body (walkie.py). Authenticated
+        and checked before any of the body is read; never logged."""
+        read = False
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            length = -1
+        try:
+            device_id = self._auth()
+            if self.headers.get("Transfer-Encoding") or length < 0:
+                raise ServiceError(400, "Content-Length is required")
+            upload = self.service.check_voice_message(self.headers, length)
+            data = self._raw_body(length)
+            read = True
+            self._reply(200, self.service.walkie.clip(upload, data, device_id))
+        except ServiceError as exc:
+            try:
+                self._reply(exc.status, self._error(exc))
+            except OSError:
+                return
+            if not read:
+                self._drain(length)
+
     def _stage(self) -> None:
         """``POST /voice/attachments``: a picture or file a paired device stages for a typed message
         or new job. Same rules as the call upload: authenticated and size-checked before any of the
@@ -711,6 +735,19 @@ class Handler(BaseHTTPRequestHandler):
             device_id = self._auth()
             self._note_call_client(path)
             staged_preview = re.fullmatch(rf"/voice/attachments/{_ID}/preview", path)
+            walkie = re.fullmatch(r"/voice/walkie/(wk_[0-9a-f]{20})(/audio)?", path)
+            if walkie:  # SPK-706: a walkie turn's status, or its line as speech
+                if walkie.group(2):
+                    data, mime = self.service.walkie.audio(walkie.group(1), device_id)
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self._reply(200, self.service.walkie.poll(walkie.group(1), device_id))
+                return
             if staged_preview:
                 data, mime = self.service.staged_preview(device_id, staged_preview.group(1))
                 self.send_response(200)
@@ -871,6 +908,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/voice/home/voice-message":  # a voice note to Home's coordinator (SPK-208)
                 self._voice_message("home", "")
+                return
+            if path == "/voice/walkie":  # SPK-706: one push-to-talk clip, a spoken reply (walkie.py)
+                self._walkie()
                 return
             voice_note = (re.fullmatch(rf"/voice/history/{_SESSION}/voice-message", path)
                           or re.fullmatch(rf"/voice/work/{_ID}/voice-message", path))
