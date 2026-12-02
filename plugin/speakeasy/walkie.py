@@ -81,7 +81,7 @@ def hermes_speaker(text: str, base: Path) -> tuple[Path, str]:
     got = json.loads(text_to_speech_tool(text, output_path=str(base.with_suffix(".mp3"))))
     path = Path(str(got.get("file_path") or "")) if got.get("success") else None
     if path is None or not path.is_file():
-        raise ServiceError(503, "Couldn't turn the reply into speech. Check Hermes' text to speech setup.",
+        raise ServiceError(503, "Couldn't turn the reply into speech. Check the text to speech setup in Hermes.",
                            reason="tts_failed")
     return path, MIME_BY_SUFFIX.get(path.suffix.lower(), "application/octet-stream")
 
