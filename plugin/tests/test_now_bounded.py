@@ -56,10 +56,22 @@ def fill(service, runs=650, steps=3300, seed=11):
     return keys
 
 
-def _home(service):
-    started = time.monotonic()
-    body = service.now({"tz": "America/New_York"})
-    return body, time.monotonic() - started
+# SPK-713: what a build costs is judged as the CPU time of the thread that builds it (Home's own work:
+# its queries run on that thread too), not the wall clock. On a test host at load 60 the same 0.05 s
+# build waited its turn for a core and measured 1.2 s; a build that really does too much work (a
+# query per row, a scan per card) still spends it on this thread. The wall clock keeps a generous
+# ceiling, for a build that waits on something (Home's history read is capped at 0.15 s once it has
+# a good list): that is a hang, not a busy host.
+HOME_WORK_S = 1.0
+HOME_WAIT_CEILING_S = 10.0
+
+
+def _home(service, build=None):
+    """One Home build: (body, CPU seconds this thread spent on it, wall seconds)."""
+    build = build or service.now
+    started, cpu = time.monotonic(), time.thread_time()
+    body = build({"tz": "America/New_York"})
+    return body, time.thread_time() - cpu, time.monotonic() - started
 
 
 def test_home_builds_well_under_a_second_on_a_store_with_thousands_of_rows(service):
@@ -69,12 +81,13 @@ def test_home_builds_well_under_a_second_on_a_store_with_thousands_of_rows(servi
                   for t in ("runs", "work_events", "home_messages")}
     assert counts["runs"] >= 650 and counts["work_events"] >= 3000, counts
     _home(service)   # first build records Home's baseline
-    body, took = _home(service)
+    body, work, took = _home(service)
     assert body["items"] and "stack" in body
-    assert took < 1.0, f"Home took {took:.2f} s to build"
-    started = time.monotonic()
-    service.home_stack({"tz": "America/New_York"})
-    assert time.monotonic() - started < 1.0
+    assert work < HOME_WORK_S, f"Home spent {work:.2f} s of CPU building ({took:.2f} s on the clock)"
+    assert took < HOME_WAIT_CEILING_S, f"Home took {took:.2f} s on the clock but only {work:.2f} s of work"
+    _, work, took = _home(service, service.home_stack)
+    assert work < HOME_WORK_S, f"the stack spent {work:.2f} s of CPU building ({took:.2f} s on the clock)"
+    assert took < HOME_WAIT_CEILING_S, f"the stack took {took:.2f} s on the clock but only {work:.2f} s of work"
 
 
 def test_no_query_home_repeats_reads_the_whole_task_or_step_table(service):

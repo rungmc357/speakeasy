@@ -36,6 +36,10 @@ def _svc(home, reply):
                        openai_worker=lambda rt, i: workers.append(FakeLiveWorker(rt, i)) or workers[-1],
                        route_call=lambda m: reply)
     svc.settings.patch({"voice": {"provider": "openai"}})
+    # SPK-713: no quick answer, and so no live web lookup. These asks read as public questions, so the
+    # quick lane tried one through Hermes' configured search provider (a real network call) before
+    # handing off; on a loaded host that ran past the wait for Hermes. What's tested here is the handoff.
+    svc.rt.quick_call = lambda request, today: None
     return svc, workers
 
 
@@ -54,10 +58,12 @@ def test_wanting_to_see_something_asks_for_a_picture_and_opens_it(home, hermes):
     try:
         created = svc.create_session({"sdp": SDP}, "req_see_1")
         workers[-1].delegate("call_see_1", "How do the office speakers you recommended look?")
-        wait_for(lambda: hermes.calls)
+        # Judged by order (the task is told to bring a picture, then the picture opens), not by how fast
+        # a loaded host gets there: the waits only catch a handoff that never happens.
+        wait_for(lambda: hermes.calls, timeout=30)
         assert P.SHOW_IT_FOCUS.strip() in hermes.calls[-1]["input"], "the task is told to bring back a picture"
         feed = svc.interaction(created["interaction_id"]).feed
-        show = wait_for(lambda: _shows(feed))[-1]
+        show = wait_for(lambda: _shows(feed), timeout=30)[-1]
         assert show["image"] == "review" and show["task_id"] == "call_see_1"
         assert str(photo) not in json.dumps(show)
     finally:
