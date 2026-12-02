@@ -104,14 +104,21 @@ def test_a_short_question_gets_a_spoken_answer(server, service, hermes, heard, s
 
 def test_a_long_job_acks_then_its_result_is_polled(server, service, hermes, heard, spoken):
     heard[1]["text"] = "find a hardware store open late near home"
-    hermes.responder = lambda prompt, sid: "Northside Hardware is open until 10 PM.\nSPOKEN: Northside Hardware is open until ten tonight."
+    hermes.hold = True   # the job keeps running until released below
+    hermes.responder = lambda prompt, sid: ("Northside Hardware is open until 10 PM.\n"
+                                            "SPOKEN: Northside Hardware is open until ten tonight.")
     coordinator(service, {"reply": "Let me find a store that's open late.", "action": "start",
                           "request": "Find a hardware store open late near home"})
-    status, body = talk(server, Client_Id="wk-job1")
-    assert status == 200, body
-    assert body["status"] in {"started", "done"} and body["task_id"]
-    if body["status"] == "started":
+    try:
+        status, body = talk(server, Client_Id="wk-job1")
+        assert status == 200, body
+        assert body["status"] == "started" and body["task_id"]
         assert body["say"] == "Let me find a store that's open late." and body["poll"] and body["poll_after_s"] > 0
+        assert poll(server, body["turn_id"])[1]["status"] == "started"
+    finally:
+        for run in list(hermes.runs.values()):
+            run["status"] = "completed"
+            run["done"].set()
     done = settled(server, body["turn_id"])
     assert done["say"] == "Northside Hardware is open until ten tonight."
     assert done["task_id"] == body["task_id"] and done["poll"] is False

@@ -2060,6 +2060,63 @@ Wrong hash:
 }
 ```
 
+## Walkie: POST /voice/walkie (capability `walkie`, SPK-706)
+
+For a paired device with no screen (a push-to-talk radio): one clip in, a status and a spoken reply
+out. Pair it like any other device (`POST /voice/pair`); it sends the same bearer token.
+
+`POST /voice/walkie`: raw body = one utterance (the audio types and cap of `POST /voice/transcribe`),
+optional `X-Speakeasy-Client-Id` (a retry is never transcribed, answered or approved twice) and
+`X-Speakeasy-Duration`. Hermes transcribes it with the user's speech-to-text, and Home's coordinator
+answers it exactly as it answers a voice note on Home: the turn shows in Home's thread and any job it
+starts is an ordinary job. Reply `200`:
+
+```json
+{
+  "turn_id": "wk_0123456789abcdef0123",
+  "status": "started",
+  "say": "Let me find a store that's open late.",
+  "say_id": "5d1c0e2a9f3b4c11",
+  "audio_url": "/voice/walkie/wk_0123456789abcdef0123/audio",
+  "task_id": "run_0001",
+  "poll": true,
+  "poll_after_s": 3,
+  "transcript": "Find me a hardware store that's open late tonight."
+}
+```
+
+`status`:
+- `heard`: the words arrived; the answer is still being worked out (`say` may hold a short
+  acknowledgement). Poll.
+- `started`: a job is running (`task_id`); `say` is the acknowledgement, `progress` its live line. Poll.
+- `needs_confirmation`: something risky waits. With `confirm.by_voice: true`, `say` reads out the whole
+  exact preview (every term the app's card shows, minus links); the device's next clip saying yes or
+  no decides that exact preview, once, within `confirm.expires_in_s` (120 s) of it being read out. A
+  vague yes ("yes, always") is asked again; a yes after the preview changed or expired approves
+  nothing. With `by_voice: false` (a step Hermes asked about, an email draft, a preview too long to
+  read safely) it must be approved in the Speakeasy app.
+- `done`: `say` is the answer, or the job's spoken result.
+- `error`: nothing could be done (no words in the clip, a stopped job); `say` says so.
+
+`GET /voice/walkie/{turn_id}`: the same shape for one turn (without `transcript`); `poll: false` once it
+has settled. After a spoken yes, its turn reads `started` ("Approved. Waiting for confirmation.")
+until the service's receipt lands, then `done` with what actually happened.
+
+`GET /voice/walkie/{turn_id}/audio`: `say` as speech, made by Hermes' own text-to-speech (the user's
+`tts` provider; `Content-Type` follows it, usually `audio/mpeg`). Made on first ask, kept an hour.
+`say_id` changes only when `say` does, so a device plays each line once. `503` with `reason`
+`no_tts`/`tts_failed` when Hermes can't speak. Turns belong to the device that sent them: another
+device gets `404`.
+
+Try it from a laptop:
+
+```sh
+say -o q.m4a --data-format=aac "What's the boiling point of water?"
+curl -s -X POST "$BASE/voice/walkie" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: audio/mp4" --data-binary @q.m4a
+curl -s -o reply.mp3 "$BASE/voice/walkie/<turn_id>/audio" -H "Authorization: Bearer $TOKEN"
+```
+
 ## Sign in to ChatGPT: /voice/codex/login
 
 Capability `codex_login`. Voice through Codex needs the Codex program on the Hermes computer signed

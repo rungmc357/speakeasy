@@ -288,6 +288,7 @@ class Walkie:
             return "started", row["said"] or "Approved. Waiting for confirmation.", {}
         from .confirms import line
         said = line({"views": [view]}) or row["said"] or ""
+        said = said.replace(" · #", ". Reference ")   # the screen's "summary · #ref", for the ear
         if state == "pending" and view.get("sha256") != offer.get("sha256"):
             # The service asked again with different terms: a fresh preview, read out as a new offer.
             return self._offer(row, row["run_id"], index, view, lead="The preview changed. ")
