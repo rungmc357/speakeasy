@@ -14,7 +14,7 @@ from speakeasy import home_chat as HC
 from speakeasy import home_state as HS
 from speakeasy import service as service_module
 from test_b73_home_state import NOON, _now, frozen  # noqa: F401
-from test_home_ack import post, script
+from test_home_ack import post, script, turns  # noqa: F401
 from test_now import task
 
 VIEWS = {"headline": "Three widgets", "spoken": "Done.",
@@ -190,18 +190,41 @@ def test_a_slow_home_build_never_delays_the_first_words(server, service, hermes,
     assert body["reply"]["part"] == "ack"
 
 
-def test_no_fallback_line_when_the_answer_is_moments_away(server, service, hermes):
-    """The coordinator has been taking about 1.9 s: at the 1.8 s mark its answer is under 0.5 s away,
-    so it comes alone instead of a fallback line it would repeat in the same second."""
+def test_no_fallback_line_when_the_answer_is_moments_away(server, service, hermes, turns, monkeypatch):
+    """The coordinator has been taking a little longer than the fallback mark: when the mark comes
+    its answer is expected within the grace, so it comes alone instead of a fallback line it would
+    repeat in the same second.
+
+    SPK-701: this used to sit on a 1.8 s / 1.9 s / 2.3 s wall-clock boundary (a 1.9 s sleeping
+    coordinator, an estimate 0.1 s past the mark, a 0.5 s grace), so a loaded host either woke past
+    the estimate (no longer "moments away": fallback) or delivered the answer after the grace. Now the
+    real estimate still decides, with half a second of slack either side, and the coordinator answers
+    the moment Home decides to wait for it, so what's judged is the decision, not the host's speed."""
     chat = service.home_chat
-    script(service, {"reply": "It's 51°F and clear.", "action": "none"}, delay=1.9, ack=None,
-           deadline=HC.ACK_DEADLINE_S)
-    chat._decide_s = 1.9
-    t0 = time.monotonic()
+    deadline = 5.0
+    monkeypatch.setattr(HC, "ANSWER_GRACE_S", 1.0)
+    grace = min(HC.ANSWER_GRACE_S, deadline * 0.2)
+    hard = deadline * HC.ACK_FALLBACK_SHARE
+    answer_now = threading.Event()
+    script(service, {"reply": "It's 51°F and clear.", "action": "none"}, ack=None, deadline=deadline,
+           gate=answer_now)
+    chat._decide_s = hard + grace / 2           # at the mark the answer is about half the grace away
+    due_seen: list[float | None] = []
+    real_due = chat._answer_due_in
+
+    def due_in(turn):
+        due = real_due(turn)
+        due_seen.append(due)
+        if due is not None and due <= grace:
+            answer_now.set()                    # the answer lands while Home waits for it
+        return due
+    chat._answer_due_in = due_in
     _, body = post(server, {"text": "what's the weather", "client_id": "c_soon"})
-    took = time.monotonic() - t0
-    assert body["reply"].get("part") != "ack" and "51" in body["reply"]["text"]
-    assert took < HC.ACK_DEADLINE_S, took
+    assert due_seen and due_seen[0] is not None and 0 < due_seen[0] <= grace, due_seen
+    assert body["reply"].get("part") != "ack" and "51" in body["reply"]["text"], body["reply"]
+    turn = turns[-1]
+    assert turn.first_kind == "reply" and turn.ack is None, (turn.first_kind, turn.ack)
+    assert turn.first_words_s < deadline, turn.first_words_s   # the server's own measure, from arrival
 
 
 def test_home_publishes_off_the_request_thread_and_folds_a_burst(service):
