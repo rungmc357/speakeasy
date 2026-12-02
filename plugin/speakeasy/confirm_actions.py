@@ -71,6 +71,8 @@ def decide(service: Any, run_id: str, index: int, expected: str, action: str, *,
                 raise C.Conflict("That confirmation is not on this live call.")
             key, view, dispatch = C.claim(service.store, run_id, index, expected, action, source="voice", live_call=True)
     else:
+        # "walkie" (walkie.py): a spoken yes to the exact preview that route just read out to this
+        # device, checked there against the offered digest and its age before it gets here.
         key, view, dispatch = C.claim(service.store, run_id, index, expected, action, source=source)
     service.publish_all(key)
     if not dispatch:

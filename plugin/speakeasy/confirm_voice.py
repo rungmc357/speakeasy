@@ -67,10 +67,12 @@ async def answer(worker, delegation_id, revision, request, marked=None):
     return True
 
 
-async def present(worker, delegation_id, task, index, view, *, changed=False):
-    # Speak every consent-bearing field, not a clipped summary. URLs and image
-    # references are screen-only; all destination, price, content and policy terms
-    # remain in the spoken offer for every schema kind.
+SPOKEN_PREVIEW_MAX = 1800
+
+
+def spoken_preview(view) -> str:
+    """Every consent-bearing field of one confirm card, as words to speak (the live call and the
+    walkie route both offer exactly this). URLs and image references are screen-only."""
     details = view["details"]
     operations = {"sign_up": "sign up", "open_garage": "open garage"}
     parts = [view["actions"][0]["label"] + ": " + view["title"]]
@@ -84,13 +86,20 @@ async def present(worker, delegation_id, task, index, view, *, changed=False):
                      for key, value in item.items() if key != "photo_url"))
     for field in view.get("fields", []):
         parts.append(field["label"] + ": " + field["value"] + (" (agent guessed)" if field["guessed"] else ""))
-    preview = ". ".join(parts)
+    return ". ".join(parts)
+
+
+async def present(worker, delegation_id, task, index, view, *, changed=False):
+    # Speak every consent-bearing field, not a clipped summary. URLs and image
+    # references are screen-only; all destination, price, content and policy terms
+    # remain in the spoken offer for every schema kind.
+    preview = spoken_preview(view)
     if not hasattr(worker, "confirmation_offers"):
         worker.confirmation_offers = {}
     worker.confirmation_offers.pop((task, index), None)
     # Shared call append() caps speech at 2,000 characters. Leave room for
     # its resumed-call prefix; never bind terms that would be clipped there.
-    if len(preview) > 1800:
+    if len(preview) > SPOKEN_PREVIEW_MAX:
         await worker.append("session.commentary.append", delegation_id,
                             "This preview is too long to approve safely by voice. Review the full card and tap its action button.")
         return
