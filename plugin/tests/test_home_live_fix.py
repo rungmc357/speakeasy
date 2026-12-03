@@ -145,17 +145,28 @@ def test_a_typed_home_flight_job_read_before_the_next_poll_lands_on_clean_home(s
 
 # -- F5: first words inside the deadline, counted from arrival ---------------------------------------
 
-def test_the_models_ack_goes_up_as_soon_as_it_is_ready_after_the_early_mark(server, service, hermes):
+def test_the_models_ack_goes_up_as_soon_as_it_is_ready_after_the_early_mark(server, service, hermes, turns):
+    """The model's acknowledgement (ready well before the early mark) is what goes up, never before the
+    early mark and without waiting for the fallback mark.
+
+    SPK-721: this used to time the HTTP round trip with a stopwatch and allow 0.4 s past the early mark,
+    so a loaded host's scheduling delay failed it (1.82 s against 1.15-1.6 s). Now the server's own clock
+    (``first_words_s``, counted from the request's arrival) is judged, with a deadline wide enough that
+    the early and fallback marks sit 1.2 s apart: an ack posted "as soon as ready" lands between them,
+    one held until the fallback mark (or the fallback line itself) does not."""
+    deadline = 5.0
     gate = threading.Event()
-    script(service, {"reply": "Here.", "action": "none"}, gate=gate, ack="Looking at the contractor's emails.",
-           ack_delay=0.1, deadline=HC.ACK_DEADLINE_S)
-    t0 = time.monotonic()
-    _, body = post(server, {"text": "summarize what came in from the contractor", "client_id": "c_early"})
-    took = time.monotonic() - t0
-    gate.set()
-    early = HC.ACK_DEADLINE_S * HC.ACK_EARLY_SHARE
-    assert early - 0.05 <= took < early + 0.4, took
-    assert body["reply"]["part"] == "ack" and body["reply"]["text"] == "Looking at the contractor's emails."
+    ack = "Looking at the contractor's emails."
+    script(service, {"reply": "Here.", "action": "none"}, gate=gate, ack=ack, ack_delay=0.1, deadline=deadline)
+    try:
+        _, body = post(server, {"text": "summarize what came in from the contractor", "client_id": "c_early"})
+    finally:
+        gate.set()
+    early, hard = deadline * HC.ACK_EARLY_SHARE, deadline * HC.ACK_FALLBACK_SHARE
+    turn = turns[-1]
+    assert turn.first_kind == "ack" and turn.ack == ack, (turn.first_kind, turn.ack)   # the model's line, not the stock one
+    assert early <= turn.first_words_s < hard, turn.first_words_s                    # after the early mark, not held to the fallback
+    assert body["reply"]["part"] == "ack" and body["reply"]["text"] == ack
 
 
 def test_a_slow_ack_model_falls_back_at_the_hard_mark(server, service, hermes):
