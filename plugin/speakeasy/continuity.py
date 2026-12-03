@@ -240,7 +240,7 @@ SEARCH_BUDGET_S = 1.2  # the content search runs before routing, so it is on the
 # Gateway scaffolding around a user's words; stripped so the model sees what the person said.
 _NOISE = re.compile(
     r"\[(?:Triggering message id|Image attached|Gateway message origin|IMPORTANT: Background)[^\]]*\]"
-    r"|\[(?:Voice request from [^\]]*|Replying to: [^\]]*)\]"
+    r"|\[(?:Voice request from [^\]]*|Replying to(?: an earlier scheduled cron delivery \([^()\n]*\))?: [^\]]*)\]"
     r"|\[OUT-OF-BAND USER MESSAGE[^\]]*\]|\[/OUT-OF-BAND USER MESSAGE\]"
     r"|Gateway message origin \(JSON[^\n]*\n\{[^\n]*\}\n?[^\n]*"
     r"|<memory-context>.*?</memory-context>|^\[[A-Za-z0-9_.-]{2,32}\]\s", re.S | re.M)

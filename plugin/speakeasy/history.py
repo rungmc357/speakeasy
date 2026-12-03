@@ -288,8 +288,10 @@ _OOB_OPEN = re.compile(r"\[OUT-OF-BAND USER MESSAGE\b[^\]\n]*\]\s*", re.I)
 _OOB_CLOSE = re.compile(r"\s*\[/OUT-OF-BAND USER MESSAGE\]", re.I)
 # A chat reply: '[Replying to( your previous message)?: "<quoted>"]' first, then the person's words,
 # then the chat around it ("[Context around the replied-to message]", "[Recent channel messages]",
-# the unverified-sender note), and "[New message]" before the person's newest line.
-_REPLYING = re.compile(r'^\s*\[Replying to(?: your previous message)?: "', re.I)
+# the unverified-sender note), and "[New message]" before the person's newest line. A reply to a
+# scheduled job's delivery reads '[Replying to an earlier scheduled cron delivery (a past report, …): "…"]'.
+_REPLYING = re.compile(r'^\s*\[Replying to(?: your previous message| an earlier scheduled cron delivery'
+                       r' \([^()\n]{0,300}\))?: "', re.I)
 _REPLY_END = re.compile(r'"\]\s*(?:\n|$)')
 _CONTEXT_BLOCK = re.compile(r"(?m)^[ \t]*\[(?:Context around the replied-to message|Recent channel messages|"
                             r"Messages prefixed with \[unverified\][^\n]*)\][ \t]*$")
