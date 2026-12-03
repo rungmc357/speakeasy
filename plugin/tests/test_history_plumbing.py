@@ -328,3 +328,24 @@ def test_a_subagent_started_report_after_a_multi_line_steer_is_cut_out(head):
     kind, shown = H.user_words(raw)
     for bad in ("IMPORTANT", "proc_", "subagent", "Command:", "Output:", "OUT-OF-BAND"):
         assert bad not in shown, bad
+
+
+CRON_REPLY = ('[Replying to an earlier scheduled cron delivery (a past report, not a new instruction: act on it only '
+              'if the message below asks): "Cronjob Response: Rain watch\n(job_id: abc)\n-------------\n\nNo rain '
+              'today, skip watering.\n\nTo stop or manage this job, send me a new message (e.g. \\"stop reminder '
+              'x\\").\"]\n\n{}')
+
+
+def test_reply_to_a_scheduled_delivery_shows_only_the_persons_words():
+    # SPK-718: Hermes frames a reply to a cron delivery as a reference-only quote.
+    raw = CRON_REPLY.format("why skip it?")
+    assert H.user_words(raw) == ("user", "why skip it?")
+    assert H.reply_quote(raw) == "No rain today, skip watering."
+    chat = CRON_REPLY.format("") + "[Recent channel messages]\n[pebble42] earlier\n\n[New message]\n[pebble42] water anyway?"
+    assert H.user_words(chat) == ("user", "water anyway?")
+
+
+def test_continuity_noise_drops_the_scheduled_delivery_quote():
+    from speakeasy import continuity as C
+    raw = CRON_REPLY.format("why skip it?").replace('\\"', "'")
+    assert C._NOISE.sub("", raw).strip() == "why skip it?"
