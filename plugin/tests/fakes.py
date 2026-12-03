@@ -558,7 +558,13 @@ class FakeMac:
         self._stop.set()
 
 
-def wait_for(predicate: Callable[[], Any], timeout: float = 10.0) -> Any:
+# SPK-719: a wait only catches something that never happens; it is not a speed check (the latency gate
+# is). Busy release hosts (12 shards beside the iPhone suite) stretched multi-stage handoffs past the old
+# 10 s default while every event still arrived in order, so the default leaves room for a loaded host.
+WAIT_S = 30.0
+
+
+def wait_for(predicate: Callable[[], Any], timeout: float = WAIT_S) -> Any:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = predicate()

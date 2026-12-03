@@ -61,23 +61,27 @@ def test_a_conversation_the_user_named_never_takes_a_later_task_name(server, ser
     gate = threading.Event()
 
     def titler(text):
-        gate.wait(10)
+        # Held until the user has renamed it (SPK-719: never released early by its own clock, which
+        # a loaded host could outrun before the rename, so the later name must still lose).
+        gate.wait(120)
         return "Porch lamp wiring plan"
 
     service.rt.title_call = titler
     _, worker = start_call(server, service)
-    worker.delegate("call_u", "Can you plan the wiring for the porch lamps")
-    wait_for(lambda: _task_sessions(hermes), timeout=10)
-    sid = next(iter(_task_sessions(hermes)))
-    # The row already carries its first name (the request's words) when the user renames it.
-    wait_for(lambda: hermes.session_titles.get(sid), timeout=10)
-    service.store.set_user_title(sid, "Lamp project")
-    with hermes.lock:
-        hermes.session_titles[sid] = "Lamp project"
-    sent = len(hermes.title_patches)
-    gate.set()
+    try:
+        worker.delegate("call_u", "Can you plan the wiring for the porch lamps")
+        wait_for(lambda: _task_sessions(hermes))
+        sid = next(iter(_task_sessions(hermes)))
+        # The row already carries its first name (the request's words) when the user renames it.
+        wait_for(lambda: hermes.session_titles.get(sid))
+        service.store.set_user_title(sid, "Lamp project")
+        with hermes.lock:
+            hermes.session_titles[sid] = "Lamp project"
+        sent = len(hermes.title_patches)
+    finally:
+        gate.set()
     wait_for(lambda: any(service.store.title(k) == "Porch lamp wiring plan"
-                         for k, _, _ in service.store.keys_for_session(sid)), timeout=10)
+                         for k, _, _ in service.store.keys_for_session(sid)))
     import time as _t
     _t.sleep(0.5)
     assert hermes.session_titles[sid] == "Lamp project"
