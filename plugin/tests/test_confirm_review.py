@@ -1,13 +1,13 @@
 """Consent-critical regression cases, invented previews and fake execution only."""
 import asyncio
 import json
-import sqlite3
 import time
 
 import pytest
 from speakeasy import confirms as C, confirm_actions as A, confirm_voice as V
 from test_confirms import checkout
 from test_confirm_actions import service, state, voice_worker
+from fakes import locked_db, reopen_store_db
 
 
 def raw_card(kind):
@@ -111,10 +111,9 @@ def test_a_b_a_is_nonretryable_and_startup_repairs_legacy_pending(tmp_path, monk
     assert "already used" in state(svc)["error"]
     if reopen:
         # Reproduce an old-version pending replay on disk before reopening.
-        with svc.store._db:
-            svc.store._db.execute("UPDATE runs SET result_json=?", (json.dumps({"views": [original]}),))
-        svc.store._db.close()
-        svc.store._db = sqlite3.connect(tmp_path / "cards.sqlite", check_same_thread=False)
+        with locked_db(svc.store) as db:
+            db.execute("UPDATE runs SET result_json=?", (json.dumps({"views": [original]}),))
+        reopen_store_db(svc.store, tmp_path / "cards.sqlite")
         assert C.recover(svc.store) == 1
         assert state(svc)["state"] == "unverified" and not state(svc)["actions"]
         assert C.recover(svc.store) == 0

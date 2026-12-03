@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from fakes import http, wait_for
+from fakes import http, locked_db, store_sql, wait_for
 from speakeasy import home_chat as HC
 from test_home_chat import coordinator, post, stream
 from test_staged_attachments import jpeg, reads_images, stage  # noqa: F401  (reads_images is a fixture)
@@ -84,8 +84,7 @@ def test_describe_is_read_only_device_scoped_and_pathless(service, clips, tmp_pa
 
 
 def test_an_old_thread_without_the_column_migrates(service):
-    db = service.store._db
-    with service.store._lock, db:
+    with locked_db(service.store) as db:
         db.execute("DROP TABLE home_messages")
         db.execute("""CREATE TABLE home_messages (
             id TEXT PRIMARY KEY, client_id TEXT, role TEXT NOT NULL, text TEXT NOT NULL, at REAL NOT NULL,
@@ -93,7 +92,7 @@ def test_an_old_thread_without_the_column_migrates(service):
         db.execute("INSERT INTO home_messages (id, role, text, at) VALUES ('hu_old', 'user', '(a picture)', ?)",
                    (service.home_chat.clock(),))
     chat = HC.HomeChat(service)
-    assert "files" in {r[1] for r in db.execute("PRAGMA table_info(home_messages)")}
+    assert "files" in {r[1] for r in store_sql(service.store, "PRAGMA table_info(home_messages)")}
     [row] = chat.shown()
     assert row["files"] is None and "files" not in chat.entry(row)
     HC.HomeChat(service)   # idempotent

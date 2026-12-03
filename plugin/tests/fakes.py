@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import json
 import os
 import sys
@@ -572,6 +573,54 @@ def wait_for(predicate: Callable[[], Any], timeout: float = WAIT_S) -> Any:
             return value
         time.sleep(0.05)
     raise AssertionError("condition not met in time")
+
+
+@contextlib.contextmanager
+def locked_db(store: Any):
+    """The store's SQLite connection under the store's own lock, as one transaction.
+
+    SPK-722/723: the server's threads share this one connection and always use it under
+    ``store._lock``. Its trace callback (sqlbudget) takes the GIL inside SQLite's connection mutex,
+    so a test touching ``store._db`` without the lock can hold the GIL while waiting for that mutex
+    and freeze every Python thread (no timeout fires). Tests read and write the store only through
+    this or ``store_sql``; ``tests/test_store_lock_guard.py`` fails on a bare ``store._db``."""
+    with store._lock, store._db:
+        yield store._db
+
+
+class StoreRows(list):
+    """Rows a ``store_sql`` statement returned, read the way a cursor is."""
+
+    rowcount = -1
+
+    def fetchone(self) -> Any:
+        return self[0] if self else None
+
+    def fetchall(self) -> list[Any]:
+        return list(self)
+
+
+def store_sql(store: Any, sql: str, args: Any = ()) -> StoreRows:
+    """Run one statement on the store's connection under its lock and commit it (see ``locked_db``)."""
+    with locked_db(store) as db:
+        cursor = db.execute(sql, args)
+        rows = StoreRows(cursor.fetchall())
+        rows.rowcount = cursor.rowcount
+        return rows
+
+
+def close_store_db(store: Any) -> None:
+    """Close the store's connection under its lock (a test simulating a stopped server)."""
+    with store._lock:
+        store._db.close()
+
+
+def reopen_store_db(store: Any, path: Any) -> None:
+    """Swap the store's connection for a fresh one on ``path`` under its lock (a restart)."""
+    import sqlite3
+    with store._lock:
+        store._db.close()
+        store._db = sqlite3.connect(path, check_same_thread=False)
 
 
 def stop_stream(stream: dict[str, Any], thread: threading.Thread) -> None:

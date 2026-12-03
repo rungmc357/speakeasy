@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from fakes import http, wait_for
+from fakes import http, locked_db, wait_for
 from speakeasy import home_chat as HC
 from test_routing import tasks
 from test_staged_attachments import jpeg, reads_images, stage  # noqa: F401  (reads_images is a fixture)
@@ -562,8 +562,7 @@ def test_small_talk_fallback_words():
 def test_a_run_that_continues_a_chat_job_stays_in_the_chat(service):
     """Answering a chat job's question runs a child job: its result stays in the thread (the
     real-model run lost the shopping list once the answer run finished and was opened)."""
-    db = service.store._db
-    with service.store._lock, db:
+    with locked_db(service.store) as db:
         cols = {r[1] for r in db.execute("pragma table_info(runs)")}
         assert {"idem_key", "run_id", "parent"} <= cols
         for key, run, parent in [("k_job", "run_job", None), ("k_answer", "run_answer", "k_job"),

@@ -10,6 +10,7 @@ import pytest
 from speakeasy import confirms as C, confirm_actions as A, confirm_voice as V
 from speakeasy.calls import BackendRun, Interaction
 from test_confirms import checkout, store
+from fakes import locked_db, store_sql
 
 
 class Immediate:
@@ -24,7 +25,7 @@ def service(tmp_path, monkeypatch, *, output="", status="completed", fail_start=
     s.key_for_run = lambda run: "key" if run == "run_card" else None
     s.session_for = lambda key: "session_example"
     s.drafts_for = lambda key: []
-    s.run_result = lambda run: ("key", json.loads(s._db.execute("SELECT result_json FROM runs").fetchone()[0]))
+    s.run_result = lambda run: ("key", json.loads(store_sql(s, "SELECT result_json FROM runs").fetchone()[0]))
     starts = []
     def start(*args):
         starts.append(args)
@@ -110,7 +111,7 @@ def test_voice_on_live_call_approves_same_exact_preview(tmp_path, monkeypatch):
         successor=None, status="listening", runs={"task": SimpleNamespace(run_id="run_card")})
     A.decide(svc, "run_card", 0, view["sha256"], "approve", source="voice", interaction=call)
     assert len(starts) == 1
-    row = svc.store._db.execute("SELECT source FROM confirmation_claims").fetchone()
+    row = store_sql(svc.store, "SELECT source FROM confirmation_claims").fetchone()
     assert row[0] == "voice"
 
 
@@ -154,8 +155,8 @@ def test_money_public_and_delete_wait_for_decision(tmp_path, monkeypatch):
                           ("post", {"account": "Example account", "body": "An invented public update"}),
                           ("delete_share", {"operation": "delete", "items_description": "Two sample files", "recipient": "Nobody", "count": "2"})]:
         card = C.clean({"type": kind, "title": "Example", "details": details})
-        with svc.store._db:
-            svc.store._db.execute("UPDATE runs SET result_json=?", (json.dumps({"views": [card]}),))
+        with locked_db(svc.store) as db:
+            db.execute("UPDATE runs SET result_json=?", (json.dumps({"views": [card]}),))
         before = len(starts)
         with pytest.raises(Exception):
             VoiceService.card_action(svc, "run_card", {"view": 0, "action": "approve", "value": "wrong"})
@@ -168,15 +169,15 @@ def test_home_line_and_run_stamp_follow_the_approval(tmp_path, monkeypatch):
     """The Roborock order (Nov 30): it went through, but Home kept the Buy preview and its
     "awaiting approval" line. Each move of the card stamps the run, and the line says what happened."""
     svc, view, starts = service(tmp_path, monkeypatch)
-    svc.store._db.execute("ALTER TABLE runs ADD COLUMN updated REAL")
-    svc.store._db.execute("UPDATE runs SET updated=1")
+    store_sql(svc.store, "ALTER TABLE runs ADD COLUMN updated REAL")
+    store_sql(svc.store, "UPDATE runs SET updated=1")
     stamps = []
-    svc.agent.events = lambda run, cb: (stamps.append(svc.store._db.execute("SELECT updated FROM runs").fetchone()[0]),
+    svc.agent.events = lambda run, cb: (stamps.append(store_sql(svc.store, "SELECT updated FROM runs").fetchone()[0]),
                                         cb({"event": "run.completed", "output": receipt(view)}))
     assert C.line(svc.store.run_result("run_card")[1]) is None, "still waiting: the headline stays"
     A.decide(svc, "run_card", 0, view["sha256"], "approve")
     assert stamps and stamps[0] > 1, "Approved moved the run"
-    after = svc.store._db.execute("SELECT updated FROM runs").fetchone()[0]
+    after = store_sql(svc.store, "SELECT updated FROM runs").fetchone()[0]
     assert after >= stamps[0], "the receipt moved it again"
     assert C.line(svc.store.run_result("run_card")[1]) == "Order confirmed · #EXAMPLE-001"
 

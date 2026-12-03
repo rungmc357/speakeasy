@@ -5,6 +5,7 @@ import sqlite3
 from speakeasy import history as H
 from speakeasy import reply_models as R
 from test_history import make_db, add_session, add_msg
+from fakes import locked_db
 
 
 def test_message_metadata_beats_run_and_session(tmp_path):
@@ -104,15 +105,15 @@ def test_compaction_segments_keep_own_session_models(tmp_path):
 def test_run_timeline_from_store(service):
     store = service.store
     # Store fixture has the real migration/schema; add invented historical runs.
-    with store._lock, store._db:
+    with locked_db(store) as db:
         for key, model, start in [('a', 'example/first', 10), ('b', 'example/second', 30)]:
-            store._db.execute('INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, created, updated, session_id, model) VALUES (?,?,?,?,?,?,?,?,?)',
+            db.execute('INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, created, updated, session_id, model) VALUES (?,?,?,?,?,?,?,?,?)',
                               (key, 'call', key, 1, 'completed', start, start + 10, 's', json.dumps({'model': model})))
     runs = store.reply_model_runs('s')['s']
     assert [(r['start'], r['end']) for r in runs] == [(10, 20), (30, 40)]
     assert runs[0]['record']['model'] == 'example/first'
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET settled_at=20, updated=1000 WHERE idem_key='a'")
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET settled_at=20, updated=1000 WHERE idem_key='a'")
     assert store.reply_model_runs('s')['s'][0]['end'] == 20
 
 

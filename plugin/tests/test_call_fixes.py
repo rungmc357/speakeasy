@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from fakes import SDP, http, wait_for
+from fakes import http, locked_db, SDP, wait_for
 from speakeasy import router
 from speakeasy import store as store_mod
 from speakeasy.prompt import builder as P
@@ -179,11 +179,11 @@ def test_a_tapped_answer_carries_its_question(server, service, hermes):
     task = wait_for(lambda: [t for t in tasks(server) if t["status"] == "completed"])[0]
     key = service.store.key_for_run(task["run_id"])
     import json
-    with service.store._lock, service.store._db:
-        row = service.store._db.execute("SELECT result_json FROM runs WHERE idem_key=?", (key,)).fetchone()
+    with locked_db(service.store) as db:
+        row = db.execute("SELECT result_json FROM runs WHERE idem_key=?", (key,)).fetchone()
         result = json.loads(row[0]) if row and row[0] else {"spoken": "x", "full": "x"}
         result["question"] = {"kind": "question", "question": "Fix the setup gaps?", "options": ["Fix and ship", "Leave it"]}
-        service.store._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (json.dumps(result), key))
+        db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (json.dumps(result), key))
     assert worker.picked_request(task["task_id"] if "task_id" in task else "call_1", "Fix and ship") == \
         "Fix and ship: Fix the setup gaps?"
 
@@ -199,8 +199,8 @@ def _run(st, key, session, status, request, plan=None, continued='{"session_id":
     st.reserve_run(key, "vi_x", "call_" + key, 1)
     st.progress(key, "request", request)
     st.progress(key, "milestone", 'Continuing in Discord "Old thread"')
-    with st._lock, st._db:
-        st._db.execute("UPDATE runs SET session_id=?, continued=? WHERE idem_key=?", (session, continued, key))
+    with locked_db(st) as db:
+        db.execute("UPDATE runs SET session_id=?, continued=? WHERE idem_key=?", (session, continued, key))
     if plan:
         st.set_plan(key, plan)
     st.update_run(key, None, status)

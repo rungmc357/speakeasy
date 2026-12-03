@@ -6,7 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from fakes import wait_for
+from fakes import store_sql, wait_for
 from speakeasy import calls
 from speakeasy.prompt import builder as P
 from test_call_pulse import clock, setup  # noqa: F401  (clock is a fixture)
@@ -117,7 +117,7 @@ def test_a_task_lined_up_behind_another_says_who_what_and_when(service, clock):
                       title="Herb bed")
     worker.interaction.runs[second.delegation_id] = second
     for key in ("idem_q1", "idem_q2"):
-        service.store._db.execute("UPDATE runs SET session_id='sess_garden' WHERE idem_key=?", (key,))
+        store_sql(service.store, "UPDATE runs SET session_id='sess_garden' WHERE idem_key=?", (key,))
     for text in ("Reading the bed sizes", "Measuring the beds"):
         service.store.progress("idem_q1", "milestone", text)
         clock.t += 60

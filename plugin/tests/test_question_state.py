@@ -6,7 +6,7 @@ import json
 import sqlite3
 import time
 
-from fakes import http, wait_for
+from fakes import close_store_db, http, store_sql, wait_for
 from test_decision_cards import OTHER, QUESTION, _linked_question, _task_with_question, plain
 from test_history import get, post, state  # noqa: F401
 from test_push import APNS, FakeRelay, register
@@ -60,10 +60,9 @@ def test_rows_from_before_the_state_column_keep_how_they_closed(tmp_path):
     store = StateStore(path)
     for key, run in (("old_open", "r1"), ("old_answered", "r2"), ("old_dismissed", "r3")):
         _task_with_question(store, key, "s_" + key, QUESTION)
-    store._db.execute("UPDATE runs SET answered=? WHERE idem_key='old_answered'", (time.time(),))
-    store._db.execute("UPDATE runs SET question_closed='dismissed' WHERE idem_key='old_dismissed'")
-    store._db.commit()
-    store._db.close()
+    store_sql(store, "UPDATE runs SET answered=? WHERE idem_key='old_answered'", (time.time(),))
+    store_sql(store, "UPDATE runs SET question_closed='dismissed' WHERE idem_key='old_dismissed'")
+    close_store_db(store)
     raw = sqlite3.connect(path)
     for column in ("question_state", "question_state_at"):
         raw.execute(f"ALTER TABLE runs DROP COLUMN {column}")

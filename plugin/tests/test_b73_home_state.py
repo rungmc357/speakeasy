@@ -11,6 +11,7 @@ from conftest import http
 from speakeasy import home_state as HS
 from test_history import state  # noqa: F401
 from test_now import NY, _at, _clock, task
+from fakes import locked_db
 
 NOON = _at(NY, 2026, 11, 6, 12, 0)
 
@@ -264,14 +265,14 @@ def test_an_answered_question_leaves_and_its_jobs_result_comes_back_as_a_new_ite
     # The user answers; the job goes on as normal work (Work shows it), not in the stack.
     service.home_state.dealt_with(item_id="q:run_desk")
     service.store.close_question("desk", "answered", "Oakline")
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET status='running', settled_at=NULL WHERE idem_key='desk'")
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET status='running', settled_at=NULL WHERE idem_key='desk'")
     assert _now(service)["stack"]["items"] == []
     # It finishes: its result enters the stack as a new item that says where it came from.
     frozen(NOON + 120)
     service.store.transition("desk", "completed", result={"headline": "Ordered the Oakline"})
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET settled_at=? WHERE idem_key='desk'", (NOON + 100,))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET settled_at=? WHERE idem_key='desk'", (NOON + 100,))
     stack = _now(service)["stack"]["items"]
     assert [i["kind"] for i in stack] == ["result"]
     assert stack[0]["id"] != item["id"] and stack[0]["follows"] == item["id"]
@@ -305,8 +306,8 @@ def test_a_running_reply_job_is_not_in_the_stack_and_its_result_follows_the_repl
     assert _now(service)["stack"]["items"] == []
     frozen(NOON + 300)
     service.store.transition("book", "completed", result={"headline": "Crew booked for Friday"})
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET settled_at=? WHERE idem_key='book'", (NOON + 290,))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET settled_at=? WHERE idem_key='book'", (NOON + 290,))
     (item,) = _now(service)["stack"]["items"]
     assert item["run_id"] == "run_book" and item["follows"] == "w:r:run_patio"
 
@@ -315,8 +316,8 @@ def test_a_retried_stopped_job_leaves_the_stack(service, frozen):
     task(service.store, "broke", "failed", session="s_broke", request="Book the plumber", settled=NOON - 200,
          created=NOON - 500)
     assert [i["kind"] for i in _now(service)["stack"]["items"]] == ["stopped"]
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET status='running', settled_at=NULL WHERE idem_key='broke'")
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET status='running', settled_at=NULL WHERE idem_key='broke'")
     assert _now(service)["stack"]["items"] == []
 
 
@@ -331,10 +332,10 @@ def _draft(service, key, subject="Friday", *, session=None, reply_to=None, age=6
     if reply_to:
         raw["reply_to_message_id"] = reply_to
     d = service.store.add_draft(key, session or "s_" + key, normalize_draft(raw))
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE email_drafts SET created=?, updated=? WHERE draft_id=?",
+    with locked_db(service.store) as db:
+        db.execute("UPDATE email_drafts SET created=?, updated=? WHERE draft_id=?",
                                   (time.time() - age, time.time() - age, d["draft_id"]))
-        service.store._db.execute("UPDATE work_events SET created=created-? WHERE idem_key=?", (age + 1, key))
+        db.execute("UPDATE work_events SET created=created-? WHERE idem_key=?", (age + 1, key))
     return d["draft_id"]
 
 
@@ -389,8 +390,8 @@ def test_a_draft_waiting_on_you_says_why(service, frozen):
 @pytest.mark.parametrize("status", ["approved", "sent", "saved", "denied", "revising", "failed"])
 def test_a_sent_saved_denied_or_revising_draft_is_not_recommended(service, frozen, status):
     draft_id = _mail_task(service)
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE email_drafts SET status=? WHERE draft_id=?", (status, draft_id))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE email_drafts SET status=? WHERE draft_id=?", (status, draft_id))
     assert _kinds(service) == []
 
 
@@ -399,8 +400,8 @@ def test_a_draft_with_a_later_draft_on_its_thread_is_not_recommended(service, fr
     task(service.store, "reply", "completed", session="s_reply", request="Answer Pat",
          result={"headline": "Replied"}, settled=NOON - 60, created=NOON - 120)
     newer = _draft(service, "reply", "Re: Friday", reply_to="<m1@example.org>", age=30)
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE email_drafts SET status='sent' WHERE draft_id=?", (newer,))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE email_drafts SET status='sent' WHERE draft_id=?", (newer,))
     ids = [r["id"] for r in _now(service)["recommendations"]["items"]]
     assert f"rec:draft:{old}" not in ids and ids == []   # a reply went out on that thread since
 

@@ -7,7 +7,7 @@ import copy
 
 import pytest
 
-from fakes import SDP, wait_for
+from fakes import locked_db, SDP, wait_for
 from speakeasy import home_control as H
 from test_home_control import FakeHA, _planner, _svc, control, st
 
@@ -227,8 +227,8 @@ def test_on_a_call_the_room_is_covered_and_a_dispute_re_checks_it(home, hermes):
         assert len(_planner.prompts) == 1  # the dispute was re-checked, not re-planned
         assert hermes.calls == []
         assert not any("They're off" in str(x) for x in worker.sent)
-        with svc.store._lock:  # SPK-555: the dispute re-checked that task; it started no new one
-            started = [r[0] for r in svc.store._db.execute(
+        with locked_db(svc.store) as db:  # SPK-555: the dispute re-checked that task; it started no new one
+            started = [r[0] for r in db.execute(
                 "SELECT delegation_id FROM runs WHERE status != 'rejected'").fetchall()]
         assert "call_den_2" not in started
     finally:

@@ -17,6 +17,7 @@ import threading
 from test_history import state  # noqa: F401
 from test_home_stream import NOON
 from test_now import NY, task
+from fakes import locked_db
 
 
 class Clock:
@@ -72,8 +73,8 @@ def script(service, *answers, gate=None):
 def finish(service, clock, key, headline):
     clock.tick(30)
     service.store.transition(key, "completed", result={"spoken": headline, "headline": headline})
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (clock(), key))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (clock(), key))
     return clock()
 
 

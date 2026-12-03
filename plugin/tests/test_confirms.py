@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from speakeasy import confirms as C
+from fakes import locked_db, reopen_store_db, store_sql
 
 
 def checkout():
@@ -79,14 +80,14 @@ def test_off_call_voice_and_agent_approval_refused(tmp_path, source, live):
     v = C.clean(checkout()); s = store(tmp_path, v)
     with pytest.raises(C.Conflict):
         C.claim(s, "run_card", 0, v["sha256"], "approve", source=source, live_call=live)
-    assert json.loads(s._db.execute("SELECT result_json FROM runs").fetchone()[0])["views"][0]["state"] == "pending"
+    assert json.loads(store_sql(s, "SELECT result_json FROM runs").fetchone()[0])["views"][0]["state"] == "pending"
 
 
 @pytest.mark.parametrize("source,live", [("tap", False), ("voice", True)])
 def test_exact_preview_claims_once_and_survives_reopen(tmp_path, source, live):
     v = C.clean(checkout()); s = store(tmp_path, v)
     assert C.claim(s, "run_card", 0, v["sha256"], "approve", source=source, live_call=live)[2]
-    s._db.close(); s._db = sqlite3.connect(tmp_path / "cards.sqlite", check_same_thread=False)
+    reopen_store_db(s, tmp_path / "cards.sqlite")
     assert not C.claim(s, "run_card", 0, v["sha256"], "approve", source=source, live_call=live)[2]
 
 
@@ -122,8 +123,8 @@ def test_concurrent_double_tap_dispatches_once(tmp_path):
 def test_replayed_agent_output_cannot_restore_consumed_approval(tmp_path):
     v = C.clean(checkout()); s = store(tmp_path, v)
     assert C.claim(s, "run_card", 0, v["sha256"], "approve", source="tap")[2]
-    with s._db:
-        s._db.execute("UPDATE runs SET result_json=?", (json.dumps({"views": [v]}),))
+    with locked_db(s) as db:
+        db.execute("UPDATE runs SET result_json=?", (json.dumps({"views": [v]}),))
     assert not C.claim(s, "run_card", 0, v["sha256"], "approve", source="tap")[2]
 
 

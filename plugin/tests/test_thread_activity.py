@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from fakes import WAIT_S, http, wait_for
+from fakes import http, locked_db, store_sql, wait_for, WAIT_S
 from speakeasy import channels, continuity, router, threads
 from speakeasy import recovery
 from speakeasy.store import StateStore
@@ -191,7 +191,7 @@ class WebhookThread:
         return self.answers[turn]
 
     def _running_key(self):
-        rows = self.service.store._db.execute(
+        rows = store_sql(self.service.store,
             "SELECT idem_key FROM runs WHERE status='running' ORDER BY rowid DESC LIMIT 1").fetchall()
         return rows[0][0] if rows else None
 
@@ -306,8 +306,8 @@ class TranscriptThreads:
         store = self.service.store
         deadline = time.monotonic() + WAIT_S
         while time.monotonic() < deadline and not self.live_seen:
-            with store._lock:
-                rows = store._db.execute("SELECT state_json FROM activity").fetchall()
+            with locked_db(store) as db:
+                rows = db.execute("SELECT state_json FROM activity").fetchall()
             self.live_seen = any(json.loads(r[0]).get("items") for r in rows)
             time.sleep(0.1)
         add_row(db, SESSION, "assistant", "Booked the 9th.\nSPOKEN: Booked.")

@@ -4,7 +4,7 @@ words, and two open questions stay independent. Invented sessions and tasks only
 import json
 import time
 
-from fakes import wait_for
+from fakes import store_sql, wait_for
 from test_history import NOW, add_msg, add_session, get, post, state  # noqa: F401
 
 QUESTION = {"question": "Paint the shed green or grey?", "options": ["Green", "Grey"], "recommended": 0}
@@ -24,7 +24,7 @@ def _task_with_question(store, key, session_id, question, *, created=None):
     store.reserve_run(key, "vi_x", "d_" + key, 0)
     store.set_session(key, session_id)
     store.update_run(key, "run_" + key, "completed")
-    store._db.execute("UPDATE runs SET result_json=?, created=?, settled_at=? WHERE idem_key=?",
+    store_sql(store, "UPDATE runs SET result_json=?, created=?, settled_at=? WHERE idem_key=?",
                       (json.dumps({"spoken": "Ready.", "question": {"kind": "question", **question}}),
                        created or time.time(), created or time.time(), key))
 

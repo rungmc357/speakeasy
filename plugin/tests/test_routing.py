@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from fakes import SDP, http, wait_for
+from fakes import http, SDP, store_sql, wait_for
 from speakeasy import channels, continuity, router, suggest, threads
 from speakeasy.prompt import builder as P
 from speakeasy import settings as S
@@ -566,7 +566,7 @@ def test_a_refused_chat_thread_gets_the_request_typed_into_it(server, service, h
     wait_for(lambda: any("Projected to win by 12" in c for _, _, c in worker.sent))
     assert said and said[0][:2] == ("discord", "777") and "am I going to win this week?" in said[0][2]
     assert not [p for p in posted if p[0].startswith("answer:")]
-    rows = service.store._db.execute("SELECT status, run_id FROM runs").fetchall()
+    rows = store_sql(service.store, "SELECT status, run_id FROM runs").fetchall()
     assert ("completed" in [r[0] for r in rows]) and not any(r[1] == "run_refused" for r in rows)
 
 

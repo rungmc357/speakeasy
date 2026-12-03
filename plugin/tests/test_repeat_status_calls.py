@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import time
 
-from fakes import SDP, http, wait_for
+from fakes import http, locked_db, SDP, wait_for
 from speakeasy import calls
 
 
@@ -36,8 +36,8 @@ def first_task(server, service, hermes, monkeypatch):
 
 
 def age(service, key, minutes):
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET settled_at=?, created=? WHERE idem_key=?",
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET settled_at=?, created=? WHERE idem_key=?",
                                   (time.time() - minutes * 60, time.time() - minutes * 60 - 120, key))
 
 
@@ -86,8 +86,8 @@ def test_a_different_subject_still_starts_its_own_task(server, service, hermes, 
 def test_an_answer_that_came_in_after_hang_up_opens_the_next_ask_on_it(server, service, hermes, monkeypatch):
     _, key = first_task(server, service, hermes, monkeypatch)
     age(service, key, 40)  # finished 40 min ago: too old for "same as", but the user never heard it
-    with service.store._lock:
-        settled = service.store._db.execute("SELECT settled_at FROM runs WHERE idem_key=?", (key,)).fetchone()[0]
+    with locked_db(service.store) as db:
+        settled = db.execute("SELECT settled_at FROM runs WHERE idem_key=?", (key,)).fetchone()[0]
     hung_up = settled - 60
     monkeypatch.setattr(calls, "_prior_call_end", lambda store: hung_up)
     _, worker = start_call(server, service, "req_rs_5")

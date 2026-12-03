@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from fakes import SDP, http, wait_for
+from fakes import http, locked_db, SDP, wait_for
 from speakeasy.prompt import builder as P
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
@@ -27,8 +27,8 @@ def _finished_with_images(store, key: str, run_id: str, n: int = 2, settled_offs
     cards = [{"kind": "image", "name": f"design-{i}.png", "path": f"/nowhere/design-{i}.png"} for i in range(n)]
     store.set_result(key, {"spoken": "Here it is.", "full": "Done.", "cards": cards})
     if settled_offset:
-        with store._lock, store._db:
-            store._db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (time.time() + settled_offset, key))
+        with locked_db(store) as db:
+            db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (time.time() + settled_offset, key))
 
 
 # -- task prompt ------------------------------------------------------------------------------------

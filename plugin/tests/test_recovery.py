@@ -4,6 +4,7 @@ import time
 
 from speakeasy import recovery
 from speakeasy.store import StateStore
+from fakes import locked_db, store_sql
 
 
 def hermes_db(path, sessions):
@@ -24,12 +25,12 @@ def thread_task(store, key, request, age_s=0.0):
     store.progress(key, "request", request)
     store.update_run(key, None, "running")
     if age_s:
-        with store._lock, store._db:
-            store._db.execute("UPDATE runs SET updated=? WHERE idem_key=?", (time.time() - age_s, key))
+        with locked_db(store) as db:
+            db.execute("UPDATE runs SET updated=? WHERE idem_key=?", (time.time() - age_s, key))
 
 
 def status(store, key):
-    return store._db.execute("SELECT status FROM runs WHERE idem_key=?", (key,)).fetchone()[0]
+    return store_sql(store, "SELECT status FROM runs WHERE idem_key=?", (key,)).fetchone()[0]
 
 
 def test_a_finished_thread_settles_the_stuck_task(tmp_path):
@@ -97,8 +98,8 @@ def test_regular_runs_are_not_touched(tmp_path):
     store.reserve_run("k5", "call1", "k5", 1)
     store.progress("k5", "request", "x")
     store.update_run("k5", "run_abc", "running")  # a Hermes API run: its own stream settles it
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET updated=? WHERE idem_key='k5'", (time.time() - 5 * 3600,))
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET updated=? WHERE idem_key='k5'", (time.time() - 5 * 3600,))
     assert recovery.sweep(store, db, lambda: (), {}) == []
 
 
@@ -108,8 +109,8 @@ def unconfirmed_run(store, key, run_id, session_id, age_s):
     store.update_run(key, run_id, "running")
     store.set_session(key, session_id)
     store.update_run(key, None, "ambiguous")  # the stream dropped before the run's final event
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET updated=?, created=? WHERE idem_key=?",
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET updated=?, created=? WHERE idem_key=?",
                           (time.time() - age_s, time.time() - age_s - 60, key))
 
 

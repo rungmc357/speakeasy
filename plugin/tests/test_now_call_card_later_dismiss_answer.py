@@ -19,6 +19,7 @@ from urllib.parse import quote
 from test_history import add_session, get, post, state  # noqa: F401
 from test_now import _delete, task
 from test_now_call import live_call, on_call
+from fakes import locked_db
 
 
 def _app(item_id: str) -> str:
@@ -87,8 +88,8 @@ def test_the_call_card_put_off_comes_back_when_a_late_answer_lands(server, servi
     service.store.transition("h2", "completed",
                              result={"spoken": "The paint store closes at 7.",
                                      "headline": "Paint store closes at 7 PM."})
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (time.time(), "h2"))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (time.time(), "h2"))
     card = _recap(server)
     assert card and card["id"] == item_id, "a changed recap comes back"
     assert any("7 PM" in a for a in card["answers"]), card["answers"]
@@ -115,8 +116,8 @@ def test_a_dismissed_call_card_comes_back_only_when_its_content_changes(server, 
     service.store.transition("h2", "completed",
                              result={"spoken": "The paint store closes at 7.",
                                      "headline": "Paint store closes at 7 PM."})
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (time.time(), "h2"))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (time.time(), "h2"))
     card = _recap(server)
     assert card and card["id"] == item_id
     assert any("7 PM" in a for a in card["answers"]), card["answers"]

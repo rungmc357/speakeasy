@@ -5,6 +5,7 @@ import pytest
 from speakeasy import confirms as C, confirm_actions as A, confirm_voice as V
 from test_confirms import checkout, store
 from test_confirm_actions import service, state, voice_worker
+from fakes import locked_db, store_sql
 
 
 @pytest.mark.parametrize("value", ["é", "", 3, None, "a" * 65])
@@ -18,7 +19,7 @@ def test_process_loss_is_unverified_not_retryable(tmp_path):
     view = C.clean(checkout()); s = store(tmp_path, view)
     C.claim(s, "run_card", 0, view["sha256"], "approve", source="tap")
     assert C.recover(s) == 1
-    saved = json.loads(s._db.execute("SELECT result_json FROM runs").fetchone()[0])["views"][0]
+    saved = json.loads(store_sql(s, "SELECT result_json FROM runs").fetchone()[0])["views"][0]
     assert saved["state"] == "unverified" and saved["actions"] == []
     assert C.recover(s) == 0
     assert not C.claim(s, "run_card", 0, view["sha256"], "approve", source="tap")[2]
@@ -31,7 +32,7 @@ def test_replacement_does_not_merge_stale_checkout_fields(tmp_path, monkeypatch)
     current = state(svc)
     assert current["state"] == "pending" and "items" not in current
     assert C.digest(current) == current["sha256"]
-    assert svc.store._db.execute("SELECT state FROM confirmation_claims").fetchone()[0] == "replaced"
+    assert store_sql(svc.store, "SELECT state FROM confirmation_claims").fetchone()[0] == "replaced"
 
 
 def test_focus_on_unrelated_task_does_not_approve_only_card():
@@ -67,10 +68,10 @@ def test_spoken_offer_expires_and_requires_reask():
 def test_replayed_result_writes_back_consumed_state(tmp_path):
     view = C.clean(checkout()); s = store(tmp_path, view)
     C.claim(s, "run_card", 0, view["sha256"], "cancel", source="tap")
-    with s._db:
-        s._db.execute("UPDATE runs SET result_json=?", (json.dumps({"views": [view]}),))
+    with locked_db(s) as db:
+        db.execute("UPDATE runs SET result_json=?", (json.dumps({"views": [view]}),))
     C.claim(s, "run_card", 0, view["sha256"], "approve", source="tap")
-    saved = json.loads(s._db.execute("SELECT result_json FROM runs").fetchone()[0])["views"][0]
+    saved = json.loads(store_sql(s, "SELECT result_json FROM runs").fetchone()[0])["views"][0]
     assert saved["state"] == "cancelled" and saved["actions"] == []
 
 
@@ -78,7 +79,7 @@ def test_edit_changes_hash_and_old_send_cannot_authorize_it(tmp_path):
     raw = {"type": "send", "title": "Reply", "details": {"recipient": "Example support", "channel": "email", "body": "Before", "subject": "Question"}}
     view = C.clean(raw); s = store(tmp_path, view)
     C.edit(s, "run_card", 0, {"sha256": view["sha256"], "body": "After", "subject": "Updated"})
-    saved = json.loads(s._db.execute("SELECT result_json FROM runs").fetchone()[0])["views"][0]
+    saved = json.loads(store_sql(s, "SELECT result_json FROM runs").fetchone()[0])["views"][0]
     assert saved["details"]["body"] == "After" and saved["state"] == "pending"
     assert saved["sha256"] != view["sha256"]
     with pytest.raises(C.Conflict):

@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from fakes import http, wait_for
+from fakes import http, locked_db, store_sql, wait_for
 from speakeasy import recovery
 from speakeasy import service as service_mod
 from speakeasy.store import StateStore
@@ -137,8 +137,8 @@ class Hermes:
 def _open(store, key, run_id, status="working", age_s=600.0, quiet_s=0.0):
     store.reserve_run(key, "int_x", "call_" + key, 1)
     store.progress(key, "request", "Find why the checkout test fails")
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET status=?, run_id=?, created=?, updated=? WHERE idem_key=?",
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET status=?, run_id=?, created=?, updated=? WHERE idem_key=?",
                           (status, run_id, time.time() - age_s, time.time() - quiet_s, key))
 
 
@@ -170,7 +170,7 @@ def test_a_failed_run_settles_failed_with_its_reason(tmp_path):
     _open(store, "k", "run_k")
     reply = {"status": "failed", "error": "Error code: 429 - rate limit exceeded"}
     assert recovery.settle_from_hermes(store, "k", "working", "failed", reply)
-    row = store._db.execute("SELECT status, failure, settled_at FROM runs WHERE idem_key='k'").fetchone()
+    row = store_sql(store, "SELECT status, failure, settled_at FROM runs WHERE idem_key='k'").fetchone()
     assert row[0] == "failed" and row[1] and row[2]
     assert not recovery.settle_from_hermes(store, "k", "working", "completed", {"output": "late"})  # checked
 

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from fakes import http, stop_stream, wait_for
+from fakes import http, locked_db, stop_stream, wait_for
 from speakeasy import history as H
 from speakeasy import now as N
 from test_history import NOW, add_msg, add_session, get, make_db, never_routed, post, state  # noqa: F401
@@ -33,11 +33,11 @@ def task(store, key, status="completed", *, session=None, result=None, settled=N
     elif status != "admitting":
         store.update_run(key, "run_" + key, "running")
         store.transition(key, status, result=result)
-    with store._lock, store._db:
+    with locked_db(store) as db:
         if settled is not None:
-            store._db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (settled, key))
+            db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (settled, key))
         if created is not None:
-            store._db.execute("UPDATE runs SET created=? WHERE idem_key=?", (created, key))
+            db.execute("UPDATE runs SET created=? WHERE idem_key=?", (created, key))
     return "run_" + key
 
 
@@ -234,8 +234,8 @@ def test_an_answer_delivered_to_a_chat_thread_counts_as_read(service):
     _clock(service, now)
     task(service.store, "a", "completed", session="s_a", request="Answered in the thread", result={"spoken": "x"},
          settled=now - 60)
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET continued=? WHERE idem_key='a'",
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET continued=? WHERE idem_key='a'",
                                   (json.dumps({"platform": "discord", "thread_id": "1", "label": "a thread"}),))
     assert service.now({"tz": NY})["items"] == []
 
@@ -261,8 +261,8 @@ def test_a_card_from_just_before_midnight_says_yesterday_after_midnight(service)
 
 
 def _title(store, key, title):
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET own_title=?, title=? WHERE idem_key=?", (title, title, key))
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET own_title=?, title=? WHERE idem_key=?", (title, title, key))
 
 
 def test_home_titles_are_whole_phrases_never_cut_mid_way(service):
@@ -601,8 +601,8 @@ def test_a_working_card_never_shows_raw_tool_text(service):
     now = _at(NY, 2026, 11, 6, 22, 0)
     _clock(service, now)
     task(service.store, "w", "working", session="s_w", request="Sort the garden photos")
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET short_status=? WHERE idem_key='w'", ("Running sleep 240 + 3 commands",))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET short_status=? WHERE idem_key='w'", ("Running sleep 240 + 3 commands",))
     item = service.now({"tz": NY})["items"][0]
     assert item["kind"] == "working" and "sleep" not in item["line"] and "commands" not in item["line"]
 
