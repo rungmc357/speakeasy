@@ -15,6 +15,7 @@ import time
 import pytest
 
 from test_live_reload import _free_port, _health, _set_version, _settle, plugin  # noqa: F401 (fixture)
+from fakes import locked_db
 
 pytestmark = pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="counts handles via /dev/fd")
 
@@ -67,8 +68,8 @@ def _checkpoint(store, timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while True:
         try:
-            with store._lock:
-                store._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            with locked_db(store) as db:
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
             return
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc) or time.monotonic() >= deadline:

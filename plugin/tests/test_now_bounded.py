@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from fakes import http
+from fakes import http, locked_db, store_sql
 from speakeasy import history as H
 from speakeasy import sqlbudget as B
 from speakeasy import store as S
@@ -76,8 +76,8 @@ def _home(service, build=None):
 
 def test_home_builds_well_under_a_second_on_a_store_with_thousands_of_rows(service):
     fill(service)
-    with service.store._lock:
-        counts = {t: service.store._db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+    with locked_db(service.store) as db:
+        counts = {t: db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
                   for t in ("runs", "work_events", "home_messages")}
     assert counts["runs"] >= 650 and counts["work_events"] >= 3000, counts
     _home(service)   # first build records Home's baseline
@@ -111,9 +111,9 @@ def test_no_query_home_repeats_reads_the_whole_task_or_step_table(service):
     repeated = [k for k, n in counts.items() if n > 3]   # per card, not a once-per-build read
     assert repeated, "the trace saw Home's per-card queries"
     scans = []
-    with store._lock:
+    with locked_db(store) as db:
         for k in repeated:
-            plan = " | ".join(r[3] for r in store._db.execute("EXPLAIN QUERY PLAN " + first[k]).fetchall())
+            plan = " | ".join(r[3] for r in db.execute("EXPLAIN QUERY PLAN " + first[k]).fetchall())
             if re.search(r"\bSCAN (runs|work_events|r|e)\b", plan):
                 scans.append(f"{counts[k]}x {k[:160]} -> {plan}")
     assert not scans, "\n".join(scans)
@@ -125,16 +125,16 @@ def test_a_runaway_query_is_stopped_and_named_in_the_log(service, caplog):
     started = time.monotonic()
     with pytest.raises(S.SlowStatement) as stopped:
         with store.statement_budget("Home's build", per_statement=0.3):
-            with store._lock:
-                store._db.execute(RUNAWAY).fetchall()
+            with locked_db(store) as db:
+                db.execute(RUNAWAY).fetchall()
     assert time.monotonic() - started < 3
     assert "WITH RECURSIVE" in stopped.value.sql
     assert "a private phrase" not in stopped.value.sql   # values masked
     logged = [r.getMessage() for r in caplog.records if "ran too long" in r.getMessage()]
     assert logged and "WITH RECURSIVE" in logged[0] and "a private phrase" not in logged[0]
     # The store is fine afterwards, and statements outside a budget run unbounded as before.
-    with store._lock:
-        assert store._db.execute("SELECT count(*) FROM runs").fetchone()[0] == 0
+    with locked_db(store) as db:
+        assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 0
     assert B.active() is None
 
 
@@ -145,7 +145,7 @@ def test_a_budget_on_one_thread_never_stops_another_threads_query(service):
 
     def run():
         try:
-            other["n"] = store._db.execute(slow).fetchone()[0]   # its own statement, no budget
+            other["n"] = store_sql(store, slow).fetchone()[0]   # its own statement, no budget
         except sqlite3.Error as exc:   # pragma: no cover - the failure being guarded against
             other["error"] = exc
 
@@ -160,8 +160,8 @@ def test_home_answers_503_instead_of_hanging_when_its_build_runs_away(service, s
     monkeypatch.setattr(B, "SLOW_STATEMENT_S", 0.3)
 
     def runaway(tz=None, **_):
-        with service.store._lock:
-            service.store._db.execute(RUNAWAY).fetchall()
+        with locked_db(service.store) as db:
+            db.execute(RUNAWAY).fetchall()
         raise AssertionError("not reached")
 
     monkeypatch.setattr(service.now_model, "build", runaway)

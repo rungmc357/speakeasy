@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from fakes import ModuleClock, http
+from fakes import http, locked_db, ModuleClock
 from speakeasy import activity as A
 from speakeasy import calls
 from speakeasy import live_status as LS
@@ -515,8 +515,8 @@ def test_a_thread_tasks_own_words_are_said_not_the_plumbing(service, clock):
     """A task continued in a chat thread has no run id: its card is "Working in the thread" with its own
     words under it. The voice says those words, never "Working in the thread"."""
     worker, backend = setup(service, clock, key="idem_th")
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET run_id=NULL WHERE idem_key=?", ("idem_th",))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET run_id=NULL WHERE idem_key=?", ("idem_th",))
     clock.t += calls.PROGRESS_AFTER_S + 1
     service.store.thread_progress("idem_th", "Found two cheaper flights on Tuesday")
     assert asyncio.run(worker.maybe_speak_progress(backend, "Found two cheaper flights on Tuesday"))

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from fakes import http, wait_for
+from fakes import http, locked_db, wait_for
 from speakeasy.live_status import _now_line
 from speakeasy.store import PLACEHOLDER_TITLES
 from speakeasy.text import fallback_title, short_title
@@ -70,8 +70,8 @@ def test_an_old_placeholder_title_is_never_returned(server, service, hermes):
     # Under the store's lock, like every store write: Home's publish thread reads this connection
     # under a statement budget (its progress handler needs the GIL while SQLite holds the
     # connection), so an unlocked write here could deadlock both threads (11-16: 51 h at 43%).
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET title='Voice task', own_title=NULL WHERE idem_key=?", (key,))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET title='Voice task', own_title=NULL WHERE idem_key=?", (key,))
     routes = _routes(server)
     assert "Voice task" not in routes
     assert service.store.shown_title(key) == "Find me a quiet cafe near the river"

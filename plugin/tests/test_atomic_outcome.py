@@ -8,6 +8,7 @@ import pytest
 from speakeasy.store import StateStore
 from test_run_state import live, task
 from test_email_drafts import DRAFT, answer_with
+from fakes import locked_db, store_sql
 
 
 def test_completion_listener_reads_draft_at_first_ack(service):
@@ -26,7 +27,7 @@ def test_failure_listener_reads_reason_at_first_ack(service):
     worker, backend = live(service)
     seen = []
     service.store.settle_listeners.append(lambda key, status: seen.append(
-        service.store._db.execute("SELECT failure FROM runs WHERE idem_key=?", (key,)).fetchone()[0]))
+        store_sql(service.store, "SELECT failure FROM runs WHERE idem_key=?", (key,)).fetchone()[0]))
     asyncio.run(worker._handle_hermes_event(backend, {"event": "run.failed", "error": "unrecognized fake failure"}))
     assert seen and seen[0] is not None
 
@@ -81,13 +82,13 @@ def test_queue_does_not_drain_status_without_committed_marker(service, monkeypat
     store = service.store
     task(store, "checkout")
     store.queue_message("held", "task", "checkout", None, "checkout", "Use blue")
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET status='completed', settled_at=NULL WHERE idem_key='checkout'")
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET status='completed', settled_at=NULL WHERE idem_key='checkout'")
     sent = []
     monkeypatch.setattr(service, "_send_held", lambda row: sent.append(row))
     assert service.drain_queued() == 0 and not sent
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET status='running' WHERE idem_key='checkout'")
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET status='running' WHERE idem_key='checkout'")
     assert store.settle("checkout", "completed", result={"full": "Report"})
     service.drain_queued()
     assert len(sent) == 1

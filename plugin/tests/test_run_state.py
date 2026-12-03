@@ -13,16 +13,17 @@ from speakeasy import calls, recovery, router, runstate as RS, service as servic
 from speakeasy.calls import BackendRun
 from speakeasy.store import StateStore
 from test_routing import _progress_worker
+from fakes import locked_db, store_sql
 
 
 def row(store, key):
-    return store._db.execute("SELECT status, run_id, settled_at FROM runs WHERE idem_key=?", (key,)).fetchone()
+    return store_sql(store, "SELECT status, run_id, settled_at FROM runs WHERE idem_key=?", (key,)).fetchone()
 
 
 def force(store, key, status, run_id=None, age_s=0.0):
     """Put a row in any state, as an older build or a crash left it."""
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET status=?, run_id=?, updated=? WHERE idem_key=?",
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET status=?, run_id=?, updated=? WHERE idem_key=?",
                           (status, run_id, time.time() - age_s, key))
 
 

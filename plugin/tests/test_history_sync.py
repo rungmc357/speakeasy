@@ -10,7 +10,7 @@ import urllib.request
 
 import pytest
 
-from fakes import wait_for
+from fakes import locked_db, store_sql, wait_for
 from speakeasy import history as H
 from test_history import NOW, add_msg, add_session, get, make_db, never_routed, post, state  # noqa: F401
 
@@ -132,7 +132,7 @@ def test_the_same_question_from_two_tasks_is_one_decision(service):
         store.set_session(key, "s_same")
         store.update_run(key, "run_" + key, "completed")
         store.set_result(key, {"spoken": "Built.", "question": {"kind": "question", **QUESTION}}) \
-            if hasattr(store, "set_result") else store._db.execute(
+            if hasattr(store, "set_result") else store_sql(store,
                 "UPDATE runs SET result_json=? WHERE idem_key=?",
                 (json.dumps({"spoken": "Built.", "question": {"kind": "question", **QUESTION}}), key))
         time.sleep(rowid_delay)
@@ -184,8 +184,8 @@ def test_a_linked_chat_whose_task_was_cleared_still_continues_its_session(server
     key = service.store.key_for_run(first["run_id"])
     linked = wait_for(lambda: service.store.session_for(key))
     wait_for(lambda: service.store.work(first["run_id"])["status"] == "completed")
-    with service.store._lock, service.store._db:   # the server's threads share this connection
-        service.store._db.execute("UPDATE runs SET status='cancelled' WHERE idem_key=?", (key,))
+    with locked_db(service.store) as db:   # the server's threads share this connection
+        db.execute("UPDATE runs SET status='cancelled' WHERE idem_key=?", (key,))
     before = len(hermes.calls)
     status, again = post(server, "/voice/history/t1/message", {"text": "And the basil?"})
     assert status == 200 and again["via"] == "linked", again

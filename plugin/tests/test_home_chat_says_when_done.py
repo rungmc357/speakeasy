@@ -12,7 +12,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from fakes import http, wait_for
+from fakes import http, locked_db, wait_for
 from speakeasy import home_chat as HC
 from test_home_chat import coordinator, post, stream
 from test_push import relay  # noqa: F401  (fixture: the fake push relay)
@@ -24,8 +24,8 @@ ASK = {"reply": "Let me find you a quiet cafe.", "action": "start",
 
 def assistant_rows(service, run_id):
     """Every assistant row in Home's thread linked to this run (the turn's reply and any later line)."""
-    with service.store._lock:
-        rows = service.store._db.execute(
+    with locked_db(service.store) as db:
+        rows = db.execute(
             "SELECT id, text, reply_to, at FROM home_messages WHERE role='assistant' AND run_id=? ORDER BY at, rowid",
             (run_id,)).fetchall()
     return [dict(zip(("id", "text", "reply_to", "at"), r)) for r in rows]
@@ -272,8 +272,8 @@ def test_a_call_continuing_a_home_job_posts_nothing_on_home(server, service, her
     service.store.record_finished_run("call_choice_1", "vi_call_3", "d_choice", "Pick a cafe",
                                       {"spoken": "Which one?", "question": {"question": "Which cafe?"}}, about=parent)
     time.sleep(0.3)
-    with service.store._lock:
-        rows = service.store._db.execute("SELECT run_id FROM home_done").fetchall()
+    with locked_db(service.store) as db:
+        rows = db.execute("SELECT run_id FROM home_done").fetchall()
     assert [r[0] for r in rows] == [run_id]
 
 
@@ -288,9 +288,9 @@ def test_a_stopped_job_or_one_started_elsewhere_gets_no_line(server, service, he
     other_key = wait_for(lambda: service.store.key_for_run(other["run_id"]))
     wait_for(lambda: service.store.run_status(other_key) == "completed")
     time.sleep(0.3)
-    with service.store._lock:
-        n = service.store._db.execute("SELECT count(*) FROM home_done").fetchone()[0]
-        posted = service.store._db.execute("SELECT count(*) FROM home_messages WHERE part='done'").fetchone()[0]
+    with locked_db(service.store) as db:
+        n = db.execute("SELECT count(*) FROM home_done").fetchone()[0]
+        posted = db.execute("SELECT count(*) FROM home_messages WHERE part='done'").fetchone()[0]
     assert posted == 0 and n == 0
 
 
@@ -337,8 +337,8 @@ def test_an_answer_with_no_card_says_all_of_it_on_home():
 
 
 def _state(service, run_id):
-    with service.store._lock:
-        row = service.store._db.execute("SELECT state FROM home_done WHERE run_id=?", (run_id,)).fetchone()
+    with locked_db(service.store) as db:
+        row = db.execute("SELECT state FROM home_done WHERE run_id=?", (run_id,)).fetchone()
     return row[0] if row else None
 
 

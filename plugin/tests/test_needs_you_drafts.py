@@ -9,6 +9,7 @@ import time
 from conftest import http
 from speakeasy import home_state as HS
 from speakeasy.emails import normalize_draft
+from fakes import locked_db
 
 
 def _job(store, key, *, age=60.0, subject="Patio quote"):
@@ -19,10 +20,10 @@ def _job(store, key, *, age=60.0, subject="Patio quote"):
     raw = {"from": "me@example.com", "to": ["pat@example.org"], "cc": [], "bcc": [], "subject": subject,
            "body": "Hi Pat"}
     draft_id = store.add_draft(key, "sess_" + key, normalize_draft(raw))["draft_id"]
-    with store._lock, store._db:
-        store._db.execute("UPDATE email_drafts SET created=?, updated=? WHERE draft_id=?",
+    with locked_db(store) as db:
+        db.execute("UPDATE email_drafts SET created=?, updated=? WHERE draft_id=?",
                           (time.time() - age, time.time() - age, draft_id))
-        store._db.execute("UPDATE work_events SET created=created-? WHERE idem_key=?", (age + 1, key))
+        db.execute("UPDATE work_events SET created=created-? WHERE idem_key=?", (age + 1, key))
     if not store.run_row("now_job"):
         store.reserve_run("now_job", "vi_now", "item_now", 1)
         store.update_run("now_job", "run_now", "running")
@@ -40,8 +41,8 @@ def _flagged(store, key):
 
 
 def _stack(store, run_id, *, state="open", dismissed=False):
-    with store._lock, store._db:
-        store._db.execute(
+    with locked_db(store) as db:
+        db.execute(
             "INSERT INTO home_stack (id, kind, run_id, added_at, state, home_dismissed_at) VALUES (?,?,?,?,?,?)",
             ("w:r:" + run_id, HS.RESULT, run_id, time.time() - 30, state, time.time() if dismissed else None))
 
@@ -69,8 +70,8 @@ def test_an_opened_draft_stops_needing_you_but_stays_on_its_job(service):
 def test_reading_its_conversation_counts_as_opening_it(service):
     store = service.store
     _job(store, "read")
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET session_id='sess_read', settled_at=? WHERE idem_key='read'",
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET session_id='sess_read', settled_at=? WHERE idem_key='read'",
                           (time.time() - 30,))
     store.mark_session_runs_seen("sess_read")
     assert store.keys_needing_drafts() == []
@@ -88,8 +89,8 @@ def test_a_draft_written_after_the_job_was_opened_needs_you_again(service):
     store = service.store
     _job(store, "again", age=600)
     store.mark_seen("again")
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET seen_at=? WHERE idem_key='again'", (time.time() - 3600,))
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET seen_at=? WHERE idem_key='again'", (time.time() - 3600,))
     assert store.keys_needing_drafts() == ["again"]
 
 
@@ -115,8 +116,8 @@ def test_a_draft_dismissed_or_expired_on_home_does_not_need_you(service):
 def test_an_older_plugins_seen_without_a_time_counts_as_opened(service):
     store = service.store
     _job(store, "legacy")
-    with store._lock, store._db:
-        store._db.execute("UPDATE runs SET seen=1, seen_at=NULL WHERE idem_key='legacy'")
+    with locked_db(store) as db:
+        db.execute("UPDATE runs SET seen=1, seen_at=NULL WHERE idem_key='legacy'")
     assert store.keys_needing_drafts() == []
 
 

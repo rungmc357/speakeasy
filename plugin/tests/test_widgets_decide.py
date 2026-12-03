@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from fakes import wait_for
+from fakes import locked_db, wait_for
 from speakeasy import now as N
 from speakeasy import views as V
 from test_history import NOW, add_msg, add_session, post, state  # noqa: F401
@@ -104,8 +104,8 @@ def test_an_untitled_run_is_named_from_its_headline_never_a_task(service):
     _clock(service, NOW)
     task(service.store, "u", "completed", session="s_u", request="",
          result={"spoken": "Done.", "headline": "Check-in open; one reply needed"}, settled=NOW - 30)
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET own_title=NULL, title=NULL WHERE idem_key='u'")
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET own_title=NULL, title=NULL WHERE idem_key='u'")
     titles = [i["title"] for i in service.now({})["items"]]
     assert "Check-in open; one reply needed" in titles and "A task" not in titles
 

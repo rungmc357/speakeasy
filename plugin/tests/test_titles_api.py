@@ -1,7 +1,7 @@
 """The Mac app's Apple Intelligence rename sweep: stand-in titles are offered, renames stick."""
 from __future__ import annotations
 
-from fakes import http, wait_for
+from fakes import http, locked_db, store_sql, wait_for
 from test_routing import start_call, tasks
 from test_run_failures import VENICE_402
 
@@ -31,8 +31,8 @@ def test_stand_in_titles_are_offered_and_renames_stick(server, service, hermes):
     assert [t for t in tasks(server) if t.get("task_id") == "call_t"][0]["title"] == "book train boston"
 
     # The job the task first named took the new title too.
-    with service.store._lock:   # the server's threads share this connection (see test_job_names_never_generic)
-        (job_name,) = service.store._db.execute(
+    with locked_db(service.store) as db:   # the server's threads share this connection (see test_job_names_never_generic)
+        (job_name,) = db.execute(
             "SELECT name FROM jobs WHERE from_key=(SELECT idem_key FROM runs WHERE delegation_id='call_t')"
         ).fetchone()
     assert job_name == "book train boston"
@@ -46,16 +46,16 @@ def test_rename_keeps_a_job_name_that_is_not_the_stand_in(server, service, herme
                          for t in tasks(server)))
     key = service.store.key_for_task("call_j")
     job = [t for t in tasks(server) if t.get("task_id") == "call_j"][0]["job"]
-    with service.store._lock, service.store._db:
-        service.store._db.execute("INSERT OR REPLACE INTO jobs (job_id,name,from_key,updated) VALUES (?,?,?,?)",
+    with locked_db(service.store) as db:
+        db.execute("INSERT OR REPLACE INTO jobs (job_id,name,from_key,updated) VALUES (?,?,?,?)",
                                   (job["id"], "Boston weekend", key, 1.0))
 
     status, renamed = http(server.base_url, "POST", "/voice/titles",
                            {"task_id": "call_j", "title": "book train boston"}, server.token)
     assert status == 200 and renamed["renamed"] is True
     assert service.store.title(key) == "book train boston"
-    with service.store._lock:
-        (name,) = service.store._db.execute("SELECT name FROM jobs WHERE from_key=?", (key,)).fetchone()
+    with locked_db(service.store) as db:
+        (name,) = db.execute("SELECT name FROM jobs WHERE from_key=?", (key,)).fetchone()
     assert name == "Boston weekend"
 
 
@@ -105,7 +105,7 @@ def test_chat_thread_tasks_are_never_offered(service):
     from speakeasy.text import short_title
     store = service.store
     request = "Draft the weekly update for the team"
-    store._db.execute("INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, title, updated) "
+    store_sql(store, "INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, title, updated) "
                       "VALUES ('k_th', 'vi_x', 'call_th', 1, 'completed', ?, 2)", (short_title(request),))
     store.progress("k_th", "request", request)
     assert [t for t in store.stand_in_titles() if t["task_id"] == "call_th"]
@@ -138,9 +138,9 @@ def test_running_tasks_are_not_offered(service):
     from speakeasy.text import short_title
     store = service.store
     request = "Plan the garden beds for spring"
-    store._db.execute("INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, title, updated) "
+    store_sql(store, "INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, title, updated) "
                       "VALUES ('k_run', 'vi_x', 'call_run', 1, 'running', ?, 2)", (short_title(request),))
     store.progress("k_run", "request", request)
     assert not [t for t in store.stand_in_titles() if t["task_id"] == "call_run"]
-    store._db.execute("UPDATE runs SET status='completed' WHERE idem_key='k_run'")
+    store_sql(store, "UPDATE runs SET status='completed' WHERE idem_key='k_run'")
     assert [t for t in store.stand_in_titles() if t["task_id"] == "call_run"]

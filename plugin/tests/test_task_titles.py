@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from fakes import wait_for
+from fakes import store_sql, wait_for
 from speakeasy import router
 from speakeasy.store import _is_stand_in
 from speakeasy.text import (fix_product_names, is_fragment, short_title, stand_in_titles, title_input,
@@ -164,7 +164,7 @@ def test_an_answer_is_named_with_the_task_it_answers_not_the_newest_one(server, 
 
 
 def _row(store, key, request, *, title=None, delegation="item_x", interaction="vi_s", continued=None, result=None):
-    store._db.execute("INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, title, updated, "
+    store_sql(store, "INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, title, updated, "
                       "continued, result_json) VALUES (?, ?, ?, 1, 'completed', ?, 2, ?, ?)",
                       (key, interaction, delegation, title or short_title(request) or request, continued, result))
     store.progress(key, "request", request)
@@ -261,10 +261,10 @@ def test_a_live_title_never_carries_the_names(server, service, hermes):
 def test_the_sweep_renames_surviving_stand_ins_with_context(service):
     store = service.store
     for key, rowid_req in (("k_1", "Research the best standing desks under five hundred dollars"), ("k_2", "Fix and ship")):
-        store._db.execute("INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, title, updated) "
+        store_sql(store, "INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, status, title, updated) "
                           "VALUES (?, 'vi_s', ?, 1, 'completed', ?, 2)", (key, "call_" + key, short_title(rowid_req)))
         store.progress(key, "request", rowid_req)
-    store._db.execute("UPDATE runs SET title='Research standing desks under 500' WHERE idem_key='k_1'")
+    store_sql(store, "UPDATE runs SET title='Research standing desks under 500' WHERE idem_key='k_1'")
     store.set_parent("k_2", "k_1")  # it answered k_1 (recorded when it started)
     seen = []
     service.rt.title_call = lambda text: seen.append(text) or "Order the chosen standing desk"

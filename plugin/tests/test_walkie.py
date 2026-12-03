@@ -9,7 +9,7 @@ import urllib.request
 
 import pytest
 
-from fakes import http, wait_for
+from fakes import http, locked_db, wait_for
 from speakeasy import walkie as W
 from test_home_chat import coordinator
 from test_voice_notes import heard  # noqa: F401 - the transcription fixture
@@ -219,8 +219,8 @@ def test_a_preview_changed_since_it_was_read_out_is_not_approved(server, service
     raw = json.loads(json.dumps(CHECKOUT))
     raw["details"].update(subtotal="50.00", total="53.20")
     result["views"][0] = C.clean(raw)
-    with service.store._lock, service.store._db:
-        service.store._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (C.canonical(result), key))
+    with locked_db(service.store) as db:
+        db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (C.canonical(result), key))
     heard[1]["text"] = "yes"
     got = talk(server)[1]
     assert got["status"] == "error" and "Nothing was approved" in got["say"] and not executed

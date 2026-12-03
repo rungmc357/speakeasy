@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from fakes import SDP, wait_for
+from fakes import locked_db, SDP, wait_for
 from speakeasy import router as R
 from test_home_control import STATES, FakeHA, _planner, _svc, st  # noqa: F401  (shared fixtures)
 
@@ -71,14 +71,14 @@ def test_disputing_a_home_answer_rechecks_the_same_task(home, hermes):
         assert "It's still open, I can see it." in _planner.prompts[2][-1]["content"]
 
         iid = created["interaction_id"]
-        with svc.store._lock:
-            rows = svc.store._db.execute(
+        with locked_db(svc.store) as db:
+            rows = db.execute(
                 "SELECT delegation_id, title FROM runs WHERE interaction_id=? AND status != 'rejected'", (iid,)).fetchall()
         assert [r[0] for r in rows] == ["call_blinds_1"]  # one task
         title = rows[0][1]
         assert title and "still open" not in title.lower() and "not" not in title.lower().split()
-        with svc.store._lock:
-            key = svc.store._db.execute("SELECT idem_key FROM runs WHERE delegation_id='call_blinds_1'").fetchone()[0]
+        with locked_db(svc.store) as db:
+            key = db.execute("SELECT idem_key FROM runs WHERE delegation_id='call_blinds_1'").fetchone()[0]
         assert "(correction:" not in (svc.store.request_text(key) or "")
         assert (svc.store.work(idem_key=key) or {}).get("result", {}).get("spoken", "").startswith("Sent the close again")
 
@@ -121,17 +121,17 @@ def test_a_stand_in_rename_also_renames_the_home_card(service):
     request = "They're not They're totally not off"
     stand_in = short_title(request)
     assert stand_in
-    with store._lock:
-        store._db.execute("INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, run_id, status, title, updated) "
+    with locked_db(store) as db:
+        db.execute("INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, run_id, status, title, updated) "
                           "VALUES ('k_st', 'vi_x', 'call_st', 1, 'lr_st', 'completed', ?, 2)", (stand_in,))
     store.progress("k_st", "request", request)
     for sid, title in (("w:r:lr_st", stand_in), ("w:r:lr_other", "Named by hand")):
-        with store._lock:
-            store._db.execute("INSERT INTO home_stack (id, kind, run_id, item_id, card_id, title, line, source, added_at, state) "
+        with locked_db(store) as db:
+            db.execute("INSERT INTO home_stack (id, kind, run_id, item_id, card_id, title, line, source, added_at, state) "
                               "VALUES (?, 'result', 'lr_st', ?, ?, ?, 'x', '{}', 1, 'open')", (sid, "t:" + sid, "c:" + sid, title))
     assert store.rename_stand_in("k_st", "Bedroom lights check") is True
-    with store._lock:
-        titles = dict(store._db.execute("SELECT id, title FROM home_stack WHERE run_id='lr_st'").fetchall())
+    with locked_db(store) as db:
+        titles = dict(db.execute("SELECT id, title FROM home_stack WHERE run_id='lr_st'").fetchall())
     assert titles["w:r:lr_st"] == "Bedroom lights check"
     assert titles["w:r:lr_other"] == "Named by hand"  # a title given any other way stays
 
@@ -139,14 +139,14 @@ def test_a_stand_in_rename_also_renames_the_home_card(service):
 def test_a_titler_rename_also_renames_the_home_card(service):
     store = service.store
     service.now({})
-    with store._lock:
-        store._db.execute("INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, run_id, status, title, updated) "
+    with locked_db(store) as db:
+        db.execute("INSERT INTO runs (idem_key, interaction_id, delegation_id, revision, run_id, status, title, updated) "
                           "VALUES ('k_t2', 'vi_x', 'call_t2', 1, 'lr_t2', 'completed', 'Its still open I', 2)")
-        store._db.execute("INSERT INTO home_stack (id, kind, run_id, item_id, card_id, title, line, source, added_at, state) "
+        db.execute("INSERT INTO home_stack (id, kind, run_id, item_id, card_id, title, line, source, added_at, state) "
                       "VALUES ('w:r:lr_t2', 'result', 'lr_t2', 't:lr_t2', 'c:lr_t2', 'Its still open I', 'x', '{}', 1, 'open')")
     store.set_title("k_t2", "Living room blinds check")
-    with store._lock:
-        shown = store._db.execute("SELECT title FROM home_stack WHERE id='w:r:lr_t2'").fetchone()[0]
+    with locked_db(store) as db:
+        shown = db.execute("SELECT title FROM home_stack WHERE id='w:r:lr_t2'").fetchone()[0]
     assert shown == "Living room blinds check"
 
 
@@ -173,8 +173,8 @@ def test_disputing_a_hermes_answer_continues_that_task(server, service, hermes, 
     assert hermes.calls[1]["session_id"] == sid  # the same task's session, re-checking
     sent = hermes.calls[1]["input"] if isinstance(hermes.calls[1]["input"], str) else str(hermes.calls[1]["input"])
     assert "No it's not." in sent and "(correction:" not in sent
-    with service.store._lock:
-        key = service.store._db.execute("SELECT idem_key FROM runs WHERE delegation_id='call_protest'").fetchone()
-        first = service.store._db.execute("SELECT idem_key FROM runs WHERE delegation_id='call_garage'").fetchone()[0]
-        parent = service.store._db.execute("SELECT parent FROM runs WHERE idem_key=?", (key[0],)).fetchone()[0] if key else None
+    with locked_db(service.store) as db:
+        key = db.execute("SELECT idem_key FROM runs WHERE delegation_id='call_protest'").fetchone()
+        first = db.execute("SELECT idem_key FROM runs WHERE delegation_id='call_garage'").fetchone()[0]
+        parent = db.execute("SELECT parent FROM runs WHERE idem_key=?", (key[0],)).fetchone()[0] if key else None
     assert key and parent == first
