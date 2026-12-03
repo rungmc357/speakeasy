@@ -810,7 +810,7 @@ def test_a_screen_follow_up_to_a_chat_that_cant_be_looked_up_goes_home(open_call
 
     def stream(base, key, c, message, callback, **kw):  # the group chat's turn keeps running
         callback("run.started", {"run_id": "run_chat1"})
-        release.wait(10)
+        release.wait(120)  # SPK-719: until the test is done, not a clock a loaded host can outrun
         callback("assistant.completed", {"content": "Picked up.\nSPOKEN: Picked up."})
         callback("run.completed", {})
         return True

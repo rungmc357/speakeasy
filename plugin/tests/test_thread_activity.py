@@ -180,7 +180,7 @@ class WebhookThread:
         db = self.service.rt.state_db
         write_turn(db, SESSION, self.posted[-1][2], steps=self.steps_by_turn[turn])
         key = self._running_key()
-        deadline = time.time() + 6
+        deadline = time.time() + 20  # SPK-719: breaks as soon as the card shows it; room for a loaded host
         while time.time() < deadline:
             state = self.service.store.activity_state(key) if key else None
             if state and state.get("items"):

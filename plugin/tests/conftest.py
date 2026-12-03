@@ -79,6 +79,17 @@ def no_real_routing_model(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_web_search(monkeypatch):
+    """SPK-719: never search the real web from a test. A request that reads as a public question
+    ("Can you plan the wiring for the porch lamps") goes past the quick-answer lane, which looked it
+    up through Hermes' own search provider: loading every Hermes plugin plus a real network call before
+    the handoff, which ran past a test's wait on a loaded host. No results means the lane hands the
+    request to Hermes, as it does for any question it can't answer. Tests of the lane patch their own."""
+    from speakeasy import quick
+    monkeypatch.setattr(quick, "search", lambda query, limit=quick.SEARCH_RESULTS: [])
+
+
+@pytest.fixture(autouse=True)
 def fresh_history_counts():
     """SPK-681: history's filter-count cache is per process; every test starts without one."""
     from speakeasy import history

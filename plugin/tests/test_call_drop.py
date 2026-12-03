@@ -175,9 +175,12 @@ def test_a_drop_nobody_reconnects_into_ends_as_dropped(server, service, codex, m
     monkeypatch.setattr(calls_mod, "DROP_HOLD_S", 0.2)
     interaction = live_call_with_a_task(server, service, codex, status="completed")
     codex[0].provider_reset()
-    wait_for(lambda: interaction.finalization == "incomplete", 5)
+    wait_for(lambda: interaction.finalization == "incomplete")
     assert not interaction.drop_held and interaction.end_reason == "provider"
-    assert events(interaction, "closed")[-1]["reason"] == "provider"
+    # SPK-719: the closed event is published after the call is marked finished, so wait for it (as the
+    # reconnect test above does) instead of reading the feed in between on a loaded host.
+    assert wait_for(lambda: events(interaction, "closed"))[-1]["reason"] == "provider"
+    wait_for(lambda: service.call_log.get(interaction.interaction_id))
     logged = service.call_log.get(interaction.interaction_id)
     assert logged and logged.get("end_reason") == "provider"
 
