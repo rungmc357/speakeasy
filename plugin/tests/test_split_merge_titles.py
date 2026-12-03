@@ -4,7 +4,6 @@ the first ask. Invented data only."""
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 
@@ -96,9 +95,20 @@ def test_merged_split_never_names_the_next_task(server, service, hermes, caplog)
     # The titler reads each hand-off's own words: never an earlier request this call started.
     calendar_ctx = next(c for c in seen if _request_line(c) == CALENDAR)
     assert "train" not in calendar_ctx.lower(), calendar_ctx
-    time.sleep(0.5)
-    got = _by_request(server)
-    titles = {k: v for k, v in got.items()}
+    # SPK-722: wait for the three names the titler gave, instead of reading after a fixed 0.5 s (a
+    # loaded host had not named the calendar task yet). A leaked name is one of these too, so the
+    # checks below still catch it.
+    named = {"Check sister's train arrival", "Check tomorrow's calendar", "Check Saturday's rain forecast",
+             "Something else"}
+
+    def all_named():
+        got = _by_request(server)
+        asks = [next((v for k, v in got.items() if word in k), None) for word in ("train", "calendar", "Saturday")]
+        return got if all(v in named for v in asks) else None
+    try:
+        titles = wait_for(all_named)
+    except AssertionError:
+        raise AssertionError(f"not every task was named: {_by_request(server)}") from None
     train = next(v for k, v in titles.items() if "train" in k)
     calendar = next(v for k, v in titles.items() if "calendar" in k)
     weather = next(v for k, v in titles.items() if "Saturday" in k)

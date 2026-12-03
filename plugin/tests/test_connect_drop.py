@@ -18,7 +18,7 @@ import time
 
 import pytest
 
-from fakes import SDP, FakeTransport, http, wait_for
+from fakes import SDP, FakeTransport, ModuleClock, http, wait_for
 from speakeasy import calls as calls_mod
 from speakeasy import service as service_mod
 from speakeasy.plain_errors import CONNECT_FAILED
@@ -170,16 +170,26 @@ def test_an_attached_app_keeps_a_slow_connect_open(server, service, codex, quick
     wait_for(lambda: interaction.end_reason == "unattended", 5)
 
 
-def test_requests_about_the_call_count_as_attached(server, service, codex, quick_reaper):
-    """An app on the polling fallback has no stream open, but keeps asking about the call."""
+def test_requests_about_the_call_count_as_attached(server, service, codex, quick_reaper, monkeypatch):
+    """An app on the polling fallback has no stream open, but keeps asking about the call.
+
+    SPK-722: judged on the reaper's own clock, not on how fast a loaded host turns requests round.
+    With real time, a 0.4 s stall between two polls (a busy test host) reaped the call, which is what
+    the reaper should do with an app that went quiet that long. Here the service's clock moves 0.3 s
+    (under UNATTENDED_S) before each request, five times (well past UNATTENDED_S in all), then 0.5 s
+    with no request: the call stays open only while it's asked about."""
+    clock = [time.monotonic()]
+    monkeypatch.setattr(service_mod, "time", ModuleClock(lambda: clock[0]))
     interaction = service.interaction(open_call(server, "req_polling_1")["interaction_id"])
-    deadline = time.monotonic() + 1.0
-    while time.monotonic() < deadline:
+    for _ in range(5):
+        clock[0] += 0.3
         status, _ = http(server.base_url, "GET", f"/voice/interactions/{interaction.interaction_id}", None,
                          server.token)
         assert status == 200
-        time.sleep(0.1)
-    assert interaction.end_reason is None and interaction.finalization == "open"
+        time.sleep(service_mod.UNATTENDED_CHECK_S * 2)   # the reaper looks at least once in between
+        assert interaction.end_reason is None and interaction.finalization == "open"
+    clock[0] += 0.5                                       # the app stops asking
+    wait_for(lambda: interaction.end_reason == "unattended", 5)
 
 
 def test_a_live_call_is_never_reaped(server, service, codex, quick_reaper):

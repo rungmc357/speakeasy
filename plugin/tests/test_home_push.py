@@ -41,12 +41,19 @@ def away_phone(server, service, **register_extra):
     return reply["seal_key"]
 
 
+# SPK-722: these tests are about what the answer does (wake the phone, its words), not how fast it
+# came. The coordinator here answers at once, but script()'s default 0.4 s deadline puts the early
+# mark at 0.19 s: a loaded test host missed it, so the reply went up as a pending acknowledgement.
+# Answering inside a 5 s deadline is never a race; the ack timing has its own tests (test_home_ack).
+ANSWER_DEADLINE_S = 5.0
+
+
 # -- Home's answer -------------------------------------------------------------------------------
 
 def test_a_home_answer_wakes_the_phone_when_the_app_is_away(server, service, hermes, relay):
     service.settings.patch({"assistant_name": "Juniper"})
     key = away_phone(server, service)
-    script(service, {"reply": "Tomorrow is 61°F and dry, so no umbrella.", "action": "none"})
+    script(service, {"reply": "Tomorrow is 61°F and dry, so no umbrella.", "action": "none"}, deadline=ANSWER_DEADLINE_S)
     status, body = post(server, {"text": "do I need an umbrella tomorrow", "client_id": "c_umb"})
     assert status == 200 and body["action"] == "none"
     (payload, _), = wait_for(lambda: relay.notifies)
@@ -66,7 +73,7 @@ def test_a_home_answer_wakes_the_phone_when_the_app_is_away(server, service, her
 def test_the_body_is_the_first_180_characters_of_the_answer(server, service, hermes, relay):
     key = away_phone(server, service)
     long = "The three quiet cafes near the river are " + ", ".join(f"Cafe {n} on Water Street" for n in range(20)) + "."
-    script(service, {"reply": long, "action": "none"})
+    script(service, {"reply": long, "action": "none"}, deadline=ANSWER_DEADLINE_S)
     post(server, {"text": "quiet cafes near the river?", "client_id": "c_long"})
     (payload, _), = wait_for(lambda: relay.notifies)
     words = _open(key, payload["sealed"])["body"]
@@ -76,7 +83,7 @@ def test_the_body_is_the_first_180_characters_of_the_answer(server, service, her
 def test_no_notification_while_the_app_is_open(server, service, hermes, relay):
     register(server)
     assert presence(server, "here")[0] == 200
-    script(service, {"reply": "It's 3:10 PM.", "action": "none"})
+    script(service, {"reply": "It's 3:10 PM.", "action": "none"}, deadline=ANSWER_DEADLINE_S)
     post(server, {"text": "what time is it", "client_id": "c_open"})
     time.sleep(0.3)
     assert relay.notifies == []

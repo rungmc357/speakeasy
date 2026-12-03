@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from fakes import http, wait_for
+from fakes import WAIT_S, http, wait_for
 from speakeasy import channels, continuity, router, threads
 from speakeasy import recovery
 from speakeasy.store import StateStore
@@ -299,9 +299,15 @@ class TranscriptThreads:
         on_session(SESSION)
         db = self.service.rt.state_db
         write_turn(db, SESSION, "book it", steps=[("n1", "web_search", {"query": "dentist near me"}, "3 results")])
-        deadline = time.time() + 6
-        while time.time() < deadline and not self.live_seen:
-            rows = self.service.store._db.execute("SELECT state_json FROM activity").fetchall()
+        # SPK-722: read under the store's own lock. This runs on the thread runner's worker while the
+        # server's threads use the same SQLite connection; unlocked, a read here met a store query
+        # whose trace callback (sqlbudget) waits for the GIL inside SQLite's connection mutex, and this
+        # thread held the GIL waiting for that mutex: every Python thread froze for 23 minutes.
+        store = self.service.store
+        deadline = time.monotonic() + WAIT_S
+        while time.monotonic() < deadline and not self.live_seen:
+            with store._lock:
+                rows = store._db.execute("SELECT state_json FROM activity").fetchall()
             self.live_seen = any(json.loads(r[0]).get("items") for r in rows)
             time.sleep(0.1)
         add_row(db, SESSION, "assistant", "Booked the 9th.\nSPOKEN: Booked.")
