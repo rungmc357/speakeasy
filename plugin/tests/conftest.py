@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import errno
+import faulthandler
 import functools
 import inspect
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -33,6 +35,34 @@ def pytest_sessionstart(session):
     """Clear temp homes a killed or timed-out earlier run left behind (this run's own go at exit)."""
     temp_homes.sweep()
     server_process_guard.start()
+    # SPK-722: a hang that freezes Python itself (two threads deadlocked on the GIL and SQLite's
+    # connection mutex) can't be stopped by anything written in Python. SIGALRM is delivered by the OS:
+    # faulthandler prints every thread's stack, then the default action ends the run with an error.
+    faulthandler.register(signal.SIGALRM, file=_fault_output(session.config), all_threads=True, chain=True)
+
+
+def _fault_output(config):
+    """Where pytest's own faulthandler writes (a copy of stderr taken before output capture)."""
+    try:
+        from _pytest.faulthandler import fault_handler_stderr_fd_key
+        return config.stash[fault_handler_stderr_fd_key]
+    except (ImportError, KeyError):
+        return sys.__stderr__
+
+
+# SPK-722: no single test takes more than a few seconds; at this point one is stuck. pytest.ini's
+# faulthandler_timeout (5 min) prints the stacks first; this ends the run so a release check fails
+# with them instead of holding the host for half an hour.
+HARD_TEST_LIMIT_S = int(os.environ.get("SPEAKEASY_TEST_HARD_LIMIT_S") or 600)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    signal.alarm(HARD_TEST_LIMIT_S)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
 
 
 @pytest.hookimpl(trylast=True)
