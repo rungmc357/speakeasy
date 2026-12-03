@@ -4,6 +4,21 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 106 · level card buttons on the iPhone
+iPhone build 106. The plugin stays at 0.3.68 and the Mac app at 0.3.31.
+
+### You'll notice
+- **On the iPhone, a card button that shows a line under it after you press it (Queued, Working on it, Didn't go through) now stays level with the button beside it;** the other button no longer sits lower. The Mac had this in build 105.
+
+### Fixed
+- Nothing else this build.
+
+### Under the hood
+- Release checks are steadier: two plugin tests that wobbled on a busy test machine judge the work done and the order of events instead of the clock, and one no longer makes a live web search; an iPhone test of a schedule's buttons pins its own text size, so the largest-text check stays green.
+
+### Removed
+- Nothing this build.
+
 ## Build 105 · easier taps on smaller iPhones, schedule buttons that fit, level card buttons on the Mac
 iPhone build 105, plugin 0.3.68 and Mac app 0.3.31.
 
