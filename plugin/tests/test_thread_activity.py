@@ -191,7 +191,7 @@ class WebhookThread:
         return self.answers[turn]
 
     def _running_key(self):
-        rows = store_sql(self.service.store, 
+        rows = store_sql(self.service.store,
             "SELECT idem_key FROM runs WHERE status='running' ORDER BY rowid DESC LIMIT 1").fetchall()
         return rows[0][0] if rows else None
 
