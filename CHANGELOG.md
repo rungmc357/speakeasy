@@ -4,11 +4,11 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
-## Build 107 · replies to a scheduled job show only your words
-Plugin 0.3.69 (plugin-only; the iPhone stays at build 106 and the Mac app at 0.3.31).
+## Build 107 · a smoother swipe from a card into its conversation; replies to a scheduled job show only your words
+iPhone build 107 and plugin 0.3.69. The Mac app stays at 0.3.31.
 
 ### You'll notice
-- Nothing new to look at this build.
+- **On the iPhone, pushing up past the end of a card's answer slides you straight into its conversation,** on the same up-and-down track as Home's full chat. The swipe starts anywhere on the card, so it no longer fights the home indicator at the bottom edge, and the conversation rises from below instead of sliding in sideways.
 
 ### Fixed
 - **When you reply to a message a scheduled job sent you, the conversation shows only what you wrote.** Hermes' note marking the quoted report as an earlier scheduled delivery no longer appears as if you had typed it.
