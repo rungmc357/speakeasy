@@ -11,12 +11,29 @@ final class MacNowPresentation: ObservableObject {
     @Published var homeFrontmost = false
     /// When the open call began (set by the app when the call opens), for the call bar's timer.
     @Published var callStartedAt: Date?
-    /// The expanded call view is open (SPK-667): the slim bar steps aside for it.
-    @Published var callExpanded = false
+    /// SPK-750: the size the app's one window is at (nil = closed). The call bar, the call view and
+    /// the app are that one window.
+    @Published var windowMode: MacOneWindow.Mode?
+    /// The call is showing bigger than the bar (the call view, or the app with the call docked).
+    var callExpanded: Bool { windowMode == .call || windowMode == .app }
+    /// The server takes typed turns during a call (the call view's and the dock's Type button).
+    @Published var canType = false
     var openHome: () -> Void = {}
-    /// Slim bar → expanded call view, and back (set by the app delegate).
+    /// Bar → call view → app, and straight back to the bar (set by the app delegate).
     var expandCall: () -> Void = {}
     var collapseCall: () -> Void = {}
+    /// A call needs to be on screen (the shared call client asked to show its surface).
+    var showCallSurface: () -> Void = {}
+}
+
+/// The call bar: the one window at its smallest (SPK-750).
+struct MacNowCallBar: View {
+    @ObservedObject var voice: VoicePanelModel
+    var body: some View {
+        MacNowCallControls(voice: voice, openHome: MacNowPresentation.shared.openHome, floating: true)
+            .clipShape(RoundedRectangle(cornerRadius: MacNowVoiceSurface.callBarCorner))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 }
 
 struct MacNowCallControls: View {
@@ -42,8 +59,8 @@ struct MacNowCallControls: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            // SPK-667: the slim bar opens the expanded call view (the iPhone's call screen); Home is
-            // one click from there. Home's own dock has nothing bigger to open but can pop the call out.
+            // SPK-667/750: the bar grows into the call view (the iPhone's call screen), then the app.
+            // In the menu bar icon's popover it opens the call in the window.
             .onTapGesture { if floating { presentationState.expandCall() } else { openHome?() } }
             if let since = presentationState.callStartedAt {
                 TimelineView(.periodic(from: since, by: 1)) { ctx in
@@ -52,12 +69,11 @@ struct MacNowCallControls: View {
                 }
                 .accessibilityLabel("Call time")
             }
-            Button { presentationState.callExpanded ? presentationState.collapseCall() : presentationState.expandCall() } label: {
-                Image(systemName: presentationState.callExpanded ? "arrow.down.right.and.arrow.up.left"
-                                                                 : "arrow.up.left.and.arrow.down.right")
+            Button { presentationState.expandCall() } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
             }
-            .help(presentationState.callExpanded ? "Collapse call" : (floating ? "Expand call" : "Pop out the call"))
-            .accessibilityLabel(presentationState.callExpanded ? "Collapse call" : (floating ? "Expand call" : "Pop out the call"))
+            .help(floating ? "Expand call (⇧⌘E)" : "Show the call")
+            .accessibilityLabel(floating ? "Expand call" : "Show the call")
             .accessibilityIdentifier("mac-now-call-expand")
             Button(action: voice.onToggleMic) {
                 Image(systemName: presentation.micMuted ? "mic.slash.fill" : "mic.fill")

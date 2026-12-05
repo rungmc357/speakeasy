@@ -254,6 +254,8 @@ final class PanelContainerView: NSView {
     let corner = ResizeHandleView(kind: .corner)
     /// The panel model drops go to (and whose `dropTargeted` lights the accent ring).
     weak var dropModel: VoicePanelModel?
+    /// The one window's call bar (SPK-750) doesn't resize: no resize cursors on its edges.
+    var handlesHidden = false { didSet { [right, bottom, corner].forEach { $0.isHidden = handlesHidden } } }
 
     init(content: NSView) {
         super.init(frame: .zero)
@@ -369,7 +371,10 @@ final class VoicePanelController {
 
     var window: NSWindow { panel }
     var windowNumber: Int { panel.windowNumber }
-    var isVisible: Bool { panel.isVisible }
+    /// SPK-750: on a Home-capable server the call shows in the app's one window (bar, call view or
+    /// app), never in this panel; this panel stays the whole call UI for older servers only.
+    private var oneWindow: Bool { MacNowPresentation.shared.enabled }
+    var isVisible: Bool { oneWindow ? MacNowPresentation.shared.windowMode != nil : panel.isVisible }
 
     init(model: VoicePanelModel) {
         self.model = model
@@ -494,13 +499,11 @@ final class VoicePanelController {
     }
 
     func show() {
-        if MacNowPresentation.shared.enabled {
-            guard MacNowLayout.floats(nowSupported: true,
-                                      callOpen: model.state.connection.isOpen && !model.state.workOnly,
-                                      homeFrontmost: MacNowPresentation.shared.homeFrontmost,
-                                      expanded: MacNowPresentation.shared.callExpanded) else {
-                hide(); return
-            }
+        if oneWindow {
+            // The call lives in the app's one window (SPK-750): make sure it's on screen there.
+            if panel.isVisible { panel.orderOut(nil) }
+            if model.state.connection.isOpen && !model.state.workOnly { MacNowPresentation.shared.showCallSurface() }
+            return
         }
         resize(animated: false)
         if !panel.isVisible { panel.orderFrontRegardless() }
@@ -571,7 +574,7 @@ final class VoicePanelController {
 
     func focus() {
         show()
-        panel.makeKey()
+        if !oneWindow { panel.makeKey() }
     }
 
     var onEscape: (() -> Void)? {

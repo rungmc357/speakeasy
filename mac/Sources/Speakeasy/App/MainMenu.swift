@@ -8,13 +8,17 @@ import SwiftUI
 final class AppCommands: ObservableObject {
     static let shared = AppCommands()
     @Published var callOpen = false
-    @Published var callExpanded = false
+    /// SPK-750: the size the one window is at (call bar, call view, app; nil = closed).
+    @Published var windowMode: MacOneWindow.Mode?
     /// A Home-capable server: the call has a slim bar and an expanded view (older ones: one panel).
     @Published var nowSupported = false
     var newChat: () -> Void = {}
     var toggleCall: () -> Void = {}
     var show: (AppChrome.Place) -> Void = { _ in }
+    /// One size bigger: call bar → call view → app.
     var toggleExpandedCall: () -> Void = {}
+    /// Straight back to the call bar, at its last spot.
+    var collapseToBar: () -> Void = {}
     var toggleWorkPanel: () -> Void = {}
     var showWindow: () -> Void = {}
     var checkForUpdates: () -> Void = {}
@@ -44,9 +48,13 @@ struct SpeakeasyCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character(place.key)), modifiers: .command)
             }
             Divider()
-            Button(actions.callExpanded ? "Collapse Call" : "Expand Call") { actions.toggleExpandedCall() }
+            // SPK-750: one window grows from the call bar to the call view to the app, and back.
+            Button(actions.windowMode == .call ? "Expand to Speakeasy" : "Expand Call") { actions.toggleExpandedCall() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(!actions.callOpen || !actions.nowSupported)
+                .disabled(!actions.callOpen || !actions.nowSupported || actions.windowMode == .app)
+            Button("Collapse to Call Bar") { actions.collapseToBar() }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(!actions.callOpen || !actions.nowSupported || actions.windowMode == .bar || actions.windowMode == nil)
             // Geo 11-30: Work as a panel on the right of the main window.
             Button("Show or Hide Work Panel") { actions.toggleWorkPanel() }
                 .keyboardShortcut("0", modifiers: [.command, .option])

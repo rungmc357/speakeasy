@@ -4,23 +4,26 @@ import UniformTypeIdentifiers
 import SpeakeasyCore
 import SpeakeasyClient
 
-// The expanded call view (SPK-667). The Mac had the 320 × 56 call bar and the whole Home window,
-// nothing between. This is the iPhone's call screen in its own window, the same parts in the same
-// order: the running work strip at the top, this call's cards, the live transcript, and the call panel
-// at the bottom (the orb and the words being said, then the buttons).
+// The call view (SPK-667), now one size of the app's one window (SPK-750). The Mac had the 320 × 56
+// call bar and the whole Home window, nothing between. This is the iPhone's call screen at Mac size,
+// the same parts in the same order: the running work strip at the top, this call's cards, the live
+// transcript, and the call panel at the bottom (the orb and the words being said, then the buttons).
 //
 // The buttons follow the iPhone dock's order, Mute · Pause/Resume · Listen · Type · End, with the
 // Mac's own Share screen first (SPK-669). Pictures and files go in from the composer's attach button
 // or a drop anywhere on the window; they wait above the composer and go with the next request.
 //
-// Reached by clicking the slim bar (or its expand button), View › Expand Call (⇧⌘E), the menu bar
-// icon's menu, and Home's call dock ("Pop out"). Collapse (or the window's close button) goes back to
-// the slim bar; the call never ends from closing a window. It remembers its size and spot.
+// Reached by clicking the bar (or its expand button), View › Expand Call (⇧⌘E) and the menu bar
+// icon's menu. The same window grows on into the full app (Open Speakeasy, ⇧⌘E again), where the
+// call docks at the bottom (`MacCallDock`). Collapse (⇧⌘M, Esc, or the close button) shrinks it back
+// to the bar; the call never ends from closing a window. Each size remembers itself.
 
 /// Sends a typed turn to the live call (`POST /voice/interactions/{id}/input-text`) and shows it in
 /// the transcript once the server took it. Mirrors the iPhone's `TypedTurnSender`, minus attachments.
 @MainActor
 final class MacCallTyping: ObservableObject {
+    /// One per app: the call view and the app's call dock share the draft (SPK-750).
+    static let shared = MacCallTyping()
     @Published var draft = ""
     @Published var notice: String?
     @Published var sending = false
@@ -68,11 +71,8 @@ struct MacCallScreen: View {
     var canType: Bool
     let onCollapse: () -> Void
     let onOpenHome: (String?) -> Void
-    @State private var typingOpen = false
     @State private var dropTargeted = false
-    @FocusState private var fieldFocused: Bool
 
-    private var p: PillPresentation { present(voice.state) }
     private var paused: Bool { voice.state.connection == .paused }
     private var turns: [TranscriptTurn] { voice.state.transcript.filter { !$0.cleanedText.isEmpty } }
     /// This call's cards: what it started or is asking about; the whole Home list on a server that
@@ -111,9 +111,9 @@ struct MacCallScreen: View {
                 .onChange(of: turns.last?.text) { _, _ in proxy.scrollTo("call-bottom", anchor: .bottom) }
                 .onChange(of: turns.count) { _, _ in proxy.scrollTo("call-bottom", anchor: .bottom) }
             }
-            panel
+            MacCallPanel(voice: voice, typing: typing, canType: canType)
+                .padding(.horizontal, 12).padding(.bottom, 12)
         }
-        .frame(minWidth: MacNowLayout.callWindowMinimum.width, minHeight: MacNowLayout.callWindowMinimum.height)
         .background(HistoryLook.window)
         .overlay {
             if dropTargeted {
@@ -131,7 +131,7 @@ struct MacCallScreen: View {
         .accessibilityIdentifier("mac-call-screen")
     }
 
-    // MARK: Header: who and how long, Collapse and Open Speakeasy
+    // MARK: Header: who and how long, Open Speakeasy and Collapse
 
     private var header: some View {
         HStack(spacing: 10) {
@@ -147,11 +147,12 @@ struct MacCallScreen: View {
                 }
             }
             Spacer()
-            Button { onOpenHome(nil) } label: { Image(systemName: "rectangle.on.rectangle") }
-                .help("Open Speakeasy").accessibilityLabel("Open Speakeasy")
+            // SPK-750: the same window grows into the whole app, the call docked at its bottom.
+            Button { onOpenHome(nil) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                .help("Open Speakeasy here (⇧⌘E)").accessibilityLabel("Open Speakeasy")
                 .accessibilityIdentifier("mac-call-open-home")
             Button(action: onCollapse) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
-                .help("Collapse to the call bar (⇧⌘E)").accessibilityLabel("Collapse call")
+                .help("Collapse to the call bar (⇧⌘M)").accessibilityLabel("Collapse to call bar")
                 .accessibilityIdentifier("mac-call-collapse")
                 .keyboardShortcut(.escape, modifiers: [])
         }
@@ -171,6 +172,92 @@ struct MacCallScreen: View {
                                     onBoard: { onOpenHome(nil) },
                                     pill: now.home?.pill))
     }
+}
+
+/// The call in the full app (SPK-750; Geo 12-02 "the call lives in it"): the app's call surface,
+/// docked at the bottom of whatever is in the middle, like the iPhone's call panel at the bottom of
+/// Home. Who and how long, the transcript one click away, then the same panel as the call view
+/// (the words being said, Share screen · Mute · Pause · Listen · Type · End, pictures waiting).
+/// Collapse to Call Bar shrinks this same window back into the bar.
+struct MacCallDock: View {
+    @ObservedObject var voice: VoicePanelModel
+    @ObservedObject var typing: MacCallTyping
+    var canType: Bool
+    @ObservedObject private var presentation = MacNowPresentation.shared
+    @AppStorage("speakeasy.callDockTranscript") private var transcriptOpen = false
+    private var paused: Bool { voice.state.connection == .paused }
+    private var turns: [TranscriptTurn] { voice.state.transcript.filter { !$0.cleanedText.isEmpty } }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Text(paused ? "Call paused" : "On call with \(voice.state.assistantName)")
+                    .font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                if let since = presentation.callStartedAt {
+                    TimelineView(.periodic(from: since, by: 1)) { ctx in
+                        Text(MacNowLayout.callClock(seconds: ctx.date.timeIntervalSince(since)))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Call time")
+                }
+                Spacer(minLength: 0)
+                Button { withAnimation(.easeInOut(duration: 0.18)) { transcriptOpen.toggle() } } label: {
+                    Label(transcriptOpen ? "Hide transcript" : "Transcript",
+                          systemImage: transcriptOpen ? "chevron.down" : "text.bubble")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .help(transcriptOpen ? "Hide what's been said" : "Show what's been said on this call")
+                .accessibilityIdentifier("mac-call-dock-transcript")
+                Button { presentation.collapseCall() } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                    .help("Collapse to the call bar (⇧⌘M)").accessibilityLabel("Collapse to call bar")
+                    .accessibilityIdentifier("mac-call-dock-collapse")
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 6)
+            if transcriptOpen {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if turns.isEmpty {
+                                Text("What you and \(voice.state.assistantName) say shows here.")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                            ForEach(turns) { turn in
+                                TranscriptBubble(turn: turn, assistantName: voice.state.assistantName).id("dock-\(turn.id)")
+                            }
+                            Color.clear.frame(height: 1).id("dock-bottom")
+                        }
+                        .padding(.horizontal, 6)
+                        .transaction { $0.animation = nil }
+                    }
+                    .frame(maxHeight: 200)
+                    .accessibilityIdentifier("mac-call-dock-transcript-list")
+                    .onAppear { proxy.scrollTo("dock-bottom", anchor: .bottom) }
+                    .onChange(of: turns.last?.text) { _, _ in proxy.scrollTo("dock-bottom", anchor: .bottom) }
+                }
+                .transition(.opacity)
+            }
+            MacCallPanel(voice: voice, typing: typing, canType: canType)
+        }
+        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("mac-home-call-dock")
+    }
+}
+
+/// The call's own panel (the iPhone's call panel): the orb and the words being said, then the
+/// buttons. Shared by the call view and the app's call dock.
+struct MacCallPanel: View {
+    @ObservedObject var voice: VoicePanelModel
+    @ObservedObject var typing: MacCallTyping
+    var canType: Bool
+    @State private var typingOpen = false
+    @FocusState private var fieldFocused: Bool
+
+    private var p: PillPresentation { present(voice.state) }
+    private var paused: Bool { voice.state.connection == .paused }
+
+    var body: some View { panel }
 
     // MARK: The call panel: the orb and the words, then the buttons
 
@@ -235,7 +322,6 @@ struct MacCallScreen: View {
         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 14)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.primary.opacity(0.05)))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
-        .padding(.horizontal, 12).padding(.bottom, 12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mac-call-panel")
     }
@@ -374,67 +460,3 @@ private final class DroppedURLs: @unchecked Sendable {
     var urls: [URL] { lock.lock(); defer { lock.unlock() }; return slots.compactMap { $0 } }
 }
 
-/// The expanded call view's window: an ordinary titled window (so it brings the app's menu bar with
-/// it), on the same Space as the work, remembering its frame.
-@MainActor
-final class CallWindowController: NSObject, NSWindowDelegate {
-    static let autosaveName = "SpeakeasyCallWindow"
-    let typing = MacCallTyping()
-    private(set) var window: NSWindow?
-    /// The window closed (its close button, Collapse, ⌘W): the app shows the slim bar again.
-    var onClosed: () -> Void = {}
-    private var closingFromCode = false
-
-    var isOpen: Bool { window?.isVisible == true }
-
-    func show(voice: VoicePanelModel, canType: Bool, onCollapse: @escaping () -> Void,
-              onOpenHome: @escaping (String?) -> Void) {
-        let root = MacCallScreen(voice: voice, now: MacNowModel.shared, typing: typing, canType: canType,
-                                 onCollapse: onCollapse, onOpenHome: onOpenHome)
-        let w = window ?? makeWindow()
-        window = w
-        if let host = w.contentView as? NSHostingView<MacCallScreen> { host.rootView = root }
-        else {
-            let host = NSHostingView(rootView: root)
-            host.sizingOptions = []
-            w.contentView = host
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        if w.isMiniaturized { w.deminiaturize(nil) }
-        w.makeKeyAndOrderFront(nil)
-        // Activation is cooperative since macOS 14: opened from the menu bar icon or the floating
-        // bar, never leave the window behind the app the user was in.
-        w.orderFrontRegardless()
-    }
-
-    /// Close without telling the app to collapse (the call ended, or Collapse already did).
-    func close() {
-        guard let window, window.isVisible else { return }
-        closingFromCode = true
-        window.close()
-        closingFromCode = false
-    }
-
-    private func makeWindow() -> NSWindow {
-        let size = NSSize(width: MacNowLayout.callWindowSize.width, height: MacNowLayout.callWindowSize.height)
-        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                         backing: .buffered, defer: false)
-        w.title = "Call"
-        w.titlebarAppearsTransparent = true
-        w.titleVisibility = .hidden
-        w.isMovableByWindowBackground = true
-        w.isReleasedWhenClosed = false
-        w.contentMinSize = NSSize(width: MacNowLayout.callWindowMinimum.width, height: MacNowLayout.callWindowMinimum.height)
-        w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        w.center()
-        w.setFrameAutosaveName(Self.autosaveName)
-        w.delegate = self
-        w.identifier = NSUserInterfaceItemIdentifier("speakeasy-call-window")
-        return w
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        if !closingFromCode { DispatchQueue.main.async { [weak self] in self?.onClosed() } }
-    }
-}

@@ -395,15 +395,29 @@ struct MacHomeBottomBar: View {
 private struct MacHomeBottomBarLive: View {
     @ObservedObject var voice: VoicePanelModel
     @ObservedObject var composer: MacHomeComposerModel
+    @ObservedObject private var presentation = MacNowPresentation.shared
     var body: some View {
         if voice.state.connection.isOpen && !voice.state.workOnly {
-            MacNowCallControls(voice: voice)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .accessibilityIdentifier("mac-home-call-dock")
+            // SPK-750: the call lives in the app, docked where the composer was (iPhone parity).
+            MacCallDock(voice: voice, typing: MacCallTyping.shared, canType: presentation.canType)
         } else {
             MacHomeComposerBar(model: composer, onCall: voice.onStart)
                 .onChange(of: voice.state.connection.isOpen) { _, open in if open { composer.cancelRecording() } }
+        }
+    }
+}
+
+/// SPK-750: under a chat (or Scheduled, Board, Files) in the middle, the call stays docked at the
+/// bottom of the app while one is on, so it's never off screen in the full app.
+struct MacCallDockIfLive: View {
+    @ObservedObject var voice: VoicePanelModel
+    @ObservedObject private var presentation = MacNowPresentation.shared
+    var body: some View {
+        if presentation.enabled && voice.state.connection.isOpen && !voice.state.workOnly {
+            // A chat has its own message box: the dock's Type stays with Home.
+            MacCallDock(voice: voice, typing: MacCallTyping.shared, canType: false)
+                .background(HistoryLook.window)
+                .overlay(alignment: .top) { Rectangle().fill(Live.hairline).frame(height: 1) }
         }
     }
 }

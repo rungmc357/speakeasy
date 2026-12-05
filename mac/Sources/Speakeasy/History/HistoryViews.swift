@@ -152,8 +152,11 @@ struct HistoryRootView: View {
             }
             Group {
                 if detailOpen || !store.nowSupported {
-                    HistoryDetailPane(store: store, sidebar: sidebar, onBack: store.nowSupported ? { store.goHome() } : nil)
-                        .background(HistoryLook.window)
+                    VStack(spacing: 0) {
+                        HistoryDetailPane(store: store, sidebar: sidebar, onBack: store.nowSupported ? { store.goHome() } : nil)
+                        if let voice { MacCallDockIfLive(voice: voice) }
+                    }
+                    .background(HistoryLook.window)
                 } else {
                     MacNowColumn(now: MacNowModel.shared, store: store, voice: voice,
                                  earlier: sidebar ? nil : $earlierOpen)

@@ -75,82 +75,80 @@ struct ChromeSmoke {
         defaults.removeObject(forKey: Prefs.showInDock)
         await settle()
 
-        // 3. A call: the slim bar, then the expanded call view.
+        // 3. A call (SPK-750: one window): the bar, then the call view, in place.
         delegate.wireNow(true)
         MacNowModel.shared.demo = ChromeSmoke.demoHome
         delegate.native.showPreview(ChromeSmoke.liveCall(), workExpanded: false)
         await settle(1.0)
-        let bar = delegate.native.panel.window
-        check(bar.isVisible, "on a call: the slim call bar shows")
+        guard let one = delegate.history.window, delegate.history.mode == .bar else {
+            check(false, "on a call: the call bar shows (the one window as the bar)")
+            return Self.failures
+        }
+        check(one.isVisible, "on a call: the call bar shows")
         check(AppCommands.shared.callOpen, "on a call: the menu bar knows a call is open")
-        try? snapshot(bar, to: "call-bar.png")
+        try? snapshot(one, to: "call-bar.png")
         checkStatusMenuEssentials("on a call")
         check(statusItem("Expand call").map { !$0.isHidden } ?? false, "on a call: the menu bar icon's menu offers Expand call")
         await settingsOpens(from: "menu bar icon › Settings… (on a call)") { self.performStatusMenu(AppChrome.settingsTitle) }
 
         // Expand by the bar's own button.
-        guard let expand = find("mac-now-call-expand", in: bar) else {
+        guard let expand = find("mac-now-call-expand", in: one) else {
             check(false, "slim bar: has an Expand button (mac-now-call-expand)")
-            dump(bar, "bar-accessibility.txt")
+            dump(one, "bar-accessibility.txt")
             return Self.failures
         }
         check(press(expand), "slim bar: Expand button handles a press")
         await settle(1.0)
-        let callWindow = delegate.callWindow.window
-        check(callWindow?.isVisible == true, "expand: the call screen window opens")
-        check(!bar.isVisible, "expand: the slim bar steps aside for it")
-        check(MacNowPresentation.shared.callExpanded && AppCommands.shared.callExpanded, "expand: the app and its menus know it's expanded")
-        check(NSApp.activationPolicy() == .regular, "expand: the menu bar is there with the call screen")
+        check(delegate.history.mode == .call && one.isVisible, "expand: the same window is the call view")
+        check(MacNowPresentation.shared.callExpanded && AppCommands.shared.windowMode == .call, "expand: the app and its menus know it's the call view")
+        check(NSApp.activationPolicy() == .regular, "expand: the menu bar is there with the call view")
         check(delegate.callSurfaceVisible, "expand: the call shortcut sees the call on screen (it ends the call, not a no-op)")
-        if let w = callWindow {
-            for id in ["mac-call-panel", "mac-call-transcript", "mac-call-caption", "mac-call-mute", "mac-call-end", "mac-call-collapse",
-                       "mac-call-open-home"] {
-                check(find(id, in: w) != nil, "call screen has \(id)")
-            }
-            check(find("mac-call-keyboard", in: w) == nil, "call screen: no Type button on a server without typed turns")
-            check(w.frame.width >= MacNowLayout.callWindowMinimum.width && w.frame.height >= MacNowLayout.callWindowMinimum.height,
-                  "call screen: at least its minimum size (\(Int(w.frame.width))×\(Int(w.frame.height)))")
-            try? snapshot(w, to: "call-screen.png")
-            NSApp.appearance = NSAppearance(named: .aqua)
-            await settle(0.5)
-            try? snapshot(w, to: "call-screen-light.png")
-            NSApp.appearance = nil
+        for id in ["mac-call-panel", "mac-call-transcript", "mac-call-caption", "mac-call-mute", "mac-call-end", "mac-call-collapse",
+                   "mac-call-open-home"] {
+            check(find(id, in: one) != nil, "call view has \(id)")
         }
-        check(menuItem("View", "Collapse Call") != nil, "expanded: View menu says Collapse Call")
+        check(find("mac-call-keyboard", in: one) == nil, "call view: no Type button on a server without typed turns")
+        check(one.frame.width >= MacNowLayout.callWindowMinimum.width && one.frame.height >= MacNowLayout.callWindowMinimum.height,
+              "call view: at least its minimum size (\(Int(one.frame.width))×\(Int(one.frame.height)))")
+        try? snapshot(one, to: "call-screen.png")
+        NSApp.appearance = NSAppearance(named: .aqua)
+        await settle(0.5)
+        try? snapshot(one, to: "call-screen-light.png")
+        NSApp.appearance = nil
+        check(menuItem("View", "Collapse to Call Bar") != nil, "call view: View menu has Collapse to Call Bar")
         print("View menu: \(NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu.map { Self.open($0); return $0 }?.items.map { "\($0.title)\($0.isEnabled ? "" : " (off)")" } ?? [])")
         await settingsOpens(from: "app menu Settings… (expanded call)") { self.performMainMenu("Settings…") }
 
-        // Collapse by the call screen's own button.
-        if let w = delegate.callWindow.window, let collapse = find("mac-call-collapse", in: w) {
-            check(press(collapse), "call screen: Collapse handles a press")
+        // Collapse by the call view's own button.
+        if let collapse = find("mac-call-collapse", in: one) {
+            check(press(collapse), "call view: Collapse handles a press")
             await settle(0.8)
-            check(delegate.callWindow.window?.isVisible != true, "collapse: the call screen closes")
-            check(bar.isVisible, "collapse: the slim bar is back")
-            try? snapshot(bar, to: "call-bar-collapsed-again.png")
+            check(delegate.history.mode == .bar && one.isVisible, "collapse: the same window is the bar again")
+            try? snapshot(one, to: "call-bar-collapsed-again.png")
             check(!MacNowPresentation.shared.callExpanded, "collapse: no longer expanded")
         } else {
-            check(false, "call screen: has Collapse")
+            check(false, "call view: has Collapse")
         }
 
         // View › Expand Call, then the window's close button: back to the bar, the call goes on.
         performMainMenu("Expand Call")
         await settle(0.8)
-        check(delegate.callWindow.window?.isVisible == true, "View › Expand Call opens the call screen")
+        check(delegate.history.mode == .call, "View › Expand Call opens the call view")
         await callButtonsPress()
-        delegate.callWindow.window?.performClose(nil)
+        one.performClose(nil)
         await settle(0.8)
-        check(delegate.callWindow.window?.isVisible != true && bar.isVisible, "closing the call screen goes back to the slim bar")
-        check(delegate.native.model.state.connection.isOpen, "closing the call screen doesn't end the call")
+        check(delegate.history.mode == .bar && one.isVisible, "closing the call view goes back to the bar")
+        check(delegate.native.model.state.connection.isOpen, "closing the call view doesn't end the call")
 
-        // The menu bar icon's Expand call, then the call ends: the call screen closes with it.
+        // The menu bar icon's Expand call, then the call ends: the window goes with it.
         performStatusMenu("Expand call")
         await settle(0.8)
-        check(delegate.callWindow.window?.isVisible == true, "menu bar icon › Expand call opens the call screen")
+        check(delegate.history.mode == .call, "menu bar icon › Expand call opens the call view")
         var ended = delegate.native.model.state
         ended.connection = .idle
         delegate.native.model.state = ended
         await settle(0.8)
-        check(delegate.callWindow.window?.isVisible != true, "the call ends: the call screen closes")
+        check(delegate.history.mode == nil && !one.isVisible, "the call ends: the call view closes")
         check(!AppCommands.shared.callOpen, "the call ends: the menus know")
 
         return Self.failures
@@ -186,10 +184,12 @@ struct ChromeSmoke {
             model.roomOffered = false
             model.attachmentsSupported = false
         }
-        delegate.callWindow.show(voice: model, canType: true, onCollapse: { [weak app] in app?.collapseCall() },
-                                 onOpenHome: { _ in })
+        // A server that takes typed turns: the call view is rebuilt with its Type button.
+        MacNowPresentation.shared.canType = true
+        app.history.present(.bar, animated: false)
+        app.history.present(.call, animated: false)
         await settle(1.0)
-        guard let w = delegate.callWindow.window else { check(false, "buttons: the call screen is open"); return }
+        guard let w = app.history.window, app.history.mode == .call else { check(false, "buttons: the call view is open"); return }
 
         let order = ["mac-call-screen-share", "mac-call-mute", "mac-call-pause", "mac-call-listen", "mac-call-keyboard", "mac-call-end"]
         let frames = order.map { id in find(id, in: w).flatMap(frame) }
@@ -244,8 +244,9 @@ struct ChromeSmoke {
         try? snapshot(w, to: "call-screen-paused.png")
 
         model.state = ChromeSmoke.liveCall()
-        delegate.callWindow.show(voice: model, canType: false, onCollapse: { [weak app] in app?.collapseCall() },
-                                 onOpenHome: { _ in })
+        MacNowPresentation.shared.canType = false
+        app.history.present(.bar, animated: false)
+        app.history.present(.call, animated: false)
         await settle(0.4)
     }
 
