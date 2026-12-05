@@ -912,6 +912,12 @@ class Interaction:
     dropped_at: float | None = None
     drop_held: bool = False
     drop_count: int = 0
+    # OpenAI Standby (SPK-729, API-key calls): the voice is paused for quiet (session.paused) until the
+    # user speaks. A line that must be heard (a result, a question) reopens the call instead: the hold
+    # is a drop hold with wake_held set, and wake_lines are what the reopened voice says first.
+    standby: bool = False
+    wake_held: bool = False
+    wake_lines: list[str] = dataclasses.field(default_factory=list)
     history: list[dict[str, str]] = dataclasses.field(default_factory=list)
     resumed_from: str | None = None
     device_id: str = ""
@@ -995,6 +1001,9 @@ class Interaction:
                 "resumed_from": self.resumed_from,
                 # The provider dropped the call and it is held for the app to reconnect (call_drop).
                 **({"reconnecting": True} if self.drop_held and self.successor is None else {}),
+                # Quiet on OpenAI Standby, or reopening from it to say something (SPK-729).
+                **({"standby": True} if self.standby and not self.drop_held else {}),
+                **({"waking": True} if self.wake_held and self.successor is None else {}),
                 **({"end_reason": self.end_reason} if self.end_reason else {}),
                 **self.attachments.snapshot(),  # screen, captures, attachments
                 "hold": self.hold,
@@ -1895,7 +1904,21 @@ class SidebandWorker:
         logger.info("speakeasy: call.live id=%s by=%s after_ms=%d", self.interaction.interaction_id, how, after)
 
     # -- the provider dropped the call: hold it for the app to reconnect -----------------------------
-    def call_drop(self, reason: str) -> None:
+    def standby_wake(self) -> None:
+        """Something must be heard while the voice is on OpenAI Standby (SPK-729). Standby wakes only on
+        the user's speech, so the call is reopened instead: the same hold as a dropped call (the app
+        reconnects with ``reconnect_required``, reason ``standby_wake``), never counted as a drop, and
+        the reopened voice says ``wake_lines`` first (service.start_session)."""
+        with self.interaction.lock:
+            if self.interaction.wake_held or self.interaction.drop_held:
+                return  # already reopening: the line joined wake_lines
+        logger.info("speakeasy: call.standby_wake id=%s lines=%d", self.interaction.interaction_id,
+                    len(self.interaction.wake_lines))
+        self.call_drop("standby_wake", wake=True)
+        if self.interaction.wake_held:
+            self.stop_transport()  # the old voice session goes; the app opens the next one
+
+    def call_drop(self, reason: str, wake: bool = False) -> None:
         """The voice provider's connection went away under a live call (no End, Pause or cap asked
         for it). Up to MAX_AUTO_RESUMES times per call it is held open, its transcript and tasks kept,
         and the app is told to reconnect (``reconnect_required``): its resume continues the same
@@ -1920,7 +1943,7 @@ class SidebandWorker:
             else:
                 hung_up = False
                 used = self.interaction.drop_count
-                capped = used >= MAX_AUTO_RESUMES
+                capped = used >= MAX_AUTO_RESUMES and not wake  # a Standby wake isn't a drop
                 self.interaction.dropped_at = time.time()
                 if capped:
                     self.interaction.finalization = "incomplete"
@@ -1929,6 +1952,7 @@ class SidebandWorker:
                     self.interaction.error = VOICE_LOST
                 else:
                     self.interaction.drop_held = True
+                    self.interaction.wake_held = wake
                     self.interaction.status = "reconnecting"
         if hung_up:
             logger.info("speakeasy: call.drop id=%s reason=%s ignored: the call already ended or paused",
@@ -1951,7 +1975,8 @@ class SidebandWorker:
         self.call_closed(hold=True)
         self.interaction.feed.publish("reconnect_required", {
             "interaction_id": self.interaction.interaction_id, "reason": reason,
-            "attempt": used + 1, "max": MAX_AUTO_RESUMES, "hold_s": DROP_HOLD_S})
+            "attempt": used + 1, "max": MAX_AUTO_RESUMES, "hold_s": DROP_HOLD_S,
+            **({"standby_wake": True} if wake else {})})
         self.publish()  # now, not after the call's handoffs settle: the app shows "Reconnecting…"
         self.rt.timers.later(DROP_HOLD_S, self.drop_expired)
 
@@ -2153,7 +2178,20 @@ class SidebandWorker:
             context = self.context(int(event.get("offset_ms", 0)))
             marked = delegation.get("task_id") or delegation.get("follow_up_task_id")
             self.schedule_dispatch(delegation_id, context, marked)
+        elif kind == "session.paused":
+            # OpenAI Standby (SPK-729): quiet for idle_timeout_s; only the user's speech wakes it.
+            with self.interaction.lock:
+                self.interaction.standby = True
+            logger.info("speakeasy: call.standby id=%s on", self.interaction.interaction_id)
+            self.publish()
+        elif kind == "session.resumed":
+            with self.interaction.lock:
+                self.interaction.standby = False
+            logger.info("speakeasy: call.standby id=%s off (user spoke)", self.interaction.interaction_id)
+            self.publish()
         elif kind == "session.closed":
+            if self.interaction.wake_held:
+                return  # we closed this leg to reopen it from Standby (SPK-729): the call goes on
             self.close_choices()
             with self.interaction.lock:
                 if not self.interaction.paused:
@@ -2610,6 +2648,14 @@ class SidebandWorker:
                 await self.append(kind, None, held.strip())
         if kind == "session.commentary.append":
             target.said_at = time.monotonic()  # the call pulse counts from here
+        if target is self and kind == "session.commentary.append" and (self.interaction.standby
+                                                                        or self.interaction.wake_held):
+            # On Standby only the user's speech wakes the voice: this line would sit unspoken (SPK-547).
+            # Reopen the call and say it first instead (SPK-729).
+            with self.interaction.lock:
+                self.interaction.wake_lines = (self.interaction.wake_lines + [content[:2000]])[-4:]
+            self.standby_wake()
+            return
         if target is not self:
             content = "(Update on a task from before the pause.) " + content
             await target.send_on_own_loop(kind, None, content)
@@ -3149,6 +3195,8 @@ class SidebandWorker:
         urgent = bool(milestone and text_mod.HEADS_UP_RE.search(milestone))
         if self.muted_now() and not urgent:
             return False  # muted: no "still working" lines (results, questions and approvals still speak)
+        if self.interaction.standby and not urgent:
+            return False  # on Standby (SPK-729): a "still working" line isn't worth reopening the call for
         if self.someone_speaking(now) or self.user_mid_thought(now):
             # SPK-172: the voice is acknowledging a new request (or the user is mid-thought); a line
             # said now is spliced into that sentence. The card keeps it: the pulse says it in a pause.
@@ -3308,7 +3356,7 @@ class SidebandWorker:
         line comes after PULSE_FIRST_OPEN_S. A card whose only change is its clock waits stale_wait."""
         if not self.rt.settings()["speech"]["progress"] or not self.call_connected():
             return False
-        if self.muted_now() or self.interaction.paused or self.interaction.talking_only:
+        if self.muted_now() or self.interaction.paused or self.interaction.talking_only or self.interaction.standby:
             return False
         now = time.monotonic()
         with self.interaction.lock:

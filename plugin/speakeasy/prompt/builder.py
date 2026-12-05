@@ -237,6 +237,15 @@ def result_already_seen_note(request: str, spoken: str) -> str:
             "they ask about it.")
 
 
+def wake_block(lines: list[str], names: Names) -> str:
+    """Instructions for a call reopened from Standby (SPK-729) because something is ready to say."""
+    said = "\n".join(f"- {notice_text(line, 600)}" for line in lines[-4:] if notice_text(line, 600))
+    return ("# Back from standby\n"
+            f"The call went quiet, so the voice was put on standby. You were reopened only because there is "
+            f"something {names.user} should hear now. Speak first, right away, without greeting them or "
+            "saying you were away. Say this, briefly and in your own words:\n" + said)
+
+
 def resume_block(tasks: list[dict[str, Any]], names: Names) -> str:
     """Instructions for a call resumed after Pause: continue, don't restart."""
     lines = [

@@ -29,7 +29,10 @@ DEFAULTS: dict[str, Any] = {
     "assistant_name": "Hermes",
     "user_name": "",
     "machine_description": "this Mac",
-    "voice": {"provider": "codex", "voice": "", "codex_path": "", "max_call_minutes": 30},
+    # standby_seconds: API-key (openai) calls only. After this many quiet seconds the voice goes into
+    # OpenAI's Standby (cheaper per minute); a result or question reopens the voice to say it
+    # (SPK-729). 0 = off. ChatGPT sign-in calls have no Standby and ignore it.
+    "voice": {"provider": "codex", "voice": "", "codex_path": "", "max_call_minutes": 30, "standby_seconds": 30},
     # A quiet call pauses after this long (0 = never); a paused call keeps its transcript for Resume.
     "idle_pause_minutes": 15,
     "instructions_extra": "",
@@ -159,6 +162,10 @@ def validate(settings: dict[str, Any]) -> dict[str, Any]:
     if (isinstance(voice.get("max_call_minutes"), bool) or not isinstance(voice.get("max_call_minutes"), int)
             or not 0 <= voice["max_call_minutes"] <= 240):
         raise SettingsError("voice.max_call_minutes must be 0-240 (0 = no limit)")
+    standby = voice.get("standby_seconds", 30)
+    if isinstance(standby, bool) or not isinstance(standby, int) or not (standby == 0 or 5 <= standby <= 60):
+        raise SettingsError("voice.standby_seconds must be 0 (off) or 5-60")
+    voice["standby_seconds"] = standby
     if (isinstance(s["idle_pause_minutes"], bool) or not isinstance(s["idle_pause_minutes"], int)
             or not 0 <= s["idle_pause_minutes"] <= 120):
         raise SettingsError("idle_pause_minutes must be 0-120 (0 = never)")

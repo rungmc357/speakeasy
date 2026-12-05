@@ -73,29 +73,36 @@ def negotiate(key: str, payload: dict[str, Any], base: str = OPENAI_BASE,
 
 
 def session_payload(instructions: str, voice: str, sdp: str, seed: list[dict[str, Any]],
-                    model: str = OPENAI_MODEL) -> dict[str, Any]:
+                    model: str = OPENAI_MODEL, standby_s: int = 0) -> dict[str, Any]:
     session: dict[str, Any] = {
         "model": model, "audio": {"output": {"voice": voice}}, "instructions": instructions,
         "delegation": {"type": "client"}, "store": False,
     }
+    if standby_s:
+        # Standby (SPK-547/729): after standby_s quiet seconds the session pauses (session.paused) and
+        # bills less; only the user's speech wakes it, so a result reopens the call (calls.standby_wake).
+        # Set at creation only: session.update refuses it. idle_timeout_s without wake_policy would
+        # close the session instead.
+        session["wake_policy"] = {"type": "speech"}
+        session["idle_timeout_s"] = standby_s
     if seed:
         session["input"] = seed
     return {"session": session, "transport": {"type": "webrtc", "sdp": sdp}}
 
 
 def start_session(negotiate_fn: Callable[[str, dict[str, Any]], dict[str, Any]], key: str, instructions: str,
-                  voice: str, sdp: str, seed: list[dict[str, Any]]) -> dict[str, Any]:
+                  voice: str, sdp: str, seed: list[dict[str, Any]], standby_s: int = 0) -> dict[str, Any]:
     """Create the call's session on gpt-live-1.1, or on gpt-live-1 when this account refuses 1.1 (the
     refusal is remembered, so later calls don't try again until the plugin restarts)."""
     if OPENAI_MODEL not in _refused:
         try:
-            return negotiate_fn(key, session_payload(instructions, voice, sdp, seed, OPENAI_MODEL))
+            return negotiate_fn(key, session_payload(instructions, voice, sdp, seed, OPENAI_MODEL, standby_s))
         except ServiceError as exc:
             if exc.reason != MODEL_REFUSED:
                 raise
             _refused.add(OPENAI_MODEL)
             logger.info("speakeasy: %s refused for this key; using %s", OPENAI_MODEL, OPENAI_FALLBACK_MODEL)
-    return negotiate_fn(key, session_payload(instructions, voice, sdp, seed, OPENAI_FALLBACK_MODEL))
+    return negotiate_fn(key, session_payload(instructions, voice, sdp, seed, OPENAI_FALLBACK_MODEL, standby_s))
 
 
 class OpenAISidebandWorker(SidebandWorker):
