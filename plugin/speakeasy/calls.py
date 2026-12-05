@@ -197,6 +197,14 @@ def _told_elsewhere(turn: str, requests: "list[str]") -> bool:
     return any(said in _words(r) or _words(r) in said for r in requests if _words(r))
 
 
+def _route_key(args: tuple[Any, ...]) -> tuple[Any, ...]:
+    """Routing inputs compared for reuse (SPK-751). A task's age moves on by itself while settling and
+    doesn't change where a request goes, so it is left out."""
+    request, tasks, marked, earlier, replied, focus = args
+    return (request, tuple((t.task_id, t.request, t.status, t.result) for t in tasks), marked, earlier,
+            replied, focus)
+
+
 def _with_request(context: str, request: str) -> str:
     """The transcript with its last user turn(s) put as the request that actually goes (a correction
     applied, or words said just after the handoff), so the task reads one clean request."""
@@ -4181,9 +4189,22 @@ class SidebandWorker:
         # didn't change.
         cand_for, cand_task = last_request, (asyncio.ensure_future(self._timed_candidates(last_request))
                                             if not marked else None)
+        # SPK-751: the routing call (0.4-2.5 s) starts alongside the settle too, on what is known now. It
+        # is used only when nothing it read changed while settling (the words, the open tasks, focus);
+        # otherwise it is dropped and routing runs again on the settled request, as before.
+        early_route: Any = None
+        early_inputs: Any = None
+        early_used = ""
         if not released and not marked and router.continues_newest(last_request, self.open_tasks()) is None:
             before_settle = last_request
-            settled = await self.settle(last_request)
+            early_args = self._route_args(last_request, context, marked)
+            early_inputs = _route_key(early_args)
+            early_route = asyncio.ensure_future(self._timed_route(cand_task, *early_args))
+            try:
+                settled = await self.settle(last_request)
+            except BaseException:
+                early_route.cancel()
+                raise
             stages["settle"] = int((time.monotonic() - t0) * 1000)
             if settled != last_request and self.interaction.attachments.declared and router.refers_to_screen(settled):
                 self.share_refs[delegation_id] = showing = True  # "what's" ... "this error?"
@@ -4196,6 +4217,7 @@ class SidebandWorker:
                 # The voice's reply to this turn (it lands while settling) said it didn't catch it.
                 if cand_task is not None:
                     cand_task.cancel()
+                early_route.cancel()
                 return
             if (router.trails_off(last_request) and router.meta_kind(last_request) is None
                     and delegation_id != getattr(self, "confirmed_thought", None)):
@@ -4204,30 +4226,40 @@ class SidebandWorker:
                 logger.info("speakeasy: request trails off (%d words); asked before sending", len(last_request.split()))
                 if cand_task is not None:
                     cand_task.cancel()
+                early_route.cancel()
                 await self._drop(delegation_id, revision, "Waiting for the rest", None)
                 await self.append("session.thinking.append", delegation_id, P.unfinished_note(self.names))
                 return
         if cand_task is not None and last_request != cand_for:
             cand_task.cancel()   # more words came while settling: look again for what was really asked
             cand_task = None
-        if not released and await self.wait_for_screen(delegation_id, revision, context, marked, last_request):
+        try:
+            held = not released and await self.wait_for_screen(delegation_id, revision, context, marked,
+                                                               last_request)
+        except BaseException:
+            if early_route is not None:
+                early_route.cancel()
+            raise
+        if held:
             if cand_task is not None:
                 cand_task.cancel()
+            if early_route is not None:
+                early_route.cancel()
             return
-        focus = None
-        if not marked:
-            focused, detail = self.focus()
-            if focused and not router.wants_new(last_request):
-                # The task on screen (or in the headset) is a strong prior for the routing model, not
-                # an order: an unrelated request still goes elsewhere.
-                focus = router.Focus(focused, self.focus_job(focused), detail)
-        earlier = "\n".join(line for line in context.splitlines()[:-1] if line.startswith(("User: ", "Assistant: ")))
+        args = self._route_args(last_request, context, marked)
+        focus = args[5]
         if cand_task is None:
             cand_task = asyncio.ensure_future(self._timed_candidates(last_request))
         # Routing (one model call) runs alongside the quick lanes below: it only reads, so when a quick
         # lane answers, its decision is dropped. It needs the candidate chats, so it waits for those.
-        route_task = asyncio.ensure_future(self._timed_route(
-            cand_task, last_request, self.open_tasks(), marked, earlier, self.replied_task, focus))
+        if early_route is not None and not early_route.cancelled() and _route_key(args) == early_inputs:
+            route_task = early_route   # started with the settle, on the same inputs (SPK-751)
+            early_used = "used"
+        else:
+            if early_route is not None:
+                early_route.cancel()   # it read words or tasks that changed while settling
+                early_used = "redone"
+            route_task = asyncio.ensure_future(self._timed_route(cand_task, *args))
         try:
             t1 = time.monotonic()
             separating = router.asks_to_separate(last_request)  # SPK-172: routing decides, never a quick lane
@@ -4249,7 +4281,8 @@ class SidebandWorker:
             raise
         finally:
             stages["total"] = int((time.monotonic() - t0) * 1000)
-            logger.info("speakeasy: handoff stages %s", " ".join(f"{k}={v}ms" for k, v in stages.items()))
+            logger.info("speakeasy: handoff stages %s%s", " ".join(f"{k}={v}ms" for k, v in stages.items()),
+                        f" early_route={early_used}" if early_used else "")
         now = time.time()
         chats = [router.Chat(f"c{i + 1}", c.conv.where, c.snippets, c.voice_request,
                              max(0.0, now - c.conv.last_active) if c.conv.last_active else None)
@@ -5606,6 +5639,19 @@ class SidebandWorker:
         t = time.monotonic()
         found = await self.conversation_candidates(request)
         return found, int((time.monotonic() - t) * 1000)
+
+    def _route_args(self, request: str, context: str, marked: Any) -> tuple[Any, ...]:
+        """What the routing call reads for *request*: (request, open tasks, marked, earlier turns, the
+        task the voice last answered from, focus)."""
+        focus = None
+        if not marked:
+            focused, detail = self.focus()
+            if focused and not router.wants_new(request):
+                # The task on screen (or in the headset) is a strong prior for the routing model, not
+                # an order: an unrelated request still goes elsewhere.
+                focus = router.Focus(focused, self.focus_job(focused), detail)
+        earlier = "\n".join(line for line in context.splitlines()[:-1] if line.startswith(("User: ", "Assistant: ")))
+        return request, self.open_tasks(), marked, earlier, self.replied_task, focus
 
     async def _timed_route(self, cand_task: Any, request: str, tasks: list[router.OpenTask], marked: Any,
                            earlier: str, replied: str | None, focus: Any) -> tuple[tuple[list[Any], int], tuple[Any, int]]:

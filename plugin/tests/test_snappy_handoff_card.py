@@ -140,7 +140,9 @@ def test_routing_runs_alongside_the_quick_lanes_and_each_stage_is_logged(server,
     wait_for(lambda: hermes.calls)
     took = time.monotonic() - t0
     assert started and quick_started
-    assert abs(started[0] - quick_started[0]) < 0.3     # side by side, not one after the other
+    # Side by side, not one after the other: since SPK-751 routing starts with the settle, so it is
+    # already running when the quick lanes start.
+    assert started[0] <= quick_started[0] + 0.3
     line = next(r.getMessage() for r in caplog.records if "handoff stages" in r.getMessage())
     for stage in ("settle=", "reuse=", "quick=", "candidates=", "route=", "total="):
         assert stage in line, line
