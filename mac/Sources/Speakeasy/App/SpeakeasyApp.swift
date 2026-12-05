@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pauseItem: NSMenuItem?
     private var statusLine: NSMenuItem?
     private var expandItem: NSMenuItem?
+    private var collapseItem: NSMenuItem?
     private(set) var native: NativeVoiceClient!
     /// Listening mode: hears the room without answering; turning it off starts a call that knows.
     private var room: RoomListeningController!
@@ -80,8 +81,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A pairing link that arrived before launch finished.
     private var pendingLink: URL?
     private var secureInput: SecureInputWindowController?
-    /// The expanded call view (SPK-667): the iPhone's call screen, between the slim bar and Home.
-    let callWindow = CallWindowController()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // SPK-667: a regular app from the first moment (Info.plist LSUIElement is false), so its menu
@@ -172,21 +171,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         MacNowPresentation.shared.openHome = { [weak self] in self?.showHistory() }
         MacNowPresentation.shared.expandCall = { [weak self] in self?.expandCall() }
         MacNowPresentation.shared.collapseCall = { [weak self] in self?.collapseCall() }
-        callWindow.onClosed = { [weak self] in self?.collapseCall() }
-        callWindow.typing.post = { [weak self] text in
+        MacNowPresentation.shared.showCallSurface = { [weak self] in self?.showCallSurface() }
+        // SPK-750: one window for the call bar, the call view and the app.
+        history.callOpen = { [weak self] in
+            guard let self else { return false }
+            return self.native.model.state.connection.isOpen && !self.native.model.state.workOnly
+        }
+        history.onOpenApp = { [weak self] session in self?.openHistory(session: session) }
+        history.onModeChanged = { [weak self] mode in
+            MacNowPresentation.shared.windowMode = mode
+            AppCommands.shared.windowMode = mode
+            self?.updateMenu()
+            self?.applyDockPolicy()
+        }
+        history.typing.post = { [weak self] text in
             guard let self, let api = self.native.api, let id = self.native.model.state.interactionID else {
                 throw URLError(.notConnectedToInternet)
             }
             return try await api.inputText(interactionID: id, text: text)
         }
-        callWindow.typing.show = { [weak self] text in self?.native.dispatch(.typedTurn(text, origin: .local)) }
+        history.typing.show = { [weak self] text in self?.native.dispatch(.typedTurn(text, origin: .local)) }
         wireCommands()
         observeWindowsForChrome()
-        history.onFrontmostChanged = { [weak self] frontmost in
+        history.onFrontmostChanged = { frontmost in
             MacNowPresentation.shared.homeFrontmost = frontmost
-            guard let self, MacNowPresentation.shared.enabled else { return }
-            if frontmost { self.native.panel.hide() }
-            else if self.native.model.state.connection.isOpen { self.native.panel.show() }
         }
         room = RoomListeningController()
         applyClientPrefs()
@@ -207,10 +215,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // `--chrome-smoke <dir>` (ChromeSmoke.swift): the real app delegate, menus and windows, with
         // no server, no setup window and no update checks.
         let chromeSmoke = args.firstIndex(of: "--chrome-smoke").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+        // `--one-window-smoke <dir>` (OneWindowSmoke.swift, SPK-750): one window through every size.
+        let oneWindowSmoke = args.firstIndex(of: "--one-window-smoke").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
         #else
         let chromeSmoke: String? = nil
+        let oneWindowSmoke: String? = nil
         #endif
-        if chromeSmoke == nil {
+        if chromeSmoke == nil && oneWindowSmoke == nil {
             if let link = pendingLink { pendingLink = nil; handlePairURL(link) }
             else if !app.isPaired || !UserDefaults.standard.bool(forKey: Prefs.onboardingDone) { showOnboarding() }
             Task { await app.refresh() }
@@ -261,9 +272,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DispatchQueue.main.async {
                     MacNowPresentation.shared.callStartedAt = open ? (MacNowPresentation.shared.callStartedAt ?? Date()) : nil
                     AppCommands.shared.callOpen = open
-                    if !open, let self { self.closeExpandedCall() }
                     guard let self, MacNowPresentation.shared.enabled else { return }
-                    if open { self.native.panel.show() } else { self.native.panel.hide() }
+                    // SPK-750: the call opens in the window that's there (the app keeps it, docked
+                    // at its bottom) or as the bar; when it ends, the bar or call view goes away.
+                    if open {
+                        self.history.present(MacOneWindow.onCallOpened(mode: self.history.mode, windowOnScreen: self.history.onScreen))
+                    } else if self.history.mode != nil {
+                        let next = MacOneWindow.onCallEnded(mode: self.history.mode)
+                        if next != self.history.mode { self.history.present(next) }
+                    }
+                    self.updateMenu()
                 }
             }.store(in: &bag)
         Timer.publish(every: 24 * 3600, on: .main, in: .common).autoconnect()
@@ -275,6 +293,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if DEBUG
         if let dir = chromeSmoke {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.runChromeSmoke(dir: dir) }
+            return
+        }
+        if let dir = oneWindowSmoke {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.runOneWindowSmoke(dir: dir) }
             return
         }
         #endif
@@ -289,8 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Clicking the Dock icon (or opening the app again from Finder) brings back what's unfinished:
     /// setup if it isn't done, otherwise Settings. Nothing gets lost behind other windows.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if callWindow.isOpen && !(history.window?.isVisible ?? false) { callWindow.window?.makeKeyAndOrderFront(nil) }
-        else { showMainWindow() }
+        // SPK-750: the Dock icon opens the app in the one window (out of the bar, during a call).
+        showMainWindow()
         return false
     }
 
@@ -317,8 +339,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// menu bar icon). `except`: a window that is closing right now.
     static func ordinaryWindowOpen(except closing: NSWindow?) -> Bool {
         NSApp.windows.contains { w in
-            w !== closing && w.isVisible && !w.isMiniaturized && w.styleMask.contains(.titled)
-                && !(w is NSPanel) && w.canBecomeMain
+            guard w !== closing, w.isVisible, !w.isMiniaturized, w.styleMask.contains(.titled) else { return false }
+            // The one window counts as the call view or the app (SPK-750), never as the bar.
+            if let one = w as? SpeakeasyWindow { return one.mode != .bar }
+            return !(w is NSPanel) && w.canBecomeMain
         }
     }
 
@@ -357,10 +381,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .work: self.history.store.showWork()
             }
         }
-        commands.toggleExpandedCall = { [weak self] in
-            guard let self else { return }
-            if MacNowPresentation.shared.callExpanded { self.collapseCall() } else { self.expandCall() }
-        }
+        commands.toggleExpandedCall = { [weak self] in self?.expandCall() }
+        commands.collapseToBar = { [weak self] in self?.collapseCall() }
         commands.toggleWorkPanel = { [weak self] in
             guard let self else { return }
             self.showHistory()
@@ -383,37 +405,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: The expanded call view
+    // MARK: The one window's sizes (SPK-750)
 
-    /// Slim bar → the expanded call view (the iPhone's call screen in a window).
+    /// One step bigger: bar → call view → app (the bar's button, View › Expand Call ⇧⌘E, the menu
+    /// bar icon). The same window grows in place; nothing opens beside it.
     @objc func expandCall() {
-        guard MacNowPresentation.shared.enabled, native.model.state.connection.isOpen, !native.model.state.workOnly else {
+        guard MacNowPresentation.shared.enabled else {
             // An older server: its one full panel is the expanded view.
             if active { native.showPanel() }
             return
         }
-        MacNowPresentation.shared.callExpanded = true
-        AppCommands.shared.callExpanded = true
-        native.panel.hide()
-        prepareToShowWindow()
-        callWindow.show(voice: native.model, canType: app.status?.takesTypedTurns == true,
-                        onCollapse: { [weak self] in self?.collapseCall() },
-                        onOpenHome: { [weak self] session in self?.openHistory(session: session) })
+        let callOpen = native.model.state.connection.isOpen && !native.model.state.workOnly
+        if !callOpen { showHistory(); return }
+        if MacOneWindow.expanded(from: history.onScreen ? history.mode : nil) == .app { openHistory(session: nil) }
+        else { history.expand() }
         updateMenu()
     }
 
-    /// Back to the slim bar (Collapse, ⇧⌘E, Esc, or the window's close button). The call goes on.
+    /// Back to the call bar at its last spot (Collapse, ⇧⌘M, Esc in the call view, the menu bar
+    /// icon, or closing the window during a call). The call goes on.
     @objc func collapseCall() {
-        guard MacNowPresentation.shared.callExpanded else { return }
-        closeExpandedCall()
-        if native.model.state.connection.isOpen { native.panel.show() }
+        guard MacNowPresentation.shared.enabled else { return }
+        history.collapseToBar()
         updateMenu()
     }
 
-    private func closeExpandedCall() {
-        MacNowPresentation.shared.callExpanded = false
-        AppCommands.shared.callExpanded = false
-        callWindow.close()
+    /// The shared call client asked to show the call (a hotkey, listening mode, a job's question):
+    /// the window that's there keeps it; with none on screen, the bar.
+    private func showCallSurface() {
+        guard native.model.state.connection.isOpen, !native.model.state.workOnly else { return }
+        if history.onScreen, history.mode != nil { return }
+        history.present(.bar)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -491,6 +513,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 // Whether this Hermes takes screens, pictures and files (the next call declares it).
                 self.native.attachmentSupport = status?.attachments
+                // The call view's and the app's call dock's Type button (SPK-750).
+                MacNowPresentation.shared.canType = status?.takesTypedTurns == true
                 self.updateMenu()
                 self.refreshListening()   // the plugin's room_listening support may have changed
                 if let version = self.app.pluginUpdateAvailable {
@@ -554,6 +578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         native?.startSlim = defaults.bool(forKey: Prefs.startSlim)
         native?.model.showCaptions = defaults.bool(forKey: Prefs.showCaptions)
         native?.panelOnAllSpaces = defaults.bool(forKey: Prefs.panelOnAllSpaces)
+        history.barOnAllSpaces = defaults.bool(forKey: Prefs.panelOnAllSpaces)
         idle?.notifyWhenDone = defaults.bool(forKey: Prefs.notifyWhenDone)
     }
 
@@ -574,9 +599,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var questionsWaiting = 0
     func wireNow(_ on: Bool) {
         history.store.nowSupported = on
+        let was = MacNowPresentation.shared.enabled
         MacNowPresentation.shared.enabled = on
-        MacNowPresentation.shared.homeFrontmost = history.window?.isKeyWindow == true
-        if on, MacNowPresentation.shared.homeFrontmost { native.panel.hide() }
+        MacNowPresentation.shared.homeFrontmost = history.window?.isKeyWindow == true && history.mode == .app
+        if on != was, native.model.state.connection.isOpen {
+            // The server's Home support changed mid-call: move the call between the old panel and
+            // the one window (SPK-750).
+            if !on, history.mode == .bar || history.mode == .call { history.present(nil) }
+            native.panel.show()
+        }
         let now = MacNowModel.shared
         guard on else { now.stop(); return }
         now.api = { [weak self] in self?.native.api }
@@ -723,6 +754,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let expand = NSMenuItem(title: "Expand call", action: #selector(toggleExpandedFromMenu), keyEquivalent: "")
         expand.target = self
         menu.addItem(expand); expandItem = expand
+        let collapse = NSMenuItem(title: "Collapse to call bar", action: #selector(collapseFromMenu), keyEquivalent: "")
+        collapse.target = self
+        collapse.isHidden = true
+        menu.addItem(collapse); collapseItem = collapse
         // Always here, in every mode (SPK-667): the window, Settings and Quit.
         let open = NSMenuItem(title: AppChrome.showWindowTitle, action: #selector(showMainWindow), keyEquivalent: "0")
         open.target = self
@@ -838,8 +873,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         callItem?.title = (active ? "End call" : "Start call") + " (\(app.callShortcut.display))"
         callItem?.isEnabled = app.isPaired
         let callOpen = native.model.state.connection.isOpen && !native.model.state.workOnly
-        expandItem?.isHidden = !(callOpen && MacNowPresentation.shared.enabled)
-        expandItem?.title = MacNowPresentation.shared.callExpanded ? "Collapse call" : "Expand call"
+        let mode = history.onScreen ? history.mode : nil
+        expandItem?.isHidden = !(callOpen && MacNowPresentation.shared.enabled) || mode == .app
+        expandItem?.title = mode == .call ? "Open Speakeasy with the call" : "Expand call"
+        collapseItem?.isHidden = !(callOpen && MacNowPresentation.shared.enabled) || mode == .bar || mode == nil
         AppCommands.shared.nowSupported = MacNowPresentation.shared.enabled
         if let room, let listenItem {
             let shortcut = listenShortcut.map { " (\($0.display))" } ?? ""
@@ -895,9 +932,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         (history.store.scheduleDictation.recorder as? VoiceMessageRecorder)?.hermes = hermes
     }
 
-    @objc private func resetPanelPosition() { native.panel.resetPlacement() }
+    @objc private func resetPanelPosition() {
+        native.panel.resetPlacement()
+        history.resetPlacement()
+    }
 
     @objc private func toggleExpandedFromMenu() { AppCommands.shared.toggleExpandedCall() }
+    @objc private func collapseFromMenu() { AppCommands.shared.collapseToBar() }
 
     @objc private func quit() {
         if active { quitPending = true; endConversation() } else { NSApp.terminate(nil) }
@@ -922,7 +963,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.skillsSupported = app.status?.capabilities?.slashSkills ?? false
         if store.files.backend == nil { store.files.backend = LiveAgentFilesBackend { [weak self] in self?.native.api } }
         store.filesSupported = app.status?.capabilities?.files ?? false
-        wireNow(app.status?.capabilities?.now ?? false)
+        // Before the server's status arrives, keep what's known (turning Home off would move a live
+        // call out of the one window into the old panel).
+        if app.status?.capabilities != nil { wireNow(app.status?.capabilities?.now ?? false) }
         store.setCallLive(native.model.state.connection.isInCall)
         prepareToShowWindow()
         history.show()
@@ -947,8 +990,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// during an expanded call or with Home in front asked to "show the panel", which the call
     /// surface rules then hid again: the shortcut did nothing.
     var callSurfaceVisible: Bool {
-        native.panelVisible || callWindow.isOpen
-            || (MacNowPresentation.shared.enabled && MacNowPresentation.shared.homeFrontmost && history.isVisible)
+        MacNowPresentation.shared.enabled ? history.onScreen && history.mode != nil : native.panelVisible
     }
 
     /// The global hotkey: start when idle and hidden, hide when idle and shown, end during a call.

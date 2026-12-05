@@ -3,72 +3,322 @@ import SwiftUI
 import SpeakeasyCore
 import SpeakeasyClient
 
-/// The history window: a normal, resizable Mac window (it can stay open beside the panel, also
-/// during a call; only the mic button hides then).
+/// The app's one window (SPK-750): the call bar, the call view and the full app (Chats · Home ·
+/// Work) are the same `SpeakeasyWindow` at three sizes. Expanding grows it from where the bar sits;
+/// collapsing shrinks it back to the bar's last spot. The app's content (and what you typed in it)
+/// stays alive while the window is the bar or the call view.
 @MainActor
 final class HistoryWindowController: NSObject, NSWindowDelegate {
+    typealias Mode = MacOneWindow.Mode
     let store = HistoryStore()
     var voice: VoicePanelModel?
+    /// The app is in front and key (the call's dock is on screen there).
     var onFrontmostChanged: (Bool) -> Void = { _ in }
-    private(set) var window: NSWindow?
+    /// The window changed size (nil = closed).
+    var onModeChanged: (Mode?) -> Void = { _ in }
+    /// A call is on (closing the window then leaves the call bar).
+    var callOpen: () -> Bool = { false }
+    /// The call view's typed turns (set up by the app delegate).
+    let typing = MacCallTyping.shared
+    var canType: () -> Bool = { MacNowPresentation.shared.canType }
+    /// The call view's "Open Speakeasy" and its cards: the app, at a conversation or at Home.
+    var onOpenApp: (String?) -> Void = { _ in }
+    /// The bar follows you across desktops (Settings › General).
+    var barOnAllSpaces = true { didSet { if mode == .bar { window?.apply(.bar, onAllSpaces: barOnAllSpaces) } } }
 
-    func show() {
+    private(set) var window: SpeakeasyWindow?
+    /// nil while the window is closed (or was never opened).
+    private(set) var mode: Mode?
+    let morph = WindowMorph()
+    private lazy var appHost: NSView = makeAppHost()
+    private var barHost: NSView?
+    private var callHost: NSHostingView<MacCallScreen>?
+
+    static let barSpotKey = "Speakeasy.panelTopLeft"         // the bar's last spot (the old panel's key)
+    static let callSizeKey = "Speakeasy.window.callSize"
+    static let appFrameKey = "Speakeasy.window.appFrame"
+    static let oldAppFrameKey = "NSWindow Frame SpeakeasyHistory"
+    static let morphDuration: TimeInterval = 0.24
+
+    var isVisible: Bool { window?.isVisible == true && mode != nil }
+    var isMiniaturized: Bool { window?.isMiniaturized == true }
+    /// The window is showing on screen (not closed, not minimised).
+    var onScreen: Bool { isVisible && !isMiniaturized }
+
+    /// Open the full app: grows out of the bar or the call view when the call is showing there;
+    /// otherwise opens where it was last time.
+    func show() { present(.app) }
+
+    // MARK: Changing size
+
+    /// Show the window as `target`, in place. `nil` closes it.
+    func present(_ target: Mode?, animated: Bool = true) {
+        guard let target else { closeWindow(); return }
         let w = window ?? makeWindow()
         window = w
-        store.start()
-        NSApp.activate(ignoringOtherApps: true)
+        if w.styleMask.contains(.fullScreen) && target != .app {
+            // Out of full screen first; the window shrinks once it's back on the desktop.
+            pendingAfterFullScreen = { [weak self] in self?.present(target, animated: animated) }
+            w.toggleFullScreen(nil)
+            return
+        }
+        let from = onScreen ? mode : nil
         if w.isMiniaturized { w.deminiaturize(nil) }
-        w.makeKeyAndOrderFront(nil)
-        // SPK-667: activation is cooperative since macOS 14, so a window opened from the menu bar
-        // icon or the floating call bar could open behind the app you were in. Never behind.
-        w.orderFrontRegardless()
+        if from == .app { rememberAppFrame() }
+        if from == .call { rememberCallSize() }
+        if target == .app { store.start() }
+        let start: NSRect? = from == nil ? nil : w.frame
+        let end = frame(for: target, from: start, screen: w.screen)
+        mode = target
+        let animate = animated && start != nil && from != target && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // Growing: the new size's content and title bar from the first frame. Shrinking to the bar:
+        // the old content shrinks with the window, then the bar takes over.
+        let shrinking = target == .bar && from != nil && from != .bar && animate
+        if !shrinking { install(target, in: w) } else { w.contentMinSize = NSSize(width: 1, height: 1) }
+        if target.titled {
+            prepareTitled()
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        if !w.isVisible { w.setFrame(end, display: false) }
+        if target.titled {
+            w.makeKeyAndOrderFront(nil)
+            // Activation is cooperative since macOS 14: opened from the menu bar icon or the bar,
+            // never leave the window behind the app you were in.
+            w.orderFrontRegardless()
+        } else {
+            w.orderFrontRegardless()
+        }
+        let leavingApp = from == .app && target != .app
+        let done = { [weak self, weak w] in
+            guard let self, let w else { return }
+            if shrinking { self.install(target, in: w) }
+            w.settleLimits()
+            w.invalidateShadow()
+            if leavingApp { self.appWillGoAway() }
+            self.reportFrontmost()
+        }
+        if let start, animate {
+            morph.run(w, from: start, to: end, duration: Self.morphDuration, done: done)
+        } else {
+            morph.complete()
+            w.setFrame(end, display: true)
+            done()
+        }
+        onModeChanged(target)
     }
 
-    var isVisible: Bool { window?.isVisible == true }
+    /// Where each mode goes: the bar at its last spot; the call view and the app grown out of the
+    /// window that's on screen, or (opened fresh) the call view out of the bar's spot and the app
+    /// where it was last time.
+    private func frame(for target: Mode, from current: NSRect?, screen: NSScreen?) -> NSRect {
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let here = (screen ?? NSScreen.main)?.visibleFrame ?? screens.first ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        switch target {
+        case .bar:
+            return MacOneWindow.barFrame(topLeft: barSpot, screens: screens, fallback: here)
+        case .call:
+            let size = MacOneWindow.size(savedCallSize, for: .call)
+            let base = current ?? MacOneWindow.barFrame(topLeft: barSpot, screens: screens, fallback: here)
+            return MacOneWindow.grown(from: base, to: size, within: here)
+        case .app:
+            if let current { return MacOneWindow.grown(from: current, to: MacOneWindow.size(savedAppFrame?.size, for: .app), within: here) }
+            return MacOneWindow.restoredAppFrame(savedAppFrame, screens: screens, fallback: here)
+        }
+    }
 
-    private func makeWindow() -> NSWindow {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
-                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                         backing: .buffered, defer: false)
-        w.title = "Speakeasy"
-        w.titlebarAppearsTransparent = true
-        w.titleVisibility = .hidden
-        w.isMovableByWindowBackground = true
-        // Follows the app's appearance (Settings › General › Appearance).
-        w.backgroundColor = NSColor(name: nil) { a in
-            a.bestMatch(from: [.darkAqua, .aqua]) == .aqua ? NSColor(calibratedRed: 0.984, green: 0.973, blue: 0.949, alpha: 1)
-                : NSColor(calibratedRed: 0.118, green: 0.110, blue: 0.102, alpha: 1)
+    private func install(_ target: Mode, in w: SpeakeasyWindow) {
+        w.apply(target, onAllSpaces: barOnAllSpaces)
+        switch target {
+        case .app:
+            w.backgroundColor = Self.appBackground
+            if w.contentView !== appHost { w.contentView = appHost }
+        case .call:
+            w.backgroundColor = Self.appBackground
+            let root = MacCallScreen(voice: voice ?? VoicePanelModel(), now: MacNowModel.shared, typing: typing,
+                                     canType: canType(), onCollapse: { [weak self] in self?.collapseToBar() },
+                                     onOpenHome: { [weak self] session in self?.onOpenApp(session) })
+            let host: NSHostingView<MacCallScreen>
+            if let callHost { host = callHost; host.rootView = root } else {
+                host = NSHostingView(rootView: root)
+                host.sizingOptions = []
+                callHost = host
+            }
+            if w.contentView !== host { w.contentView = host }
+        case .bar:
+            let host = barHost ?? makeBarHost()
+            barHost = host
+            if w.contentView !== host { w.contentView = host }
         }
-        w.contentMinSize = NSSize(width: MacNowLayout.windowMinimum.width, height: MacNowLayout.windowMinimum.height)
-        w.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: HistoryRootView(store: store, voice: voice))
-        host.sizingOptions = []   // the window keeps its size; the lists scroll inside it
-        w.contentView = host
-        w.center()
-        w.setFrameAutosaveName("SpeakeasyHistory")
-        // SPK-535: a frame saved smaller than the minimum (an older build allowed it) comes back
-        // as is; grow it so Home's column and composer fit.
-        let content = w.contentRect(forFrameRect: w.frame).size
-        let fit = MacNowLayout.clampedWindowSize(width: content.width, height: content.height)
-        if fit.width != content.width || fit.height != content.height {
-            w.setContentSize(NSSize(width: fit.width, height: fit.height))
-        }
+    }
+
+    /// Collapse to the call bar (its button, ⇧⌘M, the menu bar icon, closing the window mid-call).
+    func collapseToBar() {
+        guard callOpen() else { return }
+        present(.bar)
+    }
+
+    /// Expand one step: bar → call view → app.
+    func expand() { present(MacOneWindow.expanded(from: onScreen ? mode : nil)) }
+
+    private func closeWindow() {
+        guard let w = window, mode != nil else { return }
+        morph.complete()
+        if mode == .app { rememberAppFrame() }
+        if mode == .call { rememberCallSize() }
+        let wasApp = mode == .app
+        mode = nil
+        if wasApp { appWillGoAway() }
+        w.orderOut(nil)
+        onModeChanged(nil)
+        onFrontmostChanged(false)
+    }
+
+    /// Leaving the app's content (closing it, or collapsing it to the bar).
+    private func appWillGoAway() {
+        // SPK-670: a voice message being recorded on Home is kept unsent, not thrown away.
+        MacHomeComposerModel.shared.holdRecording()
+        store.stop()
+    }
+
+    // MARK: Remembering
+
+    var barSpot: NSPoint? {
+        guard let s = UserDefaults.standard.string(forKey: Self.barSpotKey) else { return nil }
+        let p = NSPointFromString(s)
+        return p == .zero ? nil : p
+    }
+    /// The bar was dragged: keep it fully on a screen and remember the spot.
+    func rememberBarSpot() {
+        guard let w = window, mode == .bar else { return }
+        let clamped = MacOneWindow.barFrame(topLeft: NSPoint(x: w.frame.minX, y: w.frame.maxY),
+                                            screens: NSScreen.screens.map(\.visibleFrame),
+                                            fallback: (w.screen ?? NSScreen.main)?.visibleFrame ?? w.frame)
+        if clamped != w.frame { w.setFrame(clamped, display: true) }
+        UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: clamped.minX, y: clamped.maxY)), forKey: Self.barSpotKey)
+    }
+    /// Menu bar icon › Reset panel position and size.
+    func resetPlacement() {
+        UserDefaults.standard.removeObject(forKey: Self.barSpotKey)
+        UserDefaults.standard.removeObject(forKey: Self.callSizeKey)
+        if mode == .bar { present(.bar, animated: false) }
+    }
+    private var savedCallSize: NSSize? {
+        UserDefaults.standard.string(forKey: Self.callSizeKey).map(NSSizeFromString)
+    }
+    private func rememberCallSize() {
+        guard let w = window, mode == .call, !morph.running, !w.isMiniaturized else { return }
+        UserDefaults.standard.set(NSStringFromSize(w.frame.size), forKey: Self.callSizeKey)
+    }
+    var savedAppFrame: NSRect? {
+        if let s = UserDefaults.standard.string(forKey: Self.appFrameKey) { return NSRectFromString(s) }
+        return MacOneWindow.parseSavedFrame(UserDefaults.standard.string(forKey: Self.oldAppFrameKey))
+    }
+    private func rememberAppFrame() {
+        guard let w = window, mode == .app, !morph.running, !w.styleMask.contains(.fullScreen), !w.isMiniaturized else { return }
+        UserDefaults.standard.set(NSStringFromRect(w.frame), forKey: Self.appFrameKey)
+    }
+
+    // MARK: Building
+
+    /// Follows the app's appearance (Settings › General › Appearance).
+    static let appBackground = NSColor(name: nil) { a in
+        a.bestMatch(from: [.darkAqua, .aqua]) == .aqua ? NSColor(calibratedRed: 0.984, green: 0.973, blue: 0.949, alpha: 1)
+            : NSColor(calibratedRed: 0.118, green: 0.110, blue: 0.102, alpha: 1)
+    }
+
+    private func makeWindow() -> SpeakeasyWindow {
+        let w = SpeakeasyWindow()
         w.delegate = self
+        w.shouldClose = { [weak self] in
+            guard let self else { return true }
+            if let next = MacOneWindow.onClose(mode: self.mode, callOpen: self.callOpen()) {
+                if self.mode != next { self.present(next) }   // during a call: the call goes on as the bar
+                return false
+            }
+            return true
+        }
+        w.shouldMiniaturize = { [weak self] in
+            guard let self, self.callOpen(), self.mode != .bar else { return true }
+            self.present(.bar)       // minimising mid-call leaves the bar, so the call stays in reach
+            return false
+        }
+        w.onBarMoved = { [weak self] in self?.rememberBarSpot() }
+        // The bar takes ⌘V (and a click makes it key for that) only while the call takes pictures and files.
+        w.onBarPaste = { [weak self] in
+            guard let model = self?.voice, PanelAttachments.accepting(model) else { return false }
+            PanelAttachments.take(from: .general, into: model, imageName: "Pasted image")
+            return true
+        }
+        PanelAttachmentsHint.wantsKeys = { [weak self] in self?.voice.map { PanelAttachments.accepting($0) } ?? false }
         return w
     }
 
+    private func makeAppHost() -> NSView {
+        let host = NSHostingView(rootView: HistoryRootView(store: store, voice: voice))
+        host.sizingOptions = []   // the window keeps its size; the lists scroll inside it
+        return host
+    }
+
+    private func makeBarHost() -> NSView {
+        let model = voice ?? VoicePanelModel()
+        let host = PanelHostingView(rootView: MacNowCallBar(voice: model))
+        host.sizingOptions = []
+        host.wantsLayer = true
+        host.layer?.backgroundColor = .clear
+        // Drops of pictures and files on the bar go with the call, as on the old floating bar.
+        let container = PanelContainerView(content: host)
+        container.dropModel = model
+        container.handlesHidden = true
+        return container
+    }
+
+    private func prepareTitled() {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+    }
+
+    // MARK: Window events
+
+    private var pendingAfterFullScreen: (() -> Void)?
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        let next = pendingAfterFullScreen
+        pendingAfterFullScreen = nil
+        DispatchQueue.main.async { next?() }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        (sender as? SpeakeasyWindow)?.shouldClose() ?? true
+    }
+
     func windowWillClose(_ notification: Notification) {
-        // SPK-670: a voice message being recorded on Home is kept unsent, not thrown away.
-        MacHomeComposerModel.shared.holdRecording()
-        store.stop(); onFrontmostChanged(false)
+        guard mode != nil else { return }
+        if mode == .app { rememberAppFrame() }
+        let wasApp = mode == .app
+        mode = nil
+        if wasApp { appWillGoAway() }
+        onModeChanged(nil)
+        onFrontmostChanged(false)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        if morph.running { return }
+        if mode == .app { rememberAppFrame() } else if mode == .call { rememberCallSize() }
+    }
+    func windowDidMove(_ notification: Notification) {
+        if !morph.running, mode == .app { rememberAppFrame() }
     }
     func windowDidResignKey(_ notification: Notification) { onFrontmostChanged(false) }
     func windowDidMiniaturize(_ notification: Notification) { onFrontmostChanged(false) }
     func windowDidBecomeKey(_ notification: Notification) {
-        onFrontmostChanged(true)
+        reportFrontmost()
+        guard mode == .app else { return }
         // Back in front: pick up what changed while it was away.
         if store.supported, store.backend != nil, !store.list.loading { store.refresh() }
         if let id = store.target?.sessionID { store.load(id) }
+    }
+
+    private func reportFrontmost() {
+        onFrontmostChanged(mode == .app && window?.isKeyWindow == true && window?.isVisible == true)
     }
 }
 
