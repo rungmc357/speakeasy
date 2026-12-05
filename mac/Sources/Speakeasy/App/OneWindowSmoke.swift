@@ -204,6 +204,7 @@ final class OneWindowSmoke {
         if let w = windows.first { check(find("mac-call-dock-collapse", in: w) == nil, "hung up from the app: the dock is gone") }
 
         // 10. Hang up from the call view: nothing left on screen.
+        film?.caption = "Close the app; a new call starts as the bar, then expands"
         windows.first?.performClose(nil)
         await settle(0.8)
         delegate.native.showPreview(Self.liveCall(), workExpanded: false)
