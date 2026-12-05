@@ -17,10 +17,12 @@ def test_tool_commentary_is_not_an_answer_and_keeps_status_detail():
         row(3, "tool", "sample", call_id="a", tool="terminal"),
         row(4, "assistant", "The build passed.\n```sh\nprintf sample\n```"),
     ])
-    narration = entries[1]
-    assert narration["narration"] is True
-    assert narration["text"] == "Checking the report"
-    assert narration["work_detail"] == "Reading the saved log"
+    # Geo, 12-05: a chat task's STATUS note is its update to the person, shown in the thread in order
+    # (``update``), never folded into the work row; the live line still gets the STATUS words.
+    update = entries[1]
+    assert update["update"] is True and update["status_update"] is True and "narration" not in update
+    assert update["text"] == "Checking the report — Reading the saved log"
+    assert update["status"] == "Checking the report"
     assert "narration" not in entries[-1]
     assert "```sh\nprintf sample\n```" in entries[-1]["text"]
     assert entries[2]["kind"] == "tools"
@@ -40,11 +42,18 @@ def test_ordinary_final_with_status_keeps_full_answer():
     assert "The written answer has all the findings." in entry["text"]
 
 
-def test_plain_tool_commentary_is_marked_without_keyword_guessing():
-    entry = H.build_entries([row(1, "assistant", "Reading the test report", [
-        {"id": "a", "function": {"name": "read_file", "arguments": "{}"}}])])[0]
-    assert entry["narration"] is True
-    assert entry["text"] == "Reading the test report"
+def test_plain_tool_commentary_is_a_step_of_the_work_not_a_headline_or_a_message():
+    # Geo, 12-05: "Now the patch." as the work row's headline only made sense next to the step before it.
+    entries = H.build_entries([row(1, "assistant", "Now the patch.", [
+        {"id": "a", "function": {"name": "read_file", "arguments": "{}"}}])])
+    assert [e["kind"] for e in entries] == ["tools"]
+    assert entries[0]["items"][0]["text"] == "Now the patch."
+
+
+def test_a_kanban_workers_tool_commentary_keeps_the_old_narration():
+    entries = H.build_entries([row(1, "assistant", "STATUS: Checking the report\nDETAIL: Reading its log", [
+        {"id": "a", "function": {"name": "read_file", "arguments": "{}"}}])], worker=True)
+    assert entries[0]["narration"] is True and entries[0]["text"] == "Checking the report"
 
 
 def test_plain_answer_is_not_inferred_from_its_wording():

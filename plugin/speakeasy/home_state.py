@@ -52,6 +52,11 @@ LINE_CHARS = 240
 DECISION, STOPPED, RESULT = "decision", "stopped", "result"
 _GROUP = {DECISION: "q", STOPPED: "s", RESULT: "r"}
 OPEN, DONE, SKIPPED, EXPIRED, GONE = "open", "done", "skipped", "expired", "gone"
+# One task, one result card: a later job's result in the same task (a follow-up such as "bump the
+# volume to 35%", a reply in its thread) replaces the task's earlier result card instead of stacking a
+# second card with the same title beside it. Not DONE: nothing was dealt with (an email draft it made
+# still counts as waiting), the card just moved on to the newer answer.
+REPLACED = "replaced"
 
 
 def _subject_key(subject: Any) -> str:
@@ -458,6 +463,26 @@ class HomeState:
                     # never hit and every build re-read state.db (most of Home's time on a busy Mac).
                     if any(row.get(k) != v for k, v in fresh.items()):
                         self._set(c["id"], **fresh)
+            self._one_card_per_task(now)
+
+    def _one_card_per_task(self, now: float) -> list[str]:
+        """Open result cards of the same task (``item_id``, Home's per-session item) collapse to the
+        newest one; the older ones are REPLACED. Writes only when there is something to collapse
+        (SPK-526), so a normal Home build stays read-only here. Returns the ids replaced."""
+        by_item: dict[str, list[dict[str, Any]]] = {}
+        for r in self._rows("WHERE state='open' AND kind=? AND item_id IS NOT NULL", (RESULT,)):
+            by_item.setdefault(str(r["item_id"]), []).append(r)
+        out: list[str] = []
+        for rows in by_item.values():
+            if len(rows) < 2:
+                continue
+            rows.sort(key=lambda r: (float(r["at"] or 0), float(r["added_at"] or 0), r["id"]))
+            for r in rows[:-1]:
+                self._set(r["id"], state=REPLACED, state_at=now)
+                out.append(r["id"])
+        if out:
+            self.invalidate()
+        return out
 
     def _still_open(self, run: dict[str, Any], now: float) -> bool:
         try:

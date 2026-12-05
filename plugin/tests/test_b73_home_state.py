@@ -567,3 +567,43 @@ def test_the_b73_now_reply_matches_the_contract_the_apps_decode(service, frozen)
     assert keys(body["stack"]["items"] + body["stack"]["on_work"]) == keys(saved["stack"]["items"] + saved["stack"]["on_work"])
     assert [r["source"]["kind"] for r in body["recommendations"]["items"]] == \
         [r["source"]["kind"] for r in saved["recommendations"]["items"]]
+
+
+# -- one task, one result card ------------------------------------------------------------------------
+
+def test_a_follow_up_in_the_same_task_replaces_its_result_card_instead_of_adding_one(service, frozen):
+    task(service.store, "album", "completed", session="s_album", request="Play the album of the day in the office",
+         result={"headline": "Who's Next is playing in the office"}, settled=NOON - 120, created=NOON - 180)
+    (first,) = _now(service)["stack"]["items"]
+    assert first["run_id"] == "run_album"
+    frozen(NOON + 60)
+    task(service.store, "vol", "completed", session="s_album", request="Bump the office volume to 35 percent",
+         result={"headline": "Office speaker set to 35%"}, settled=NOON + 50, created=NOON + 40)
+    stack = _now(service)["stack"]
+    assert [(i["kind"], i["run_id"]) for i in stack["items"]] == [("result", "run_vol")]
+    assert stack["on_work"] == []
+    assert service.home_state.row("w:r:run_album")["state"] == HS.REPLACED
+    # Stays collapsed on later reads, and a replaced card never comes back.
+    frozen(NOON + 120)
+    assert [i["run_id"] for i in _now(service)["stack"]["items"]] == ["run_vol"]
+
+
+def test_results_of_different_tasks_each_keep_their_card(service, frozen):
+    task(service.store, "patio", "completed", session="s_patio", request="Quote the patio",
+         result={"headline": "Quote is $4,200"}, settled=NOON - 60, created=NOON - 400)
+    task(service.store, "desk", "completed", session="s_desk", request="Find a desk",
+         result={"headline": "Two desks fit"}, settled=NOON - 30, created=NOON - 300)
+    assert sorted(i["run_id"] for i in _now(service)["stack"]["items"]) == ["run_desk", "run_patio"]
+
+
+def test_existing_duplicate_cards_of_one_task_collapse_to_the_newest(service, frozen):
+    _now(service)
+    hs = service.home_state
+    with locked_db(service.store) as db:
+        for n, at in (("a", NOON - 300), ("b", NOON - 200), ("c", NOON - 100)):
+            db.execute("INSERT INTO home_stack (id, kind, run_id, item_id, card_id, title, line, source, added_at, at,"
+                       " state) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (f"w:r:run_{n}", "result", f"run_{n}", "s:same", f"c:run_{n}", "Explore", n, "{}", at, at, "open"))
+    assert hs._one_card_per_task(NOON) == ["w:r:run_a", "w:r:run_b"]
+    assert [r["id"] for r in hs._rows("WHERE state='open' AND item_id='s:same'")] == ["w:r:run_c"]
+    assert hs._one_card_per_task(NOON) == []   # nothing left to write
