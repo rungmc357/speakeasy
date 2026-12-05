@@ -34,16 +34,17 @@ enum NowMacShots {
                 homeOnly.recorder = SilentRecorder()
                 let panel = VoicePanelController(model: voice)
                 MacNowPresentation.shared.enabled = true
-                MacNowPresentation.shared.homeFrontmost = false
+                // SPK-750: on a Home-capable server the call shows in the app's one window (bar, call
+                // view or app), never in a panel of its own.
+                var asked = 0
+                let savedHook = MacNowPresentation.shared.showCallSurface
+                MacNowPresentation.shared.showCallSurface = { asked += 1 }
                 panel.show()
-                precondition(panel.isVisible, "An open call must float away from Home")
-                MacNowPresentation.shared.homeFrontmost = true
-                panel.show()
-                precondition(!panel.isVisible, "The call bar must not cover Home")
-                MacNowPresentation.shared.homeFrontmost = false
+                precondition(!panel.window.isVisible && asked == 1, "An open call shows in the one window, not a second panel")
                 voice.state.connection = .ended(.complete)
                 panel.show()
-                precondition(!panel.isVisible, "A finished call must not leave a floating bar")
+                precondition(!panel.window.isVisible && asked == 1, "A finished call must not leave a floating bar")
+                MacNowPresentation.shared.showCallSurface = savedHook
                 voice.state.connection = .live
                 MacNowPresentation.shared.callStartedAt = Date().addingTimeInterval(-185)
                 for appearance in ["light", "dark"] {

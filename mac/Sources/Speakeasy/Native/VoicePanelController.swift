@@ -594,6 +594,8 @@ final class VoicePanelController {
     }
 
     private func resize(animated: Bool) {
+        // SPK-750: on a Home-capable server this panel never shows; don't measure it on every word.
+        if oneWindow && !panel.isVisible { return }
         let compact = MacNowPresentation.shared.enabled && model.state.connection.isOpen && !model.state.workOnly
         let width = compact ? CGFloat(MacNowLayout.callBarSize.width) : model.displayWidth
         // Lay the measurer out at the first answer, then ask again: content hosted inside the
