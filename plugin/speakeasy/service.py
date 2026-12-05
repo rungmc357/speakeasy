@@ -1236,6 +1236,11 @@ class VoiceService(SecureInputMixin):
             history = self.pause_history(source)
             resume = P.resume_block(interaction_tasks(self.store, source, names.assistant_name), names)
             with source.lock:
+                wake_lines = list(source.wake_lines) if source.wake_held else []
+            if wake_lines:
+                # Reopened from Standby to say something (SPK-729): say it first, not "wait for them".
+                resume = P.wake_block(wake_lines, names) + "\n\n" + resume
+            with source.lock:
                 # A call started from listening mode keeps its room across Pause/Resume; one paused
                 # for listening mode comes back with what was just heard added.
                 room = _merge_rooms(source.room, heard) if heard else source.room
@@ -1286,7 +1291,8 @@ class VoiceService(SecureInputMixin):
                 if not key:
                     raise ServiceError(409, f"voice.provider is openai but {OPENAI_KEY_NAME} is not set in this Hermes profile")
                 from .openai_live import negotiate, start_session
-                result = start_session(self._openai_negotiate or negotiate, key, instructions, voice, sdp, seed)
+                result = start_session(self._openai_negotiate or negotiate, key, instructions, voice, sdp, seed,
+                                       standby_s=s["voice"].get("standby_seconds", 0))
                 live_id = (result.get("session") or {}).get("id")
                 answer = (result.get("transport") or {}).get("sdp")
         except ServiceError:
@@ -1805,6 +1811,9 @@ class VoiceService(SecureInputMixin):
             source.pause_reason = None
             # A held drop (call_drop) resumed by the app: the same call goes on in a new voice session.
             drop_held, source.drop_held = source.drop_held, False
+            # A Standby wake (SPK-729) reconnects through the same hold but isn't a drop: it never
+            # uses up one of the call's automatic reconnects.
+            woke, source.wake_held = source.wake_held, False
             dropped_at, drop_count = source.dropped_at, source.drop_count
             runs = dict(source.runs)
             # Listening mode's room text moves to the resumed call; the paused one no longer holds it.
@@ -1819,8 +1828,11 @@ class VoiceService(SecureInputMixin):
         interaction.resumed_from = source.interaction_id
         interaction.revision = source.revision
         interaction.latest_delegation_id = source.latest_delegation_id
-        interaction.drop_count = drop_count + (1 if drop_held else 0)
-        if drop_held:
+        interaction.drop_count = drop_count + (1 if drop_held and not woke else 0)
+        if drop_held and woke:
+            logger.info("speakeasy: call.standby_wake id=%s resumed=true gap_ms=%d as=%s", source.interaction_id,
+                        int((time.time() - (dropped_at or time.time())) * 1000), interaction.interaction_id)
+        elif drop_held:
             gap = int((time.time() - (dropped_at or time.time())) * 1000)
             logger.info("speakeasy: call.drop id=%s reason=provider resumed=true gap_ms=%d as=%s resumes=%d",
                         source.interaction_id, gap, interaction.interaction_id, interaction.drop_count)
