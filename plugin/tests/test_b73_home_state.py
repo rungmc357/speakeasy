@@ -607,3 +607,41 @@ def test_existing_duplicate_cards_of_one_task_collapse_to_the_newest(service, fr
     assert hs._one_card_per_task(NOON) == ["w:r:run_a", "w:r:run_b"]
     assert [r["id"] for r in hs._rows("WHERE state='open' AND item_id='s:same'")] == ["w:r:run_c"]
     assert hs._one_card_per_task(NOON) == []   # nothing left to write
+
+
+def test_the_card_that_replaced_others_carries_their_results_for_its_sheet(service, frozen):
+    # SPK-749: the first card was replaced by a follow-up; its sheet still shows the first result.
+    task(service.store, "logo", "completed", session="s_logo", request="Draw three logo ideas for the bakery",
+         result={"headline": "Three logo ideas", "views": [{"kind": "mockups", "items": [{"image": 1}]}]},
+         settled=NOON - 120, created=NOON - 180)
+    _now(service)
+    frozen(NOON + 60)
+    task(service.store, "dark", "completed", session="s_logo", request="Make the second one darker",
+         result={"headline": "Darker version ready"}, settled=NOON + 50, created=NOON + 40)
+    (card,) = _now(service)["stack"]["items"]
+    assert card["run_id"] == "run_dark"
+    assert [e["run_id"] for e in card["earlier"]] == ["run_logo"]
+    assert card["earlier"][0]["card_id"] == "c:run_logo" and card["earlier"][0]["at"]
+
+
+def test_a_card_alone_in_its_task_has_no_earlier_results(service, frozen):
+    task(service.store, "patio", "completed", session="s_patio", request="Quote the patio",
+         result={"headline": "Quote is $4,200"}, settled=NOON - 60, created=NOON - 400)
+    (card,) = _now(service)["stack"]["items"]
+    assert "earlier" not in card
+
+
+def test_earlier_results_are_newest_first_capped_and_never_newer_than_the_card(service, frozen):
+    _now(service)
+    hs = service.home_state
+    with locked_db(service.store) as db:
+        for n in range(9):
+            at = NOON - 1000 + n * 100
+            db.execute("INSERT INTO home_stack (id, kind, run_id, item_id, card_id, title, line, source, added_at, at,"
+                       " state) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (f"w:r:run_{n}", "result", f"run_{n}", "s:same", f"c:run_{n}", "Explore", str(n), "{}", at, at,
+                        "open"))
+    hs._one_card_per_task(NOON)
+    (card,) = [i for i in hs.stack()["items"] if i["item_id"] == "s:same"]
+    assert card["run_id"] == "run_8"
+    assert [e["run_id"] for e in card["earlier"]] == [f"run_{n}" for n in (7, 6, 5, 4, 3, 2)]

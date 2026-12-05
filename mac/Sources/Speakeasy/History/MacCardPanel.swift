@@ -97,6 +97,15 @@ struct MacCardPanel: View {
         let full = info?.result?.full ?? info?.result?.spoken ?? item.runID.flatMap { now.demoFull[$0] }
         return CardPanelRules.shownAnswer(full: full, line: item.runID == nil ? item.line : "", title: item.title)
     }
+    /// SPK-749: the task's earlier results, from its Home stack card (on Home or on Work).
+    private var earlier: [HomeStackItem.Earlier] {
+        #if DEBUG
+        if let demo = MacEarlierResults.demo[item.id] { return demo }
+        #endif
+        guard let stack = now.home?.widgetStack() else { return [] }
+        let mine = (stack.items + stack.onWork).first { $0.itemID == item.id || ($0.runID != nil && $0.runID == item.runID) }
+        return (mine?.earlier ?? []).filter { $0.runID != item.runID }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -137,6 +146,11 @@ struct MacCardPanel: View {
                     } else if !loaded, item.runID != nil, now.demo == nil {
                         ProgressView().controlSize(.small).frame(maxWidth: .infinity)
                     }
+                    // SPK-749: what earlier jobs in this conversation brought back, now that a
+                    // follow-up's card replaced theirs on Home (SPK-730).
+                    if !earlier.isEmpty {
+                        MacEarlierResults(earlier: earlier, now: now)
+                    }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -176,6 +190,78 @@ struct MacCardPanel: View {
         MacSessionLanding.shared.arm(sid)
         close()
         store.open(sid)
+    }
+}
+
+/// SPK-749: "Earlier in this conversation": each earlier job's pictures and cards, newest first,
+/// with its title and time, under the current answer. Loaded per run, as the panel loads its own.
+struct MacEarlierResults: View {
+    let earlier: [HomeStackItem.Earlier]
+    @ObservedObject var now: MacNowModel
+    @Environment(\.cardStyle) private var look
+    #if DEBUG
+    /// Smoke checks: Home item id -> its earlier results (their cards come from `now.demoCards`).
+    @MainActor static var demo: [String: [HomeStackItem.Earlier]] = [:]
+    #endif
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Earlier in this conversation").font(.footnote.weight(.semibold)).foregroundStyle(look.secondary)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(earlier) { e in MacEarlierResult(earlier: e, now: now) }
+        }
+        .padding(.top, 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("mac-panel-earlier")
+    }
+}
+
+private struct MacEarlierResult: View {
+    let earlier: HomeStackItem.Earlier
+    @ObservedObject var now: MacNowModel
+    @State private var info: WorkInfo?
+    @State private var failed = false
+    @Environment(\.cardStyle) private var look
+
+    private var cards: [ViewCard] {
+        let views = info?.views ?? now.demoCards[earlier.runID].map { [$0] } ?? []
+        return views.filter { $0.kind != "question" }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(AgentMarkdown.attributed(earlier.title)).font(.subheadline.weight(.medium)).foregroundStyle(look.ink)
+                    .lineLimit(2)
+                Spacer(minLength: 6)
+                if let when = EarlierResultTime.text(earlier.at) {
+                    Text(when).font(.footnote).foregroundStyle(look.faint).lineLimit(1).fixedSize()
+                }
+            }
+            if let info, !info.images.isEmpty {
+                PictureGallery(images: info.images, identity: earlier.runID) { number in
+                    try? await now.api()?.image(runID: earlier.runID, index: number)
+                }
+            }
+            ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
+                // The card draws its own surface (a second `.cardSurface` boxed it twice).
+                ViewCardView(card).modifier(CardCopyMenu(card: card))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("mac-panel-earlier-card-\(card.kind)")
+            }
+            if failed {
+                Button("Couldn't load this one. Try again") { Task { await load() } }.buttonStyle(.link)
+            }
+        }
+        .task(id: earlier.runID) { await load() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("mac-panel-earlier-\(earlier.runID)")
+    }
+
+    private func load() async {
+        guard now.demo == nil, info == nil, let api = now.api() else { return }
+        failed = false
+        do { info = try await api.work(runID: earlier.runID) } catch { failed = true }
     }
 }
 
