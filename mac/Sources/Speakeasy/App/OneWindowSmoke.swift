@@ -82,7 +82,7 @@ final class OneWindowSmoke {
         // 1. A call starts with no window open: the bar.
         delegate.wireNow(true)
         MacNowModel.shared.demo = MacDemoNow.home()
-        film?.caption = "A call starts: the call bar"
+        film?.caption = "A call starts"
         delegate.native.showPreview(Self.liveCall(), workExpanded: false)
         await settle(1.4)
         var windows = Self.contentWindows()
@@ -97,7 +97,7 @@ final class OneWindowSmoke {
         snapshot("1-bar")
 
         // 2. The bar's Expand button: the same window grows into the call view, out of the bar.
-        film?.caption = "Expand: the bar grows into the call view"
+        film?.caption = "Click Expand on the call bar"
         guard let expand = find("mac-now-call-expand", in: bar) else { check(false, "the bar has Expand"); return finish() }
         check(press(expand), "the bar's Expand handles a press")
         await settle(1.4)
@@ -116,7 +116,7 @@ final class OneWindowSmoke {
         snapshot("2-call-view")
 
         // 3. The call view's Open Speakeasy: the same window grows into the full app.
-        film?.caption = "Open Speakeasy: the same window grows into the app"
+        film?.caption = "Click Open Speakeasy"
         if let call, let open = find("mac-call-open-home", in: call) { check(press(open), "Open Speakeasy handles a press") }
         else { check(false, "the call view has Open Speakeasy") }
         await settle(1.6)
@@ -137,7 +137,7 @@ final class OneWindowSmoke {
         snapshot("3-app-with-call")
 
         // 4. View › Collapse to Call Bar: back to the bar's own spot.
-        film?.caption = "Collapse to Call Bar: back to where the bar was"
+        film?.caption = "View › Collapse to Call Bar"
         performMainMenu("Collapse to Call Bar")
         await settle(1.4)
         windows = Self.contentWindows()
@@ -150,7 +150,7 @@ final class OneWindowSmoke {
         check(callOpen, "collapsed: the call goes on")
 
         // 5. View › Expand Call twice: call view, then the app; still one window.
-        film?.caption = "Expand Call, twice: call view, then the app"
+        film?.caption = "View › Expand Call, twice"
         performMainMenu("Expand Call")
         await settle(1.2)
         performMainMenu("Expand to Speakeasy")
@@ -160,7 +160,7 @@ final class OneWindowSmoke {
               "View › Expand Call twice: the same window is the app (\(describe(windows)))")
 
         // 6. The close button during a call: the call carries on as the bar.
-        film?.caption = "Close the window mid-call: the call carries on as the bar"
+        film?.caption = "Close the window during the call"
         windows.first?.performClose(nil)
         await settle(1.4)
         windows = Self.contentWindows()
@@ -169,14 +169,14 @@ final class OneWindowSmoke {
         check(callOpen, "closed mid-call: the call goes on")
 
         // 7. Hang up from the bar: nothing left on screen.
-        film?.caption = "Hang up from the bar"
+        film?.caption = "Hang up"
         end()
         await settle(1.0)
         windows = Self.contentWindows()
         check(windows.isEmpty, "hung up from the bar: the bar goes away (\(describe(windows)))")
 
         // 8. The app with no call, then a call from it: the same window, the call docked in it.
-        film?.caption = "The app, then a call started in it"
+        film?.caption = "Open Speakeasy, then start a call in it"
         delegate.showHistory()
         await settle(1.4)
         windows = Self.contentWindows()
@@ -196,7 +196,7 @@ final class OneWindowSmoke {
         snapshot("4-call-started-in-app")
 
         // 9. Hang up from the app: the app stays, the dock goes.
-        film?.caption = "Hang up from the app: the app stays"
+        film?.caption = "Hang up"
         end()
         await settle(1.0)
         windows = Self.contentWindows()
@@ -204,14 +204,14 @@ final class OneWindowSmoke {
         if let w = windows.first { check(find("mac-call-dock-collapse", in: w) == nil, "hung up from the app: the dock is gone") }
 
         // 10. Hang up from the call view: nothing left on screen.
-        film?.caption = "Close the app; a new call starts as the bar, then expands"
+        film?.caption = "Close the app; a new call; Expand"
         windows.first?.performClose(nil)
         await settle(0.8)
         delegate.native.showPreview(Self.liveCall(), workExpanded: false)
         await settle(1.2)
         performMainMenu("Expand Call")
         await settle(1.2)
-        film?.caption = "Hang up from the call view"
+        film?.caption = "Hang up"
         end()
         await settle(1.0)
         windows = Self.contentWindows()
@@ -240,7 +240,7 @@ final class OneWindowSmoke {
 
     private func snapshot(_ name: String) {
         shot += 1
-        Film.desktop(to: "\(dir)/\(name).png", caption: nil)
+        Film.desktop(to: "\(dir)/\(name).png", caption: film?.caption)
     }
 
     // MARK: Menus and accessibility (as ChromeSmoke)
@@ -366,10 +366,11 @@ final class OneWindowSmoke {
                 NSGraphicsContext.restoreGraphicsState()
             }
             if let caption {
+                let title = ProcessInfo.processInfo.environment["SPEAKEASY_FILM_TITLE"].map { $0 + "  ·  " } ?? ""
                 let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15, weight: .semibold),
                                                             .foregroundColor: NSColor.white]
-                let text = NSAttributedString(string: caption, attributes: attrs)
-                let box = NSRect(x: 12, y: 10, width: text.size().width + 20, height: text.size().height + 10)
+                let text = NSAttributedString(string: title + caption, attributes: attrs)
+                let box = NSRect(x: 12, y: size.height - text.size().height - 22, width: text.size().width + 20, height: text.size().height + 10)
                 NSColor.black.withAlphaComponent(0.6).setFill()
                 NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
                 text.draw(at: NSPoint(x: box.minX + 10, y: box.minY + 5))
