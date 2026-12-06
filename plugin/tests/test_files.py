@@ -73,8 +73,27 @@ def made(service, mode):
     return {"chart": chart, "plan": plan}
 
 
+WARM_DEADLINE_S = 30   # a busy machine (the 12-way suite) can take well past FIRST_WAIT_S to scan
+
+
 def get(server, path, headers=None):
-    return http(server.base_url, "GET", path, token=server.token, headers=headers)
+    """A request; a Files list asks again while the first scan is still running, like the app does
+    (SPK-752: the 2.5 s first-scan window is a production reply budget, not a test guarantee)."""
+    deadline = time.monotonic() + WARM_DEADLINE_S
+    while True:
+        status, body = http(server.base_url, "GET", path, token=server.token, headers=headers)
+        if not (path.startswith("/voice/files") and status == 200 and isinstance(body, dict)
+                and body.get("loading") and time.monotonic() < deadline):
+            return status, body
+        time.sleep(0.05)
+
+
+def listed(service, query):
+    """service.files_list once the first scan is done (bounded), so a slow scan can't read as empty."""
+    assert service.files._first_scan(wait=WARM_DEADLINE_S), "first Files scan never finished"
+    body = service.files_list(query)
+    assert body["loading"] is False
+    return body
 
 
 def test_lists_each_file_once_newest_first_with_its_chat(server, made):
@@ -116,7 +135,7 @@ def test_a_file_from_a_home_job_points_at_home(service, made, monkeypatch):
     monkeypatch.setattr(service.home_chat, "started_runs", lambda: {"run_home"})
     monkeypatch.setattr(service.store, "keys_for_session",
                         lambda sid: [("k2", "run_later", "done"), ("k1", "run_home", "done")] if sid == "d1" else [])
-    rows = service.files_list({})["files"]
+    rows = listed(service, {})["files"]
     by_name = {r["name"]: r for r in rows}
     assert by_name["porch-paint-chart.png"]["home_run"] == "run_home"
     assert "home_run" not in by_name["garden-plan.pdf"]
@@ -203,6 +222,24 @@ def test_a_slow_first_scan_says_loading_instead_of_hanging(service, made, monkey
     service.files.ready.wait(5)
     later = service.files_list({})
     assert later["loading"] is False and len(later["files"]) == 2
+
+
+def test_a_list_slower_than_the_first_wait_still_shows_its_files(server, made, monkeypatch):
+    """SPK-752: on a busy machine the first scan outlasts FIRST_WAIT_S; the list says loading, and
+    asking again (as the app and these tests do) gets the rows instead of an empty list."""
+    real = F.FileIndex.refresh
+
+    def slow(self, *, force=False):
+        if force and not self.ready.is_set():
+            time.sleep(0.4)
+        return real(self, force=force)
+    monkeypatch.setattr(F.FileIndex, "refresh", slow)
+    monkeypatch.setattr(F, "FIRST_WAIT_S", 0.05)
+    status, first = http(server.base_url, "GET", "/voice/files", token=server.token)
+    assert status == 200 and first["loading"] is True and first["files"] == []
+    status, body = get(server, "/voice/files")
+    assert status == 200 and body["loading"] is False
+    assert [f["name"] for f in body["files"]] == ["porch-paint-chart.png", "garden-plan.pdf"]
 
 
 def test_status_advertises_files():
