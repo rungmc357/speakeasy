@@ -91,7 +91,7 @@ final class MacNowModel: ObservableObject {
         guard let api = api() else { return }
         do {
             let fresh = try await api.now()
-            home = fresh; failed = false; hidden = []; hiddenStack = []
+            home = fresh; failed = false; hidden = []
             prunePending()
             onQuestions(fresh.counts.needsYou)
         } catch {
@@ -132,8 +132,14 @@ final class MacNowModel: ObservableObject {
 
     // MARK: The widget stack (SPK-654)
 
-    /// Stack items dismissed here: hidden until the next fetch agrees.
-    @Published private(set) var hiddenStack: Set<String> = []
+    /// Stack items dismissed here (the x, or right-click Dismiss): the waiting one inside its Undo
+    /// window, and every one hidden until the server has it. A refresh never brings them back early.
+    @Published private(set) var dismissals = HomeDismissUndo<HomeStackItem>()
+    /// The Undo window, as on the iPhone (`NowStore.stackUndoSeconds`).
+    nonisolated(unsafe) static var stackUndoSeconds: Double = 5
+    private var stackUndoTask: Task<Void, Never>?
+    /// The dismissal waiting in its Undo window (Home shows "Moved to Work · Undo" under the stack).
+    var stackUndo: HomeStackItem? { dismissals.waiting }
     /// Each finished job's result card (the one Home's widget draws), by run.
     @Published private(set) var resultCards: [String: ViewCard] = [:]
     /// Screenshots: the result cards to draw, by run (no server).
@@ -146,7 +152,7 @@ final class MacNowModel: ObservableObject {
     /// what was dismissed here and what the current exchange already shows in place.
     var stackItems: [HomeStackItem] {
         guard let home, home.stream != nil else { return [] }
-        return home.widgetStack().items.filter { !hiddenStack.contains($0.id) && !($0.itemID.map(hidden.contains) ?? false) }
+        return home.widgetStack().items.filter { !dismissals.hidden.contains($0.id) && !($0.itemID.map(hidden.contains) ?? false) }
     }
 
     func loadResultCard(_ run: String) async {
@@ -159,11 +165,60 @@ final class MacNowModel: ObservableObject {
         }
     }
 
-    /// A widget's Dismiss (right-click): off Home's stack; it waits on Work until dealt with.
+    /// A widget's x (or right-click Dismiss), the iPhone's swipe-left: off Home's stack at once with
+    /// a local Undo; when the window closes it goes to the server (`from: home`) and then waits on
+    /// Work until dealt with. A second dismissal sends the first at once.
     func dismissStack(_ item: HomeStackItem) {
-        withAnimation { _ = hiddenStack.insert(item.id) }
-        guard demo == nil, let api = api() else { return }
-        Task { _ = try? await api.homeStackDismiss(item, from: .home); await refresh() }
+        stackUndoTask?.cancel()
+        var next = dismissals
+        let earlier = next.dismiss(item)
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.9)) { dismissals = next }
+        if let earlier { commitStackDismiss(earlier) }
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: HomeDismissUndo<HomeStackItem>.announcement(seconds: Self.stackUndoSeconds),
+                                        .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        let seconds = Self.stackUndoSeconds
+        stackUndoTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            var next = self.dismissals
+            guard let send = next.windowClosed(item.id) else { return }
+            withAnimation(.easeOut(duration: 0.2)) { self.dismissals = next }
+            self.commitStackDismiss(send)
+        }
+    }
+
+    /// Undo inside the window: the widget comes back where it was and the server never hears.
+    func undoStackDismiss() {
+        stackUndoTask?.cancel(); stackUndoTask = nil
+        var next = dismissals
+        guard next.undo() != nil else { return }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.9)) { dismissals = next }
+    }
+
+    #if DEBUG
+    /// Screenshots: forget this Home's demo dismissals (nothing was sent).
+    func resetDismissals() {
+        stackUndoTask?.cancel(); stackUndoTask = nil
+        dismissals = HomeDismissUndo()
+    }
+    #endif
+
+    /// The window closed (or another dismissal came): tell the server; on failure the widget comes
+    /// back, saying so. Screenshots send nothing and keep it off this Home.
+    private func commitStackDismiss(_ item: HomeStackItem) {
+        guard demo == nil else { return }
+        Task {
+            do {
+                guard let api = api() else { throw URLError(.notConnectedToInternet) }
+                _ = try await api.homeStackDismiss(item, from: .home)
+                await refresh()
+                dismissals.settled(item.id)
+            } catch {
+                withAnimation { dismissals.settled(item.id) }
+                responseError = "Couldn't dismiss that. Try again."
+            }
+        }
     }
 
     /// A card's Dismiss (its menu): off Home to Earlier. There is no Clear-all (b72).
@@ -217,13 +272,14 @@ struct MacNowColumn: View {
                                      onJump: { id in scroll(proxy, to: id, anchor: .center) },
                                      inStack: Set(stack.compactMap(\.itemID)))
                         // SPK-654: the widget stack under the thread, above the composer (as on the iPhone).
-                        if !stack.isEmpty {
+                        if !stack.isEmpty || now.stackUndo != nil {
                             MacHomeWidgetStack(items: stack, now: now, store: store, composer: composer)
                                 .padding(.top, 6)
                         }
                     } else {
                         ForEach(now.visible) { item in
-                            MacNowCard(item: item, now: now, selected: isOpen(item), focused: now.home?.call?.focus == item.id) {
+                            MacNowCard(item: item, now: now, selected: isOpen(item), focused: now.home?.call?.focus == item.id,
+                                       dismissible: true) {
                                 panel.present(item)
                             }
                         }
@@ -369,6 +425,9 @@ struct MacNowCard: View {
     var focused = false
     /// SPK-675: drawn inside its own panel: the whole-card click is off (the pills still answer).
     var inPanel = false
+    /// Home's own list (an older plugin, no stream): the hover x moves it to Earlier, as the
+    /// iPhone's swipe does. Off where a widget around it already carries one.
+    var dismissible = false
     let onOpen: () -> Void
 
     @Environment(\.cardStyle) private var look
@@ -404,6 +463,7 @@ struct MacNowCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityAction { if !inPanel { onOpen() } }
         .accessibilityIdentifier(inPanel ? "mac-panel-card" : "mac-now-\(item.id)")
+        .modifier(OptionalDismiss(on: dismissible && !inPanel, id: item.id, help: "Dismiss · moves it to Earlier") { now.dismiss(item) })
     }
 
     @ViewBuilder private func choices(_ q: NowQuestion) -> some View {

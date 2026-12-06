@@ -147,6 +147,7 @@ struct MacHomeWidgetStack: View {
                                 withAnimation(.spring(response: 0.38, dampingFraction: 0.9)) { promoted = item.id; open = false }
                             }
                             .contextMenu { menu(item) }
+                            .macDismissible(id: item.id, placement: .trailing) { now.dismissStack(item) }
                         }
                     }
                     .background(CardSurface(style: look))
@@ -166,6 +167,7 @@ struct MacHomeWidgetStack: View {
                 .accessibilityLabel(open ? "Show less" : "\(split.tucked.count) more waiting. Show all")
                 .accessibilityIdentifier("mac-home-stack-more")
             }
+            if now.stackUndo != nil { MacStackUndoRow(now: now) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mac-home-stack")
@@ -206,6 +208,9 @@ struct MacHomeWidget: View {
         }
         .task(id: run) { if let run { await now.loadResultCard(run) } }
         .accessibilityIdentifier("mac-home-widget-\(item.id)")
+        // The iPhone's swipe-left, as a hover x at the corner (same dismissal, same Undo). Outside
+        // the widget's identifier, which would otherwise mask the x's own.
+        .macDismissible(id: item.id) { now.dismissStack(item) }
     }
 
     private var widget: some View {

@@ -98,6 +98,12 @@ enum NowMacShots {
                                    size: NSSize(width: 520, height: 900), path: "\(dir)/home-widgets-open-\(appearance).png")
                     try await shot(MacHomeWidgetStackPreview(items: Array(now.stackItems.suffix(2)), now: now, store: homeOnly),
                                    size: NSSize(width: 520, height: 560), path: "\(dir)/home-widgets-email-\(appearance).png")
+                    // The Mac's x (the iPhone's swipe-to-dismiss), pressed through the real button.
+                    try await shot(MacHomeWidgetStackOpenPreview(now: now, store: homeOnly).environment(\.macDismissShown, true),
+                                   size: NSSize(width: 520, height: 900), path: "\(dir)/home-widgets-open-x-\(appearance).png")
+                    try await MacCardDismissCheck.run(now: now, store: homeOnly, voice: idleVoice, dir: dir, appearance: appearance)
+                    now.resetDismissals()
+                    precondition(now.stackItems.count == 4, "The demo stack must be whole again after the dismiss check")
                     now.demoCards = [:]
                     // SPK-654: before Hermes first answers, the quiet "Getting your Home" line.
                     try await shot(MacNowColumn(now: MacNowModel(), store: homeOnly, voice: idleVoice),
