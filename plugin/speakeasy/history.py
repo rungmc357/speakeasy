@@ -1708,6 +1708,17 @@ def _reply_entry(row: Any, at: float | None, *, with_tools: bool = False) -> dic
     return entry
 
 
+def _update_entry(row: Any, at: float | None) -> dict[str, Any]:
+    """A chat task's STATUS/DETAIL progress note as a visible update in its thread (``update``, which
+    every app already draws as a message and never folds into the work row). ``status`` keeps the
+    STATUS words alone for the live line."""
+    content = row["content"] or ""
+    status = _STATUS.search(_MACHINE_BLOCK.sub("", content))
+    return {"kind": "assistant", "id": f"m{row['id']}", "at": at, "text": redact_text(assistant_text(content)),
+            "update": True, "status_update": True,
+            "status": redact_text(status.group(1).strip()) if status else None}
+
+
 def build_entries(rows: list[Any], *, worker: bool = False) -> list[dict[str, Any]]:
     """*worker*: a Kanban worker's session, whose tracker updates (comments, status lines) are its
     words to the person and show as messages; anywhere else they stay steps of the work."""
@@ -1782,12 +1793,20 @@ def build_entries(rows: list[Any], *, worker: bool = False) -> list[dict[str, An
             continue
         if role == "assistant" and calls not in (None, "", "[]", "null"):
             shown = assistant_text(content)
-            if shown:
+            chat = not (worker or card_seen)
+            if shown and chat and not _STATUS.search(_MACHINE_BLOCK.sub("", content)):
+                # Talk beside a tool call with no STATUS line ("Now the patch."): a step of the work,
+                # never the work row's headline or a message of its own (Geo, 12-05: it only makes
+                # sense next to the step before it).
+                pending.append((preview_text(shown, 200), at, row["id"]))
+            elif shown:
                 if pending:
                     flush()
                     fold_pending()
                 flush()
-                entries.append(_reply_entry(row, at, with_tools=True))
+                # A STATUS/DETAIL progress note is the task's update to the person: it shows in the
+                # thread, in order, as its own line (Geo, 12-05), not folded away into the work row.
+                entries.append(_update_entry(row, at) if chat else _reply_entry(row, at, with_tools=True))
             try:
                 parsed = json.loads(calls)
             except ValueError:
@@ -1929,11 +1948,12 @@ def session_live(state_db: Path, session_id: str, entries: list[dict[str, Any]],
     line = live_status.deterministic({"items": items[-200:]}, now=now,
                                      started=float(started) if isinstance(started, (int, float)) else None)
     said = next((e for e in reversed(entries) if e.get("kind") in ("assistant", "user", "note")), None)
-    if (said and said.get("kind") == "assistant" and not said.get("update") and isinstance(said.get("at"), (int, float))
+    if (said and said.get("kind") == "assistant" and (not said.get("update") or said.get("status_update"))
+            and isinstance(said.get("at"), (int, float))
             and now - float(said["at"]) <= live_status.WINDOW_S and (not line or line.get("source") != "idle")):
         # What the worker just said it's doing ("Fixing the test.") beats "Running a command"; a
         # STATUS — DETAIL note gives its STATUS. Talk about a hiccup ("Using patch instead") never.
-        text = " ".join(_MD_MARKS.sub("", said.get("text") or "").split()).split(" — ", 1)[0]
+        text = " ".join(_MD_MARKS.sub("", said.get("status") or said.get("text") or "").split()).split(" — ", 1)[0]
         first = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
         mine = None if live_status.recovery_talk(first) else live_status._clean(first.rstrip("."), live_status.NOW_CHARS)
         if mine:

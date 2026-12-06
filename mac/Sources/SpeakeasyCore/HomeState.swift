@@ -158,6 +158,22 @@ public struct HomeStackItem: Equatable, Sendable, Identifiable {
     public var dismissedOnHomeAt: Date?
     /// Worked out by the app from an older plugin's Home items; dismissing it uses the old swipe route.
     public var derived = false
+    /// SPK-749: earlier results of the same task (newest first) whose own cards a follow-up replaced;
+    /// the card's full sheet still shows what they brought back. Empty from an older plugin.
+    public var earlier: [Earlier] = []
+
+    public struct Earlier: Equatable, Sendable, Identifiable {
+        public var runID: String
+        public var title: String
+        public var at: Date?
+        public var id: String { runID }
+        public init(runID: String, title: String, at: Date? = nil) { self.runID = runID; self.title = title; self.at = at }
+        init?(json: Any?) {
+            guard let o = json as? [String: Any], let run = nonEmpty(o["run_id"]) else { return nil }
+            self.init(runID: run, title: String((nonEmpty(o["title"]) ?? "Earlier result").prefix(120)),
+                      at: (o["at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) })
+        }
+    }
 
     public init(id: String, kind: Kind, needsYou: Bool? = nil, itemID: String? = nil, cardID: String? = nil,
                 resultID: String? = nil, title: String, line: String = "", source: Source, runID: String? = nil,
@@ -183,6 +199,22 @@ public struct HomeStackItem: Equatable, Sendable, Identifiable {
                   line: String((nonEmpty(o["line"]) ?? "").prefix(400)), source: source, runID: run,
                   addedAt: date("added_at"), at: date("at"), follows: nonEmpty(o["follows"]),
                   inCurrent: o["in_current"] as? Bool ?? false, dismissedOnHomeAt: date("dismissed_on_home_at"))
+        self.earlier = (o["earlier"] as? [Any] ?? []).compactMap(Earlier.init(json:))
+    }
+}
+
+/// SPK-749: when an earlier result in a card's sheet is from: "2:14 PM" today, "Yesterday, 2:14 PM",
+/// else "Dec 3, 2:14 PM".
+public enum EarlierResultTime {
+    public static func text(_ date: Date?, now: Date = Date(), calendar: Calendar = .current) -> String? {
+        guard let date else { return nil }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US"); f.timeZone = calendar.timeZone
+        f.dateFormat = "h:mm a"
+        let time = f.string(from: date)
+        if calendar.isDate(date, inSameDayAs: now) { return time }
+        if let y = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: y) { return "Yesterday, \(time)" }
+        f.dateFormat = "MMM d, h:mm a"
+        return f.string(from: date)
     }
 }
 

@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 RESET_AFTER_S = 20 * 60          # Home resets to clean after this long without a message (North Star: "about 20 minutes")
 RESULT_KEPT_S = 3 * 86400        # a result nobody dismissed or answered leaves the stack after this long
 STACK_MAX = 30                   # stack items served (the app shows two and tucks the rest)
+EARLIER_MAX = 6                  # earlier results of a card's task its full sheet can show (SPK-749)
 ON_WORK_MAX = 30
 RECS_MAX = 3                     # North Star: "Max three"
 UNFINISHED_S = 7 * 86400         # unfinished business older than this is no longer recommended
@@ -52,6 +53,11 @@ LINE_CHARS = 240
 DECISION, STOPPED, RESULT = "decision", "stopped", "result"
 _GROUP = {DECISION: "q", STOPPED: "s", RESULT: "r"}
 OPEN, DONE, SKIPPED, EXPIRED, GONE = "open", "done", "skipped", "expired", "gone"
+# One task, one result card: a later job's result in the same task (a follow-up such as "bump the
+# volume to 35%", a reply in its thread) replaces the task's earlier result card instead of stacking a
+# second card with the same title beside it. Not DONE: nothing was dealt with (an email draft it made
+# still counts as waiting), the card just moved on to the newer answer.
+REPLACED = "replaced"
 
 
 def _subject_key(subject: Any) -> str:
@@ -458,6 +464,26 @@ class HomeState:
                     # never hit and every build re-read state.db (most of Home's time on a busy Mac).
                     if any(row.get(k) != v for k, v in fresh.items()):
                         self._set(c["id"], **fresh)
+            self._one_card_per_task(now)
+
+    def _one_card_per_task(self, now: float) -> list[str]:
+        """Open result cards of the same task (``item_id``, Home's per-session item) collapse to the
+        newest one; the older ones are REPLACED. Writes only when there is something to collapse
+        (SPK-526), so a normal Home build stays read-only here. Returns the ids replaced."""
+        by_item: dict[str, list[dict[str, Any]]] = {}
+        for r in self._rows("WHERE state='open' AND kind=? AND item_id IS NOT NULL", (RESULT,)):
+            by_item.setdefault(str(r["item_id"]), []).append(r)
+        out: list[str] = []
+        for rows in by_item.values():
+            if len(rows) < 2:
+                continue
+            rows.sort(key=lambda r: (float(r["at"] or 0), float(r["added_at"] or 0), r["id"]))
+            for r in rows[:-1]:
+                self._set(r["id"], state=REPLACED, state_at=now)
+                out.append(r["id"])
+        if out:
+            self.invalidate()
+        return out
 
     def _still_open(self, run: dict[str, Any], now: float) -> bool:
         try:
@@ -514,9 +540,35 @@ class HomeState:
         on_home = sorted((r for r in rows if not r["home_dismissed_at"]), key=order)
         on_work = sorted((r for r in rows if r["home_dismissed_at"]), key=order)
         shaped = [self._shape(r, current_runs) for r in on_home[:STACK_MAX]]
+        worked = [self._shape(r, current_runs) for r in on_work[:ON_WORK_MAX]]
+        self._add_earlier(shaped + worked)
         return {"items": shaped,
                 "count": len(on_home),
-                "on_work": [self._shape(r, current_runs) for r in on_work[:ON_WORK_MAX]]}
+                "on_work": worked}
+
+    def _add_earlier(self, shaped: list[dict[str, Any]]) -> None:
+        """SPK-749: a result card carries its task's earlier results (``earlier``, newest first), so
+        its full sheet can still show what they brought back (pictures, cards) once a follow-up
+        replaced their own card (SPK-730). Only results that made a card (``substantive``) are on the
+        stack, so a plain-text reply never shows up here. Older than the card itself only."""
+        want = {str(s["item_id"]) for s in shaped if s["kind"] == RESULT and s.get("item_id")}
+        if not want:
+            return
+        marks = ",".join("?" * len(want))
+        by_item: dict[str, list[dict[str, Any]]] = {}
+        for r in self._rows(f"WHERE kind=? AND item_id IN ({marks}) AND run_id IS NOT NULL", (RESULT, *sorted(want))):
+            by_item.setdefault(str(r["item_id"]), []).append(r)
+        for s in shaped:
+            rows = by_item.get(str(s.get("item_id") or "")) if s["kind"] == RESULT else None
+            if not rows:
+                continue
+            mine = float(s.get("at") or s.get("added_at") or 0)
+            older = [r for r in rows if r["id"] != s["id"] and r["run_id"] != s.get("run_id")
+                     and float(r["at"] or r["added_at"] or 0) <= mine]
+            older.sort(key=lambda r: (float(r["at"] or r["added_at"] or 0), r["id"]), reverse=True)
+            if older:
+                s["earlier"] = [{"run_id": r["run_id"], "card_id": r["card_id"], "result_id": r["result_id"],
+                                 "title": r["title"], "at": r["at"] or r["added_at"]} for r in older[:EARLIER_MAX]]
 
     # -- dismiss and dealt-with ------------------------------------------------------------------
     def dismiss(self, sid: str, where: str) -> dict[str, Any]:

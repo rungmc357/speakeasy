@@ -17,6 +17,7 @@ enum CardPanelSmoke {
     static let session = "s_spk675_trip"
     static let run = "run_spk675_trip"
     static let item = "s:s_spk675_trip"
+    static let earlierRun = "run_spk749_cabins"
 
     private static func check(_ ok: Bool, _ what: String) {
         print((ok ? "PASS " : "FAIL ") + what)
@@ -80,6 +81,13 @@ enum CardPanelSmoke {
         let model = MacNowModel.shared
         model.demo = home(now: now)
         model.demoFull[run] = reply
+        // SPK-749: the trip's first job (the cabin shortlist) had its own card until this answer
+        // replaced it; the panel shows it under "Earlier in this conversation".
+        MacEarlierResults.demo[item] = [HomeStackItem.Earlier(runID: earlierRun, title: "Cabins by the lake",
+                                                              at: now.addingTimeInterval(-52 * 60))]
+        model.demoCards[earlierRun] = ViewCard(json: ["kind": "list", "title": "Cabins free next weekend",
+                                                      "items": [["text": "Pine Hollow cabin", "detail": "Sleeps 6 · dock · $210/night"],
+                                                                ["text": "Birch Point cottage", "detail": "Sleeps 5 · $185/night"]]], number: 1)
         MacHomeComposerModel.shared.demo = true
         c.show()
         c.window?.setContentSize(NSSize(width: 1000, height: 640))
@@ -123,7 +131,16 @@ enum CardPanelSmoke {
                     let text = AX.texts(in: sheet)
                     check(text.contains { $0.contains("Sunrise hike on the Ridge Loop") }, "\(look): the panel's answer has a later paragraph")
                     check(AX.find(["mac-panel-thread-handle"], in: sheet) != nil, "\(look): the panel has its handle into the conversation")
+                    check(AX.find(["mac-panel-earlier"], in: sheet) != nil, "\(look): the panel shows the task's earlier results")
+                    check(AX.find(["mac-panel-earlier-card-list"], in: sheet) != nil, "\(look): with the earlier job's card")
+                    check(text.contains { $0.contains("Earlier in this conversation") }, "\(look): the earlier section is named")
                     shot(sheet, "\(dir)/panel-\(look).png")
+                    if let earlier = AX.find(["mac-panel-earlier"], in: sheet), let scroll = sheet.contentView?.firstScroll {
+                        _ = earlier
+                        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)))
+                        await pause(0.4)
+                        shot(sheet, "\(dir)/panel-earlier-\(look).png")
+                    }
 
                     // 2. The handle opens the conversation at the reply's top.
                     if let handle = AX.find(["mac-panel-thread-handle"], in: sheet) { _ = AX.press(handle) }
@@ -164,6 +181,15 @@ enum CardPanelSmoke {
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
         print("shot \(path)")
+    }
+}
+
+extension NSView {
+    /// The first scroll view in this view's tree (the panel's), for scrolling a shot to its end.
+    var firstScroll: NSScrollView? {
+        if let s = self as? NSScrollView { return s }
+        for v in subviews { if let s = v.firstScroll { return s } }
+        return nil
     }
 }
 

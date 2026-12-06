@@ -81,6 +81,23 @@ final class HomeStateTests: XCTestCase {
         XCTAssertEqual(home.recommendationsOrFallback, recs)
     }
 
+    func testEarlierResultsOfTheTaskDecode() {
+        // SPK-749: the card that replaced earlier ones carries them for its sheet, newest first.
+        let item = HomeStackItem(json: ["id": "w:r:run_dark", "kind": "result", "title": "Darker version",
+                                        "earlier": [["run_id": "run_logo", "title": "Three logo ideas", "at": 1_700_000_000],
+                                                    ["title": "no run, skipped"]]])
+        XCTAssertEqual(item?.earlier.map(\.runID), ["run_logo"])
+        XCTAssertEqual(item?.earlier.first?.title, "Three logo ideas")
+        XCTAssertEqual(item?.earlier.first?.at, Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertEqual(HomeStackItem(json: ["id": "w:r:x", "kind": "result", "title": "Old plugin"])?.earlier, [])
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "America/New_York")!
+        let now = Date(timeIntervalSince1970: 1_700_000_000)   // Nov 14 2023, 5:13 PM ET
+        XCTAssertEqual(EarlierResultTime.text(now.addingTimeInterval(-3600), now: now, calendar: cal), "4:13 PM")
+        XCTAssertEqual(EarlierResultTime.text(now.addingTimeInterval(-86400), now: now, calendar: cal), "Yesterday, 5:13 PM")
+        XCTAssertEqual(EarlierResultTime.text(now.addingTimeInterval(-3 * 86400), now: now, calendar: cal), "Nov 11, 5:13 PM")
+        XCTAssertNil(EarlierResultTime.text(nil))
+    }
+
     func testFollowsAndUnknownKinds() {
         let item = HomeStackItem(json: ["id": "w:r:run_b", "kind": "result", "title": "Reply job", "follows": "w:r:run_a",
                                         "source": ["kind": "job", "run_id": "run_b"]])
