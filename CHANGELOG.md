@@ -4,6 +4,25 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 108 · one card per task on Home, earlier results kept in the card, a single Mac window from call bar to app
+iPhone build 108, plugin 0.3.70 and Mac app 0.3.32.
+
+### You'll notice
+- **On the Mac, the call bar, the call view and the app are one window.** Starting a call grows the bar into the call view and the full app in place, the call docks at the bottom of the app, and ending it shrinks the window back to the bar's spot. There is no separate floating call window anymore.
+- **On the Mac, each Home card has a small x when you hover over it.** Clicking it dismisses the card the way a swipe does on the iPhone: it moves to Work at once, with "Moved to Work · Undo" for a few seconds. Right-click Dismiss gets the same Undo, and the x works from the keyboard and VoiceOver.
+- **Opening a card shows what the same conversation brought back earlier** (iPhone and Mac). Under the answer, "Earlier in this conversation" lists up to six earlier results, newest first, with their pictures and cards.
+- **Status updates appear in a conversation in the order they happened,** as updates, instead of a stray aside becoming the headline of the work row.
+
+### Fixed
+- **A follow-up in the same task no longer adds a second card on Home.** The newest result replaces the earlier card, and a waiting draft still counts as needing you.
+
+### Under the hood
+- Handing a spoken request to your agent is quicker: the routing decision now starts while Speakeasy waits to hear whether you're still talking.
+- The iPhone swipe tests from a card into its conversation now measure the Duo's closed screen against the panel and give the largest text size enough room to scroll.
+
+### Removed
+- The separate floating call window on the Mac; the call now lives in the app's own window.
+
 ## Build 107 · a smoother swipe from a card into its conversation; replies to a scheduled job show only your words
 iPhone build 107 and plugin 0.3.69. The Mac app stays at 0.3.31.
 
