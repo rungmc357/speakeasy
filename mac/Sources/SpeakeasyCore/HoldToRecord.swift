@@ -71,7 +71,7 @@ public struct HoldToRecord: Equatable, Sendable {
     public mutating func release(at now: Date = Date()) -> Action {
         guard let started = since else { return .ignore(nil) }
         since = nil
-        return now.timeIntervalSince(started) < Self.minimumHold ? .discard : .send
+        return now.timeIntervalSince(started) + 0.000_1 < Self.minimumHold ? .discard : .send   // dates aren't exact
     }
 
     /// The recording ended some other way (a call started, the mic failed, the app quit): forget it.

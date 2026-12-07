@@ -321,7 +321,7 @@ private struct ShortcutSettings: View {
                 }
                 if let problem = app.voiceMessageShortcutProblem, voice != nil { Text(problem).foregroundStyle(.orange) }
             } footer: {
-                Text("Works from any app, with the window open or closed. Hold the keys while you talk; let go and the voice message goes to Home. A quick tap sends nothing. Not during a call.")
+                Text("Works from any app, window open or closed. Hold it while you talk; let go and it goes to Home. Not during a call.")
             }
             Section {
                 LabeledContent("Mute or unmute") {
@@ -1445,6 +1445,27 @@ enum CallLimitsSnapshot {
             return
         }
         if ProcessInfo.processInfo.environment["SETTINGS_SHOT"] == "approvals" { ApprovalSettingsSnapshot.run(dir: dir); return }
+        if ProcessInfo.processInfo.environment["SETTINGS_SHOT"] == "shortcuts" {   // SPK-764: the hold-to-record row
+            if let look = ProcessInfo.processInfo.environment["HISTORY_APPEARANCE"] {
+                NSApp.appearance = NSAppearance(named: look == "light" ? .aqua : .darkAqua)
+            }
+            let host = NSHostingController(rootView: ShortcutSettings().environmentObject(AppModel.shared)
+                .frame(width: 560, height: 640))
+            let window = NSWindow(contentViewController: host)
+            window.setContentSize(NSSize(width: 560, height: 640))
+            window.makeKeyAndOrderFront(nil)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    let look = ProcessInfo.processInfo.environment["HISTORY_APPEARANCE"] ?? "light"
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/mac-settings-shortcuts-\(look).png"))
+                    print("snapshot mac-settings-shortcuts-\(look)")
+                }
+                exit(0)
+            }
+            return
+        }
         if ProcessInfo.processInfo.environment["SETTINGS_SHOT"] == "jobs" {
             if let look = ProcessInfo.processInfo.environment["HISTORY_APPEARANCE"] {
                 NSApp.appearance = NSAppearance(named: look == "light" ? .aqua : .darkAqua)
