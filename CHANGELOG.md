@@ -4,6 +4,24 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 109 · full-size touch targets and a working Back on the iPad
+iPhone build 109. The plugin stays at 0.3.70 and the Mac app at 0.3.32.
+
+### You'll notice
+- **On the iPad, Back from a schedule's page returns you to Scheduled,** and switching to another page from the side panel closes an open schedule instead of leaving it on top.
+
+### Fixed
+- **A one-line message on Home is now a full-size touch target** for long-press Copy (it was a little short of Apple's minimum).
+- **On the iPad, a schedule's More button is the same full-size round button as Back** in the top bar; it was smaller there than on the iPhone.
+- **On the iPad, the side panel's New chat and filter buttons and Work's rows are full-size touch targets.**
+
+### Under the hood
+- The iPad's release tests now check the iPad's own layout: iPhone-only checks skip on the iPad with a stated reason, the narrow-window check follows the layout the app ships, the held-list checks open the list the way a person does, and the tap-to-dismiss keyboard check taps empty Home rather than the edge of the composer.
+- The plugin's Files tests wait for the first scan to finish instead of a fixed short window, so a busy test machine no longer trips them.
+
+### Removed
+- Nothing this build.
+
 ## Build 108 · one card per task on Home, earlier results kept in the card, a single Mac window from call bar to app
 iPhone build 108, plugin 0.3.70 and Mac app 0.3.32.
 
