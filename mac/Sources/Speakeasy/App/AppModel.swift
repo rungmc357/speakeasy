@@ -38,6 +38,8 @@ enum Prefs {
     static let advertisedURL = "advertisedServerURL"
     /// Listening mode on/off shortcut (unset = none; empty = turned off). Stored like the others.
     static let listeningShortcut = "listeningShortcut"
+    /// Hold-to-record voice message to Home (SPK-764; unset = ⌃⌥V, empty = turned off).
+    static let voiceMessageShortcut = "voiceMessageShortcut"
     /// The one-time explainer was shown before listening mode was first turned on.
     static let listeningExplained = "listeningExplained"
     /// Past threads renamed on device by Apple Intelligence (Settings › General; off until turned on).
@@ -137,6 +139,7 @@ final class AppModel: ObservableObject {
     @Published var pauseShortcutProblem: String?
     @Published var screenShortcutProblem: String?
     @Published var listeningShortcutProblem: String?
+    @Published var voiceMessageShortcutProblem: String?
     /// Onboarding "Try it" and Settings ask the delegate to start a call.
     var startCall: () -> Void = {}
 
@@ -563,7 +566,7 @@ final class AppModel: ObservableObject {
     }
 
     func resetShortcuts() {
-        for key in [Prefs.muteShortcut, Prefs.pauseShortcut, Prefs.screenShortcut, Prefs.listeningShortcut] { UserDefaults.standard.removeObject(forKey: key) }
+        for key in [Prefs.muteShortcut, Prefs.pauseShortcut, Prefs.screenShortcut, Prefs.listeningShortcut, Prefs.voiceMessageShortcut] { UserDefaults.standard.removeObject(forKey: key) }
         setCallShortcut(.call)
         objectWillChange.send()
     }

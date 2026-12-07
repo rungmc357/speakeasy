@@ -5,10 +5,10 @@ import AppKit
 enum BrandGlyph {
     /// Menu-bar template image; `badge` adds a dot for "something finished while you were away";
     /// `listening` adds a ring at the bottom right while listening mode holds the mic.
-    static func menuBarImage(badge: Bool = false, listening: Bool = false, height: CGFloat = 16) -> NSImage {
+    static func menuBarImage(badge: Bool = false, listening: Bool = false, recording: Bool = false, height: CGFloat = 16) -> NSImage {
         let box = CGRect(x: 156, y: 86, width: 200, height: 338)   // the mark's bounds in its 512 design space
         let scale = height / box.height
-        let width = (box.width * scale).rounded(.up) + (badge || listening ? 6 : 0)
+        let width = (box.width * scale).rounded(.up) + (badge || listening || recording ? 6 : 0)
         let image = NSImage(size: NSSize(width: width, height: height), flipped: true) { _ in
             let t = NSAffineTransform()
             t.scale(by: scale)
@@ -20,7 +20,9 @@ enum BrandGlyph {
             if badge {
                 NSBezierPath(ovalIn: NSRect(x: width - 5, y: 0, width: 5, height: 5)).fill()
             }
-            if listening {
+            if recording {   // SPK-764: the hold-to-record shortcut has the mic on (a solid dot, low)
+                NSBezierPath(ovalIn: NSRect(x: width - 5.5, y: height - 6, width: 5, height: 5)).fill()
+            } else if listening {
                 let ring = NSBezierPath(ovalIn: NSRect(x: width - 5.5, y: height - 6, width: 5, height: 5))
                 ring.lineWidth = 1.4
                 NSColor.black.setStroke()
@@ -29,7 +31,8 @@ enum BrandGlyph {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = ["Speakeasy", badge ? "work finished" : nil, listening ? "listening mode on" : nil]
+        image.accessibilityDescription = ["Speakeasy", badge ? "work finished" : nil, listening ? "listening mode on" : nil,
+                                            recording ? "recording a voice message" : nil]
             .compactMap { $0 }.joined(separator: ", ")
         return image
     }

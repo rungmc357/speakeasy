@@ -66,6 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Listening mode on/off shortcut: registered whenever one is set (off until the user sets it).
     private var listenHotKey: GlobalHotKey?
     private var listenShortcut: KeyShortcut?
+    /// SPK-764: hold to record a voice message to Home, let go to send. Registered whenever one is set
+    /// (default ⌃⌥V); the press itself checks pairing, a call and Home's composer.
+    private var voiceHotKey: GlobalHotKey?
+    private var voiceShortcut: KeyShortcut?
+    private var voiceHold = HoldToRecord()
+    /// The message in flight came from the shortcut (its delivery gets a sound; the mic button's doesn't).
+    private var voiceSentByShortcut = false
     /// Listening mode is a beta: hidden everywhere until it's turned on in Settings › Beta.
     private var listeningBeta: Bool { UserDefaults.standard.bool(forKey: Prefs.listeningBeta) }
     private var lastListeningBeta: Bool?
@@ -201,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         resolveMuteShortcut()
         resolvePauseShortcut()
         resolveScreenShortcut()
+        resolveVoiceShortcut()
         configureClient()
         configureListening()
         configureStatusItem()
@@ -540,6 +548,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.resolvePauseShortcut()
             self.resolveScreenShortcut()
             self.resolveListenShortcut()
+            self.resolveVoiceShortcut()
             if self.active {  // swap live hotkeys without ending the call
                 self.unregisterMuteHotKey(); self.pauseHotKey = nil; self.screenHotKey = nil
                 if !self.native.isPaused { self.registerMuteHotKey() }
@@ -618,14 +627,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         now.onQuestions = { [weak self] n in
             guard let self, n != self.questionsWaiting else { return }
             self.questionsWaiting = n
-            self.statusItem?.button?.image = BrandGlyph.menuBarImage(badge: self.badgeOn || n > 0, listening: self.room?.isOn == true)
+            self.statusItem?.button?.image = BrandGlyph.menuBarImage(badge: self.badgeOn || n > 0, listening: self.room?.isOn == true,
+                                                                             recording: self.voiceHold.recording)
         }
         now.start()
     }
 
     private func setBadge(_ on: Bool) {
         badgeOn = on
-        statusItem?.button?.image = BrandGlyph.menuBarImage(badge: on || questionsWaiting > 0, listening: room?.isOn == true)
+        statusItem?.button?.image = BrandGlyph.menuBarImage(badge: on || questionsWaiting > 0, listening: room?.isOn == true,
+                                                             recording: voiceHold.recording)
     }
 
     // MARK: Pairing links
@@ -1163,6 +1174,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         app.listeningShortcutProblem = problem
         native.model.roomShortcutHint = listenShortcut.map { "\($0.display): turn listening mode on or off" } ?? ""
         updateMenu()
+    }
+
+    // MARK: Hold to send a voice message (SPK-764)
+
+    /// `defaults write <bundle id> voiceMessageShortcut "ctrl+opt+v"`; unset = ⌃⌥V, empty = off.
+    private func resolveVoiceShortcut() {
+        if voiceHold.recording { voiceShortcutReleased() }   // changing it mid-hold sends what was said
+        voiceHotKey = nil
+        voiceShortcut = nil
+        var problem: String?
+        if let shortcut = AppModel.storedShortcut(Prefs.voiceMessageShortcut, default: .defaultVoiceMessage) {
+            let others = [app.callShortcut, muteShortcut, pauseShortcut, screenShortcut, listenShortcut].compactMap { $0 }
+            if others.contains(shortcut) {
+                problem = "Voice message shortcut \(shortcut.display) is already another Speakeasy shortcut"
+            } else if GlobalHotKey.collidesWithSystemShortcut(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) {
+                problem = "Voice message shortcut \(shortcut.display) is used by a macOS system shortcut"
+            } else {
+                do {
+                    voiceHotKey = try GlobalHotKey(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers,
+                                                   display: shortcut.display,
+                                                   onRelease: { [weak self] in self?.voiceShortcutReleased() }) { [weak self] in
+                        self?.voiceShortcutPressed()
+                    }
+                    voiceShortcut = shortcut
+                } catch {
+                    problem = error.localizedDescription
+                }
+            }
+        }
+        app.voiceMessageShortcutProblem = problem
+        updateMenu()
+    }
+
+    private func voiceShortcutPressed() {
+        let composer = MacHomeComposerModel.shared
+        let blocker = HoldToRecordBlocker.check(
+            paired: app.isPaired,
+            voiceMessages: MacNowPresentation.shared.enabled && composer.voiceNotesSupported,
+            onCall: active || native.model.state.connection.isOpen,
+            busy: composer.recording || composer.sending)
+        switch voiceHold.press(blocker: blocker) {
+        case .start:
+            composer.voiceNoteDelivered = { [weak self] delivered in self?.voiceShortcutDelivered(delivered) }
+            composer.startVoiceMessage { [weak self] started in
+                guard let self else { return }
+                guard started else {
+                    // No mic (permission, or it failed), or you let go before macOS answered the prompt.
+                    if self.voiceHold.recording { self.voiceHold.reset(); NSSound.beep() }
+                    self.setBadge(self.badgeOn)
+                    return
+                }
+                NSSound(named: "Tink")?.play()
+            }
+            setBadge(badgeOn)
+        case .send, .discard:   // the release got lost; this press ends it
+            voiceShortcutFinished(send: true)
+        case .ignore(let reason):
+            if let reason {
+                NSLog("speakeasy voice message shortcut: %@", reason.text)
+                NSSound.beep()
+            }
+        }
+    }
+
+    private func voiceShortcutReleased() {
+        switch voiceHold.release() {
+        case .send: voiceShortcutFinished(send: true)
+        case .discard: voiceShortcutFinished(send: false)
+        case .start, .ignore: break
+        }
+    }
+
+    private func voiceShortcutFinished(send: Bool) {
+        let composer = MacHomeComposerModel.shared
+        setBadge(badgeOn)
+        guard composer.recordingSince != nil else {
+            composer.cancelRecording()   // still waiting on the mic prompt: nothing was recorded
+            return
+        }
+        if send {
+            voiceSentByShortcut = true
+            composer.finishRecording()
+            if composer.sending { NSSound(named: "Pop")?.play() }   // on its way to Home
+            else { voiceSentByShortcut = false; NSSound.beep() }      // nothing heard / not sent
+        } else {
+            composer.cancelRecording()   // a tap, not a message
+            NSSound.beep()
+        }
+    }
+
+    /// The shortcut's message didn't reach Hermes: the error sound (Home says why and offers Retry).
+    private func voiceShortcutDelivered(_ delivered: Bool) {
+        guard voiceSentByShortcut else { return }
+        voiceSentByShortcut = false
+        if !delivered { NSSound(named: "Basso")?.play() }
     }
 
     /// Shortcut labels the tour mentions (only the ones that are set).

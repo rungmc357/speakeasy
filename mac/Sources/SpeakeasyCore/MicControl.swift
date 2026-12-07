@@ -36,6 +36,9 @@ public struct KeyShortcut: Equatable, Sendable {
     /// Suggested listening mode shortcut: Control–Option–L. Off until the user sets one (Settings ›
     /// Shortcuts); Delete in the recorder picks this.
     public static let suggestedListening = KeyShortcut(keyCode: 0x25, modifiers: control | option, keyName: "L")
+    /// Default hold-to-record shortcut (SPK-764): Control–Option–V. Held = record a voice message,
+    /// released = send it to Home. Registered whenever Speakeasy is paired and not on a call.
+    public static let defaultVoiceMessage = KeyShortcut(keyCode: 0x09, modifiers: control | option, keyName: "V")
 
     /// ANSI virtual key codes (kVK_ANSI_*), cross-checked against Carbon in tests.
     public static let keyCodes: [String: UInt32] = [

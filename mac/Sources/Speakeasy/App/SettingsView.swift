@@ -293,6 +293,7 @@ private struct ShortcutSettings: View {
     private var mute: KeyShortcut? { AppModel.storedShortcut(Prefs.muteShortcut, default: .defaultMute) }
     private var pause: KeyShortcut? { AppModel.storedShortcut(Prefs.pauseShortcut, default: .defaultPause) }
     private var screen: KeyShortcut? { AppModel.storedShortcut(Prefs.screenShortcut, default: .defaultScreen) }
+    private var voice: KeyShortcut? { AppModel.storedShortcut(Prefs.voiceMessageShortcut, default: .defaultVoiceMessage) }
     /// No default: nil until the user sets one.
     private var listening: KeyShortcut? {
         guard let raw = UserDefaults.standard.string(forKey: Prefs.listeningShortcut),
@@ -304,16 +305,28 @@ private struct ShortcutSettings: View {
         Form {
             Section {
                 LabeledContent("Start or end a call") {
-                    ShortcutRecorder(shortcut: app.callShortcut, taken: [mute, pause, screen].compactMap { $0 }) { app.setCallShortcut($0) }
+                    ShortcutRecorder(shortcut: app.callShortcut, taken: [mute, pause, screen, voice].compactMap { $0 }) { app.setCallShortcut($0) }
                 }
                 if let problem = app.callShortcutProblem { Text(problem).foregroundStyle(.orange) }
             } footer: {
                 Text("Works from any app. Press it again to show the panel, or to end the call when the panel is showing.")
             }
             Section {
+                LabeledContent("Hold to send a voice message") {
+                    ShortcutRecorder(shortcut: voice, name: "Voice message", defaultShortcut: .defaultVoiceMessage,
+                                     taken: [app.callShortcut] + [mute, pause, screen, listening].compactMap { $0 },
+                                     onTurnOff: { app.setExtraShortcut(Prefs.voiceMessageShortcut, nil) }) {
+                        app.setExtraShortcut(Prefs.voiceMessageShortcut, $0)
+                    }
+                }
+                if let problem = app.voiceMessageShortcutProblem, voice != nil { Text(problem).foregroundStyle(.orange) }
+            } footer: {
+                Text("Works from any app, with the window open or closed. Hold the keys while you talk; let go and the voice message goes to Home. A quick tap sends nothing. Not during a call.")
+            }
+            Section {
                 LabeledContent("Mute or unmute") {
                     ShortcutRecorder(shortcut: mute, name: "Mute", defaultShortcut: .defaultMute,
-                                     taken: [app.callShortcut] + [pause, screen].compactMap { $0 },
+                                     taken: [app.callShortcut] + [pause, screen, voice].compactMap { $0 },
                                      onTurnOff: { app.setExtraShortcut(Prefs.muteShortcut, nil) }) {
                         app.setExtraShortcut(Prefs.muteShortcut, $0)
                     }
@@ -325,7 +338,7 @@ private struct ShortcutSettings: View {
             Section {
                 LabeledContent("Pause or resume") {
                     ShortcutRecorder(shortcut: pause, name: "Pause", defaultShortcut: .defaultPause,
-                                     taken: [app.callShortcut] + [mute, screen].compactMap { $0 },
+                                     taken: [app.callShortcut] + [mute, screen, voice].compactMap { $0 },
                                      onTurnOff: { app.setExtraShortcut(Prefs.pauseShortcut, nil) }) {
                         app.setExtraShortcut(Prefs.pauseShortcut, $0)
                     }
@@ -338,7 +351,7 @@ private struct ShortcutSettings: View {
                 Section {
                     LabeledContent("Listening mode on or off") {
                         ShortcutRecorder(shortcut: listening, name: "Listening", defaultShortcut: .suggestedListening,
-                                         taken: [app.callShortcut] + [mute, pause].compactMap { $0 },
+                                         taken: [app.callShortcut] + [mute, pause, voice].compactMap { $0 },
                                          onTurnOff: { app.setExtraShortcut(Prefs.listeningShortcut, nil) }) {
                             app.setExtraShortcut(Prefs.listeningShortcut, $0)
                         }
@@ -351,7 +364,7 @@ private struct ShortcutSettings: View {
             Section {
                 LabeledContent("Share screen or stop") {
                     ShortcutRecorder(shortcut: screen, name: "Screen", defaultShortcut: .defaultScreen,
-                                     taken: [app.callShortcut] + [mute, pause].compactMap { $0 },
+                                     taken: [app.callShortcut] + [mute, pause, voice].compactMap { $0 },
                                      onTurnOff: { app.setExtraShortcut(Prefs.screenShortcut, nil) }) {
                         app.setExtraShortcut(Prefs.screenShortcut, $0)
                     }

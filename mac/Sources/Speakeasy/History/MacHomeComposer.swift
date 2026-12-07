@@ -234,22 +234,29 @@ final class MacHomeComposerModel: ObservableObject {
         }
     }
 
-    func tapMic() {
-        guard voiceNotesSupported, !recording, !sending else { return }
+    func tapMic() { startVoiceMessage() }
+
+    /// The mic button and the hold-to-record shortcut (SPK-764): ask for the mic once, then record.
+    /// `started` says whether the mic really came on (false: no permission, or it failed to start).
+    func startVoiceMessage(_ started: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        guard voiceNotesSupported, !recording, !sending else { started(false); return }
         if !clipHeld { notice = nil }   // SPK-670: a kept voice message stays offered
         asking = true
         recorder.authorizeMic { [weak self] granted in
-            guard let self, self.asking else { return }
+            guard let self, self.asking else { started(false); return }   // let go before the prompt was answered
             self.asking = false
             guard granted else {
                 self.notice = "Speakeasy can't use the microphone. Turn it on in System Settings › Privacy & Security › Microphone."
+                started(false)
                 return
             }
             guard self.recorder.startClip(level: { [weak self] in self?.level = $0 }) else {
                 self.notice = "The microphone didn't start. Try again."
+                started(false)
                 return
             }
             self.recordingSince = Date()
+            started(true)
         }
     }
 
@@ -284,7 +291,10 @@ final class MacHomeComposerModel: ObservableObject {
         }
         VoiceClipStore.save(clip.id, audio: clip.audio,
                             meta: .init(duration: clip.duration, levels: VoiceClipStore.bars(clip.levels)))
-        now.addPending(id: clip.id, title: "Voice message")
+        // SPK-764: on a Home with a chat (home_chat) the recording goes into Home's conversation, like
+        // the iPhone's Home composer: the coordinator answers or starts a job. Older servers: a new job.
+        let chat = homeChat && !demo
+        if !chat { now.addPending(id: clip.id, title: "Voice message") }
         sentCount += 1
         if demo { return }
         sending = true
@@ -294,17 +304,22 @@ final class MacHomeComposerModel: ObservableObject {
             do {
                 guard let api = self.api() else { throw URLError(.notConnectedToInternet) }
                 let reply = try await api.sendVoiceNote(VoiceNoteRequest(
-                    target: .newJob, audio: clip.audio, mimeType: VoiceMemoAudio.mimeType, clientID: clip.id,
+                    target: chat ? .home : .newJob, audio: clip.audio, mimeType: VoiceMemoAudio.mimeType, clientID: clip.id,
                     duration: clip.duration))
-                self.now.pendingStarted(id: clip.id, runID: reply.runID, sessionID: reply.sessionID)
+                if !chat { self.now.pendingStarted(id: clip.id, runID: reply.runID, sessionID: reply.sessionID) }
+                self.voiceNoteDelivered?(true)
                 await self.now.refresh()
             } catch {
-                self.now.dropPending(clip.id)
+                if !chat { self.now.dropPending(clip.id) }
                 self.failedClip = clip
                 self.notice = "Your voice message didn't send. " + HistoryStore.message(error)
+                self.voiceNoteDelivered?(false)
             }
         }
     }
+
+    /// Told whether each voice message reached Hermes (the hold-to-record shortcut's sounds, SPK-764).
+    var voiceNoteDelivered: ((Bool) -> Void)?
 
     func retryVoiceNote() { if let clip = failedClip { sendVoiceNote(clip) } }
     func clearNotice() {
