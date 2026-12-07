@@ -27,7 +27,7 @@ imac iphone ipad vision pro watch airpods siri safari chrome discord telegram sl
 gmail outlook spotify youtube netflix plex github amazon uber lyft venice coingecko coinbase nasdaq
 bitcoin ethereum solana tesla nvidia microsoft meta instagram twitter tiktok reddit linkedin
 monday tuesday wednesday thursday friday saturday sunday january february march april may june
-july august september october november december gpt live jev typesafe openrouter wifi bluetooth
+july august september october november december gpt live jev typesafe openrouter wifi bluetooth email
 app apps jan feb mar apr jun jul aug sep sept oct nov dec mon tue tues wed thu thurs fri sat sun
 okay ok yeah yep nope hey hi hello thanks api url ssh usb pdf
 plugin plugins xcode testflight kanban
