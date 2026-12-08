@@ -142,6 +142,12 @@ def _is_number(token: str) -> bool:
     return bool(re.fullmatch(r"\d+(?:\.\d+)*", token))
 
 
+def _is_version(token: str) -> bool:
+    """A dotted version ("4.2", "10.1.3"): said before a naming word it names that build on either side
+    ("the Marlow 4.3 build"), since a version is never a count of things."""
+    return bool(re.fullmatch(r"\d+(?:\.\d+)+", token))
+
+
 def _plural(word: str) -> bool:
     return len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")) and word not in _FILLER
 
@@ -168,8 +174,8 @@ def keyed(text: str, task: bool = True) -> dict[str, set[str]]:
             family = _NAMING.get(prev)
             if family and task and i == 1 and prev in _ALSO_VERBS and _counts(after):
                 continue
-            if (family is None and task and word.isdigit() and len(word) >= 2 and after and after[0] in _NAMING
-                    and not _plural(after[1] if len(after) > 1 else "")):
+            if (family is None and ((task and word.isdigit() and len(word) >= 2) or _is_version(word))
+                    and after and after[0] in _NAMING and not _plural(after[1] if len(after) > 1 else "")):
                 family = _NAMING[after[0]]
             if family is None or not _is_number(word):
                 continue
@@ -208,6 +214,16 @@ def names_other_number(task_request: str, follow_up: str) -> bool:
             continue
         if any(n.isdigit() and len(n) == len(m) and 0 < abs(int(m) - int(n)) <= _NEAR for n in named):
             return True
+    # A bare version next to the task's ("what about 4.3?" on the 4.2 build's task): same major number, other
+    # minor. Money and amounts stay amounts ("$4.50", "4.5 hours").
+    versions = {n for n in named if _is_version(n)}
+    for i, m in enumerate(words):
+        prev = words[i - 1] if i else ""
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        if not _is_version(m) or m in named_after or prev in {"$", "€", "£", "#"} or nxt in _AMOUNT:
+            continue
+        if any(v.split(".")[0] == m.split(".")[0] and v != m for v in versions):
+            return True
     return False
 
 
@@ -216,6 +232,9 @@ def subject(text: str, recap_words: bool = True) -> set[str]:
     spelled after a naming word is a number ("build sixty-eight"); a spelled count stays a word."""
     out = set()
     for raw in _tokens(digits(text, named_only=True)):
+        if _is_version(raw.strip(".")):  # "4.2" is one version, never "4" and "2" (SPK-766: 4.3 isn't 4.2)
+            out.add(raw.strip("."))
+            continue
         for piece in re.split(r"[.-]", raw):
             if not piece:
                 continue
@@ -232,7 +251,7 @@ def subject(text: str, recap_words: bool = True) -> set[str]:
 
 
 def _numbers(words: set[str]) -> set[str]:
-    return {w for w in words if w.isdigit()}
+    return {w for w in words if w.isdigit() or _is_version(w)}
 
 
 def recap_ask(request: str) -> bool:
