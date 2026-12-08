@@ -19,8 +19,8 @@ enum PanelSmoke {
     static func run(config: AppConfig, snapshotDir: String?) {
         // SPEAKEASY_PANEL_SMOKE_ONLY=drop-anytime (or a list: look-at-this,ended) runs just those cases. An
         // unattended run leaves out `drag`: its press into selectable text can wait for a real mouse-up.
-        // A selection that can't run (empty, an unknown name, snapshots with no directory) fails here,
-        // before the panel opens, instead of falling through to the full run.
+        // A selection that can't run (empty, an unknown name, snapshots with no directory, a blank
+        // directory) fails here, before the panel opens, instead of falling through to the full run.
         let selected: [PanelSmokeSelection.Case]
         do {
             selected = try PanelSmokeSelection.resolve(
@@ -29,7 +29,6 @@ enum PanelSmoke {
             print("panel-smoke FAILED: \(error)")
             exit(1)
         }
-        let dir = PanelSmokeSelection.directory(snapshotDir)
         let client = NativeVoiceClient(config: config)
         retained = client
         // A remembered orb-mode preference (from a preview run) would fold every check below.
@@ -43,9 +42,9 @@ enum PanelSmoke {
                 case .transcriptScroll: await transcriptScroll(client)
                 case .drag: await drag(client)
                 case .ended: await endedPanel(client)
-                case .lookAtThis: await lookAtThis(client, dir: dir)
-                case .dropAnytime: await dropAnytime(client, dir: dir)
-                case .snapshots: if let dir { await snapshots(client, dir: dir) }
+                case .lookAtThis: await lookAtThis(client, dir: snapshotDir)
+                case .dropAnytime: await dropAnytime(client, dir: snapshotDir)
+                case .snapshots: if let dir = snapshotDir { await snapshots(client, dir: dir) }
                 }
             }
             client.model.slim = savedOrb

@@ -24,9 +24,13 @@ final class PanelSmokeSelectionTests: XCTestCase {
         XCTAssertEqual(try PanelSmokeSelection.resolve(only: nil, snapshotDir: "out"), regular + [.snapshots])
     }
 
-    func testUnsetSkipsSnapshotsWithBlankDirectory() throws {
-        for directory in ["", "  "] {
-            XCTAssertEqual(try PanelSmokeSelection.resolve(only: nil, snapshotDir: directory), regular)
+    /// main ran the whole harness and then failed on the first PNG aimed at `/`. Skipping the snapshots
+    /// instead would print "panel-smoke ok" with none written.
+    func testBlankDirectoryIsRejectedWhateverTheSelection() {
+        for directory in ["", "  ", " \n"] {
+            for only: String? in [nil, "drop-anytime", "look-at-this,ended", "snapshots", "drag,snapshots"] {
+                assertRejects(only, snapshotDir: directory, .blankSnapshotDirectory)
+            }
         }
     }
 
@@ -38,7 +42,7 @@ final class PanelSmokeSelectionTests: XCTestCase {
 
     /// main ran exactly this for `SPEAKEASY_PANEL_SMOKE_ONLY=drop-anytime`, with or without a snapshot directory.
     func testDropAnytimeAloneRunsOnlyTheDropCheck() throws {
-        for directory: String? in [nil, "", "out"] {
+        for directory: String? in [nil, "out"] {
             XCTAssertEqual(try PanelSmokeSelection.resolve(only: "drop-anytime", snapshotDir: directory), [.dropAnytime])
         }
     }
@@ -57,21 +61,9 @@ final class PanelSmokeSelectionTests: XCTestCase {
         assertRejects("drag,bogus", .unknownCases(["bogus"]))
     }
 
-    func testRemovedOverflowCaseIsRejected() {
-        assertRejects("overflow", .unknownCases(["overflow"]))
-    }
-
-    func testUnknownMessageListsKnownCases() {
-        let message = PanelSmokeSelection.ValidationError.unknownCases(["bogus"]).description
-        XCTAssertTrue(message.contains("bogus"))
-        for smokeCase in Case.allCases { XCTAssertTrue(message.contains(smokeCase.rawValue), smokeCase.rawValue) }
-    }
-
     func testExplicitSnapshotsRequiresDirectory() {
-        for directory: String? in [nil, "", "  \n"] {
-            assertRejects("snapshots", snapshotDir: directory, .snapshotsRequireDirectory)
-            assertRejects("drag,snapshots", snapshotDir: directory, .snapshotsRequireDirectory)
-        }
+        assertRejects("snapshots", .snapshotsRequireDirectory)
+        assertRejects("drag,snapshots", .snapshotsRequireDirectory)
     }
 
     func testSnapshotsWithDirectoryIsExecutable() throws {
@@ -92,11 +84,15 @@ final class PanelSmokeSelectionTests: XCTestCase {
         }
     }
 
-    func testBlankDirectoryIsNoDirectory() {
-        XCTAssertNil(PanelSmokeSelection.directory(nil))
-        XCTAssertNil(PanelSmokeSelection.directory(""))
-        XCTAssertNil(PanelSmokeSelection.directory(" \n"))
-        XCTAssertEqual(PanelSmokeSelection.directory("out"), "out")
+    /// What the person at the terminal reads after `panel-smoke FAILED: `.
+    func testEachRejectionSaysWhatToChange() {
+        typealias E = PanelSmokeSelection.ValidationError
+        XCTAssertEqual(E.emptySelection.description, "SPEAKEASY_PANEL_SMOKE_ONLY must select at least one case")
+        XCTAssertEqual(E.unknownCases(["bogus", "alpha"]).description,
+                       "Unknown panel-smoke cases: alpha, bogus (known: work-scroll, work-status, transcript-scroll, "
+                       + "drag, ended, look-at-this, drop-anytime, snapshots)")
+        XCTAssertEqual(E.snapshotsRequireDirectory.description, "The snapshots case requires --snapshot-dir DIR")
+        XCTAssertEqual(E.blankSnapshotDirectory.description, "--snapshot-dir is blank: give a directory or leave it out")
     }
 }
 #endif

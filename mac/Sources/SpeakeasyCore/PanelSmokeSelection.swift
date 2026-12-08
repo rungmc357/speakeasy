@@ -23,6 +23,7 @@ public enum PanelSmokeSelection {
         case emptySelection
         case unknownCases(Set<String>)
         case snapshotsRequireDirectory
+        case blankSnapshotDirectory
 
         public var description: String {
             switch self {
@@ -33,20 +34,21 @@ public enum PanelSmokeSelection {
                     + " (known: " + Case.allCases.map(\.rawValue).joined(separator: ", ") + ")"
             case .snapshotsRequireDirectory:
                 return "The snapshots case requires --snapshot-dir DIR"
+            case .blankSnapshotDirectory:
+                return "--snapshot-dir is blank: give a directory or leave it out"
             }
         }
     }
 
-    /// The snapshot directory, or nil when it's missing or blank (a blank one would write to `/`).
-    public static func directory(_ snapshotDir: String?) -> String? {
-        guard let snapshotDir, !snapshotDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return snapshotDir
-    }
-
     /// The cases to run, in run order. Unset runs everything (`snapshots` only with a directory);
     /// a comma-separated list runs just those, ignoring spaces and letter case around each name.
+    /// A blank directory is rejected whatever the selection: every case that takes one would aim its
+    /// PNGs at `/`, and skipping them quietly would report a pass with no snapshots written.
     public static func resolve(only: String?, snapshotDir: String?) throws -> [Case] {
-        let hasDirectory = directory(snapshotDir) != nil
+        if let snapshotDir, snapshotDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ValidationError.blankSnapshotDirectory
+        }
+        let hasDirectory = snapshotDir != nil
         guard let only else {
             return Case.allCases.filter { $0 != .snapshots || hasDirectory }
         }

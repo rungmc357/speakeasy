@@ -25,7 +25,7 @@ Needs Xcode 16 or later and macOS 14+.
     swift build && .build/debug/Speakeasy --panel-smoke  # renders the call panel, checks layout and clicks
     scripts/package-app.sh                               # builds dist/Speakeasy.app (ad-hoc signed)
 
-`SPEAKEASY_PANEL_SMOKE_ONLY=look-at-this,ended` runs just those panel-smoke cases (`drop-anytime` runs the drop check alone); an empty or unknown name fails before the panel opens. Leave out `drag` when nobody is at the Mac: it waits for a real mouse-up. The harness exists only in Debug builds.
+`SPEAKEASY_PANEL_SMOKE_ONLY=look-at-this,ended` runs just those panel-smoke cases (`drop-anytime` runs the drop check alone). The names, in run order: `work-scroll`, `work-status`, `transcript-scroll`, `drag`, `ended`, `look-at-this`, `drop-anytime`, `snapshots` (which needs `--snapshot-dir DIR`). An empty value, an unknown name or a blank `--snapshot-dir` fails before the panel opens. Leave out `drag` when nobody is at the Mac: it waits for a real mouse-up. The harness exists only in Debug builds.
 
 ## Before pushing
 
