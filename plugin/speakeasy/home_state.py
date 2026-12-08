@@ -79,7 +79,8 @@ def _clip(text: Any, limit: int) -> str:
 
 def approval_state(result_json: str | None) -> str | None:
     """A job's approval card from its saved result: "pending:<ref>" until Post or Cancel (``ref`` is
-    the start of the card's digest, as in its stack id), "settled" after either, None when it has none."""
+    the start of the card's digest, as in its stack id); after that "cancelled" when every approval
+    card it holds was cancelled, else "settled"; None when it has none."""
     try:
         result = json.loads(result_json) if result_json else {}
     except ValueError:
@@ -88,7 +89,10 @@ def approval_state(result_json: str | None) -> str | None:
     if card is not None:
         return "pending:" + str(card.get("sha256") or "")[:12]
     views = result.get("views") if isinstance(result, dict) else None
-    return "settled" if any(isinstance(v, dict) and v.get("kind") == "confirm" for v in views or []) else None
+    states = [v.get("state") for v in views or [] if isinstance(v, dict) and v.get("kind") == "confirm"]
+    if not states:
+        return None
+    return "cancelled" if all(s == "cancelled" for s in states) else "settled"
 
 
 # -- 1 + 2: the current exchange and the reset -----------------------------------------------------
@@ -396,6 +400,11 @@ class HomeState:
         except ValueError:
             return 0.0
 
+    def _cancelled(self, run_id: str | None) -> bool:
+        """SPK-357 (Nir, Dec 8: "after cancel job leaves home"): every approval card this job holds was
+        cancelled, so the job is not a result on the stack, on the live call it belongs to either."""
+        return bool(run_id) and self._run_state(run_id).get("approval") == "cancelled"
+
     def _looked(self, now: float) -> None:
         """F1 ordering: a real read of Home this long after the previous one is a new look; what was
         added since the last look ended is new. Kept in memory, written at most once a minute."""
@@ -444,6 +453,11 @@ class HomeState:
                     self._set(row["id"], state=DONE, state_at=now)   # F1: opened in full, so it leaves
                     row["state"] = DONE
                     continue
+                if row["state"] == OPEN and row["kind"] == RESULT and self._cancelled(row["run_id"]):
+                    # Post put its result here, the service asked again, and that card was cancelled.
+                    self._set(row["id"], state=DONE, state_at=now)
+                    row["state"] = DONE
+                    continue
                 if row["state"] != OPEN or row["id"] in seen:
                     continue
                 if row["kind"] == RESULT:
@@ -479,6 +493,10 @@ class HomeState:
                     if c["kind"] == RESULT and c["run_id"] and c["at"] \
                             and self._opened_at(c["run_id"]) >= float(c["at"]) - 1:
                         continue   # F1: already opened in full after it finished: nothing new to show
+                    if c["kind"] == RESULT and self._cancelled(c["run_id"]):
+                        # Still one of Home's cards (this call's answer, heard or not; a job in Home's
+                        # thread), but its approval was cancelled: it doesn't come back as a result.
+                        continue
                     follows = self._follows(c, known)
                     with self.store._lock, self.store._db:
                         self.store._db.execute(

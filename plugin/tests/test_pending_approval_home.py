@@ -107,24 +107,104 @@ def test_cancel_on_the_card_takes_it_off_home_and_nothing_comes_back(server, ser
     assert body["stack"]["items"] == [] and body["counts"]["finished_unread"] == 0
 
 
-def test_cancel_during_its_own_call_leaves_the_job_among_that_calls_answers(server, service, state):
-    """On the live call the job belongs to, SPK-376 keeps the call's own answers in the stack, heard or
-    not. A cancelled approval is one of them: the decision closes and nothing waits on you, and the job
-    stays listed as that call's result (SPK-376's rule, left as it is)."""
-    store = service.store
-    call = live_call(service, started=time.time() - 600)
-    view = _filed(store, "k_oncall", "File 5 bugs on Linear")
-    on_call(call, "d_k_oncall", "k_oncall")
-    _voice_offers(call, store, "d_k_oncall")
+def _on_the_stack(body):
+    """Every job Home's stack serves, on Home or put off to Work."""
+    return [s.get("run_id") for s in body["stack"]["items"] + body["stack"]["on_work"]]
+
+
+def _offered_on_a_call(service, key, *, also_heard=None):
+    """A live call whose job ``key`` ended with an approval card the voice offered. ``also_heard``: a
+    second job of the same call whose plain answer the voice read out (SPK-376 keeps it on the stack)."""
+    store, now = service.store, time.time()
+    call = live_call(service, started=now - 600)
+    view = _filed(store, key, "File 5 bugs on Linear", settled=now - 30)
+    on_call(call, "d_" + key, key)
+    _voice_offers(call, store, "d_" + key)
+    if also_heard:
+        task(store, also_heard, "completed", session="s_" + also_heard, request="When is low tide at the cove",
+             interaction="vi_call", settled=now - 120, created=now - 200,
+             result={"spoken": "Low tide is at 4:10.", "headline": "Low tide 4:10 PM at the cove."})
+        on_call(call, "d_" + also_heard, also_heard)
+        with call.lock:
+            call.spoken_tasks["d_" + also_heard] = now - 115
+        store.mark_seen(also_heard)
+    return call, view
+
+
+def test_cancel_during_its_own_call_takes_the_job_off_homes_stack(server, service, state):
+    """Nir, Dec 8: "after cancel job leaves home", on the live call the job belongs to as well. Before,
+    that one case kept the cancelled job in the stack as a plain result of the call (SPK-376's rule for a
+    call's own answers)."""
+    call, view = _offered_on_a_call(service, "k_oncall")
     [decision] = _decisions(_home(service))
     status, reply = post(server, "/voice/work/run_k_oncall/card-action",
                          {"view": 0, "action": "cancel", "value": view["sha256"]})
     assert status == 200 and reply["message"] == "Cancelled."
     body = _home(service)
     assert service.home_state.row(decision["id"])["state"] == "done"
-    assert not _card(body, "run_k_oncall").get("needs_you") and body["counts"]["needs_you"] == 0
-    assert [(s["kind"], s["needs_you"], s.get("follows")) for s in body["stack"]["items"]] == \
-        [("result", False, decision["id"])]
+    assert "run_k_oncall" not in _on_the_stack(body) and body["stack"]["count"] == 0
+    assert body["counts"]["needs_you"] == 0 and body["counts"]["finished_unread"] == 0
+    assert "run_k_oncall" not in _on_the_stack(_home(service))   # and it doesn't come back on the next read
+    call.status, call.call_closed = "closed", True               # nor once the call has ended
+    with service.lock:
+        service.interactions.pop("vi_call", None)
+    assert "run_k_oncall" not in _on_the_stack(_home(service))
+
+
+def test_cancel_during_a_call_leaves_the_calls_other_answers_on_the_stack(server, service, state):
+    """SPK-376 is unchanged for everything else: an answer of the same call the voice read out stays in
+    the stack, before and after the Cancel."""
+    _, view = _offered_on_a_call(service, "k_oncall", also_heard="k_tide")
+    assert sorted(_on_the_stack(_home(service))) == ["run_k_oncall", "run_k_tide"]
+    status, _ = post(server, "/voice/work/run_k_oncall/card-action",
+                     {"view": 0, "action": "cancel", "value": view["sha256"]})
+    assert status == 200
+    for body in (_home(service), _home(service)):
+        assert _card(body, "run_k_tide")["kind"] == "seen_answer"   # heard, and still listed (SPK-376)
+        assert [(s["kind"], s["needs_you"], s["run_id"]) for s in body["stack"]["items"]] == \
+            [("result", False, "run_k_tide")]
+
+
+def test_a_spoken_no_during_its_own_call_takes_the_job_off_homes_stack(service, state):
+    call, view = _offered_on_a_call(service, "k_spoken")
+    with call.lock:
+        call.runs["d_k_spoken"].run_id, call.status = "run_k_spoken", "listening"
+    assert _on_the_stack(_home(service)) == ["run_k_spoken"]
+    # What confirm_voice.answer does with a spoken "no" to the preview it just read out.
+    reply = A.decide(service, "run_k_spoken", 0, view["sha256"], "cancel", source="voice", interaction=call)
+    assert reply["message"] == "Cancelled."
+    assert _on_the_stack(_home(service)) == []
+
+
+def test_cancel_on_a_job_homes_chat_started_takes_it_off_the_stack(server, service, state, monkeypatch):
+    """A job a Home message started keeps its card in Home's thread, read or not. Cancelled, it is not a
+    result on the stack."""
+    view = _filed(service.store, "k_chat", "Post the release notes", interaction="vi_typed")
+    monkeypatch.setattr(service.home_chat, "started_runs", lambda: {"run_k_chat"})
+    assert _on_the_stack(_home(service)) == ["run_k_chat"]
+    status, _ = post(server, "/voice/work/run_k_chat/card-action",
+                     {"view": 0, "action": "cancel", "value": view["sha256"]})
+    assert status == 200
+    body = _home(service)
+    assert _card(body, "run_k_chat")["line"] == "Cancelled."   # its card in the thread says so
+    assert _on_the_stack(body) == []
+
+
+def test_cancel_after_the_service_asked_again_takes_the_posted_result_off_too(server, service, state):
+    """Post, then the service asks again with new terms, then Cancel: the result row that Post put on the
+    stack leaves with the cancelled card."""
+    store = service.store
+    view = _filed(store, "k_again", "File 5 bugs on Linear", interaction="vi_typed")
+    _home(service)
+    C.claim(store, "run_k_again", 0, view["sha256"], "approve", source="tap")
+    assert [(s["kind"], s["run_id"]) for s in _home(service)["stack"]["items"]] == [("result", "run_k_again")]
+    again = _approval("File 5 bugs on Linear", "Bug: the approval card is missing. Two labels changed.")
+    A._update(service, "run_k_again", 0, view["sha256"], again)
+    assert [s["run_id"] for s in _decisions(_home(service))] == ["run_k_again"]
+    status, _ = post(server, "/voice/work/run_k_again/card-action",
+                     {"view": 0, "action": "cancel", "value": again["sha256"]})
+    assert status == 200
+    assert _on_the_stack(_home(service)) == []
 
 
 def test_after_post_an_unopened_jobs_outcome_follows_the_decision(service, state):

@@ -1252,9 +1252,10 @@ Rec = {"id": "rec:…", "text", "prompt", "generic": false, "why",
   card's sha256>`: it stays while that card is pending (3 days at most, then `expired`) and leaves as
   `done` on Post or Cancel, or when its job is dismissed. A card the service asks again with new
   terms, or a draft you edit, is a new decision. After Post, an unopened job's outcome enters as a
-  `result` with `follows`; after Cancel the job counts as read, so nothing comes back, except during
-  the live call the job belongs to: that call's own answers stay in the stack as `result`s, heard or
-  not (SPK-376), and a cancelled one is no exception. `result_id` is
+  `result` with `follows`; after Cancel (tapped or spoken) the job leaves the stack and doesn't come
+  back as a `result`: not during the live call it belongs to, whose other finished answers stay in
+  the stack heard or not (SPK-376), and not when a Home message started it. A job counts as cancelled
+  when every approval card in its result is `cancelled`. `result_id` is
   the job's posted email result, else its SPK-314 answer line, else null (the card itself is the result).
   `in_current`: the current exchange already shows this job in place. `follows`: the stack item this
   result came from (the question answered, the result replied to).
