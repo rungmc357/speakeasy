@@ -104,6 +104,17 @@ def test_a_line_on_standby_reopens_the_call_and_is_said_first(server, service, p
     assert "dentist is booked for Tuesday at 9" in instructions and "pharmacy closes at 6" in instructions
     # A wake is not a drop: the call keeps both of its automatic reconnects.
     assert second.drop_count == 0 and not first.wake_held
+    # GPT-Live never speaks first from instructions alone (live test): once the new session starts,
+    # the lines go in as one session-wide commentary, said exactly once.
+    assert second.wake_say
+    new_worker = service.workers[-1]
+    new_worker.feed({"type": "session.started"})
+    wait_for(lambda: any(k == "session.commentary.append" and "dentist is booked" in c
+                         for k, _, c in new_worker.sent), 5)
+    [said] = [(d, c) for k, d, c in new_worker.sent if k == "session.commentary.append"]
+    assert said[0] is None and "pharmacy closes at 6" in said[1] and not second.wake_say
+    new_worker.feed({"type": "session.started"})
+    assert len([1 for k, _, _ in new_worker.sent if k == "session.commentary.append"]) == 1
 
 
 def test_progress_lines_never_wake_it(server, service, payloads):

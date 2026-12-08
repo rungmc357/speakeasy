@@ -1814,6 +1814,7 @@ class VoiceService(SecureInputMixin):
             # A Standby wake (SPK-729) reconnects through the same hold but isn't a drop: it never
             # uses up one of the call's automatic reconnects.
             woke, source.wake_held = source.wake_held, False
+            wake_say = list(source.wake_lines) if woke else []
             dropped_at, drop_count = source.dropped_at, source.drop_count
             runs = dict(source.runs)
             # Listening mode's room text moves to the resumed call; the paused one no longer holds it.
@@ -1829,6 +1830,7 @@ class VoiceService(SecureInputMixin):
         interaction.revision = source.revision
         interaction.latest_delegation_id = source.latest_delegation_id
         interaction.drop_count = drop_count + (1 if drop_held and not woke else 0)
+        interaction.wake_say = wake_say  # said as soon as the new voice session starts (SPK-729)
         if drop_held and woke:
             logger.info("speakeasy: call.standby_wake id=%s resumed=true gap_ms=%d as=%s", source.interaction_id,
                         int((time.time() - (dropped_at or time.time())) * 1000), interaction.interaction_id)

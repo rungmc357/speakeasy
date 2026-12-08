@@ -136,6 +136,11 @@ class OpenAISidebandWorker(SidebandWorker):
                 with self.interaction.lock:
                     self.interaction.status = "listening"
                 self.publish()
+                if self.interaction.wake_say:
+                    # Reopened from Standby (SPK-729): session.started normally says the lines; this
+                    # covers a start event sent before the attach.
+                    asyncio.get_running_loop().call_later(
+                        1.5, lambda: asyncio.ensure_future(self.say_wake_lines()))
                 async for raw in ws:
                     try:
                         event = json.loads(raw)

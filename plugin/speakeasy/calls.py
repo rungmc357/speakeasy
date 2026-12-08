@@ -926,6 +926,9 @@ class Interaction:
     standby: bool = False
     wake_held: bool = False
     wake_lines: list[str] = dataclasses.field(default_factory=list)
+    # On the call reopened by a wake: the lines still to say. GPT-Live never speaks first from its
+    # instructions alone (live test, Dec 8), so they go in as a commentary once the session starts.
+    wake_say: list[str] = dataclasses.field(default_factory=list)
     history: list[dict[str, str]] = dataclasses.field(default_factory=list)
     resumed_from: str | None = None
     device_id: str = ""
@@ -1931,6 +1934,17 @@ class SidebandWorker:
         after = int((time.monotonic() - started) * 1000) if isinstance(started, (int, float)) and started else -1
         logger.info("speakeasy: call.live id=%s by=%s after_ms=%d", self.interaction.interaction_id, how, after)
 
+    async def say_wake_lines(self) -> None:
+        """A call reopened from Standby (SPK-729): say what woke it, now. Once per call: the session's
+        start event and the attach fallback both call this, whichever comes first."""
+        with self.interaction.lock:
+            lines, self.interaction.wake_say = self.interaction.wake_say, []
+        lines = [line.strip() for line in lines if line and line.strip()]
+        if not lines:
+            return
+        logger.info("speakeasy: call.standby_wake id=%s saying=%d", self.interaction.interaction_id, len(lines))
+        await self.append("session.commentary.append", None, "\n".join(lines)[:2000])
+
     # -- the provider dropped the call: hold it for the app to reconnect -----------------------------
     def standby_wake(self) -> None:
         """Something must be heard while the voice is on OpenAI Standby (SPK-729). Standby wakes only on
@@ -2206,6 +2220,8 @@ class SidebandWorker:
             context = self.context(int(event.get("offset_ms", 0)))
             marked = delegation.get("task_id") or delegation.get("follow_up_task_id")
             self.schedule_dispatch(delegation_id, context, marked)
+        elif kind == "session.started":
+            await self.say_wake_lines()  # reopened from Standby: say it first (SPK-729)
         elif kind == "session.paused":
             # OpenAI Standby (SPK-729): quiet for idle_timeout_s; only the user's speech wakes it.
             with self.interaction.lock:
