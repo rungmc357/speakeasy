@@ -4,8 +4,8 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
-## Build 110 (Mac) · hold Globe to send a voice message, and approvals that reach you
-Mac app 0.3.33 and plugin 0.3.71. The iPhone part of build 110 follows separately.
+## Build 110 · hold Globe to send a voice message, and approvals that reach you
+iPhone build 110, Mac app 0.3.33 and plugin 0.3.71. The Mac app and plugin went out first; the iPhone build follows with the same shared code.
 
 ### You'll notice
 - **On the Mac, hold a shortcut to send a voice message to Home.** Hold it and talk from any app, with the window open or closed; let go and it goes to Home. Pick the keys in Settings, under the keyboard shortcuts (Control–Option–V to start).
@@ -13,9 +13,11 @@ Mac app 0.3.33 and plugin 0.3.71. The iPhone part of build 110 follows separatel
 
 ### Fixed
 - **Approvals reach you again.** When a task needed your OK before a risky step, the request never showed up in Speakeasy on the Mac or the iPhone, and the task gave up after a minute. The card, the notification and a spoken "approve" work again.
+- **On the iPad, holding a finger partway through pulling Home down no longer shifts Home's first message.** A one-line message keeps its full-size touch target and draws in the same place at rest and mid-pull.
 
 ### Under the hood
 - The plugin reads approvals in the form newer Hermes sends them and answers them with the run's step number, as Hermes now requires.
+- The iPad's release tests follow the iPad's own layout (the sidebar for Chats, the rail's gear for Settings), so checks that failed on every try there now test the real thing; the page-dock and flick-to-top checks skip on the iPad with a stated reason.
 
 ### Removed
 - Nothing this build.
