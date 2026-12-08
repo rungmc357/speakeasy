@@ -4,6 +4,22 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 110 (Mac) · hold Globe to send a voice message, and approvals that reach you
+Mac app 0.3.33 and plugin 0.3.71. The iPhone part of build 110 follows separately.
+
+### You'll notice
+- **On the Mac, hold a shortcut to send a voice message to Home.** Hold it and talk from any app, with the window open or closed; let go and it goes to Home. Pick the keys in Settings, under the keyboard shortcuts (Control–Option–V to start).
+- **The Globe (fn) key can be that shortcut on its own.** Click the recorder and press Globe. Speakeasy asks for Input Monitoring so it can see Globe in other apps, and Settings says so if macOS also uses Globe for emoji, dictation or switching input (System Settings › Keyboard › "Press 🌐 key to" › Do Nothing). Globe used with another key (fn-arrow, fn-F5) still does what it always did.
+
+### Fixed
+- **Approvals reach you again.** When a task needed your OK before a risky step, the request never showed up in Speakeasy on the Mac or the iPhone, and the task gave up after a minute. The card, the notification and a spoken "approve" work again.
+
+### Under the hood
+- The plugin reads approvals in the form newer Hermes sends them and answers them with the run's step number, as Hermes now requires.
+
+### Removed
+- Nothing this build.
+
 ## Build 109 · full-size touch targets and a working Back on the iPad
 iPhone build 109. The plugin stays at 0.3.70 and the Mac app at 0.3.32.
 
