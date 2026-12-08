@@ -12,6 +12,8 @@ struct ShortcutRecorder: View {
     /// Other shortcuts this one must not equal.
     var taken: [KeyShortcut] = []
     var onTurnOff: (() -> Void)? = nil
+    /// The hold-to-record shortcut also takes the Globe (fn) key on its own.
+    var allowsGlobe = false
     var onChange: (KeyShortcut) -> Void
     @State private var recording = false
     @State private var problem: String?
@@ -25,7 +27,7 @@ struct ShortcutRecorder: View {
                         .font(.system(.body, design: .rounded).weight(.medium))
                         .frame(minWidth: 110)
                 }
-                .help(recording ? "Press a key combination. Esc cancels, Delete restores \(defaultShortcut.display)."
+                .help(recording ? "Press a key combination\(allowsGlobe ? " or 🌐" : ""). Esc cancels, Delete restores \(defaultShortcut.display)."
                                 : "Click, then press a new combination")
                 .accessibilityLabel(recording ? "Recording shortcut. Press a key combination, or Escape to cancel."
                                               : "\(name) shortcut \(shortcut?.spoken ?? "off"). Click to change.")
@@ -46,7 +48,14 @@ struct ShortcutRecorder: View {
     private func start() {
         problem = nil
         recording = true
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: allowsGlobe ? [.keyDown, .flagsChanged] : .keyDown) { event in
+            if event.type == .flagsChanged {   // only the Globe key on its own is a shortcut here
+                if KeyShortcut.globeKeyCodes.contains(UInt32(event.keyCode)), event.modifierFlags.contains(.function) {
+                    accept(.globe)
+                    return nil
+                }
+                return event
+            }
             handle(event)
             return nil
         }
@@ -69,14 +78,7 @@ struct ShortcutRecorder: View {
         if flags.contains(.command) { mods |= KeyShortcut.command }
         switch KeyShortcut.recorded(keyCode: UInt32(event.keyCode), modifiers: mods) {
         case .success(let s):
-            if GlobalHotKey.collidesWithSystemShortcut(keyCode: s.keyCode, modifiers: s.modifiers) {
-                problem = "\(s.display) is a macOS shortcut"
-            } else if taken.contains(s) {
-                problem = "\(s.display) is already another Speakeasy shortcut"
-            } else {
-                onChange(s)
-            }
-            stop()
+            accept(s)
         case .failure(let error):
             switch error {
             case .tooFewModifiers: problem = "Use at least two modifiers (e.g. ⌃⌥)"
@@ -84,5 +86,16 @@ struct ShortcutRecorder: View {
             default: problem = "Try another combination"
             }
         }
+    }
+
+    private func accept(_ s: KeyShortcut) {
+        if !s.isGlobe, GlobalHotKey.collidesWithSystemShortcut(keyCode: s.keyCode, modifiers: s.modifiers) {
+            problem = "\(s.display) is a macOS shortcut"
+        } else if taken.contains(s) {
+            problem = "\(s.display) is already another Speakeasy shortcut"
+        } else {
+            onChange(s)
+        }
+        stop()
     }
 }

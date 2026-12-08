@@ -69,6 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// SPK-764: hold to record a voice message to Home, let go to send. Registered whenever one is set
     /// (default ⌃⌥V); the press itself checks pairing, a call and Home's composer.
     private var voiceHotKey: GlobalHotKey?
+    /// The same shortcut on the Globe key (watched, not registered) and its permission re-check.
+    private var globeKey: GlobeKeyMonitor?
+    private var globeRetry: Timer?
     private var voiceShortcut: KeyShortcut?
     private var voiceHold = HoldToRecord()
     /// The message in flight came from the shortcut (its delivery gets a sound; the mic button's doesn't).
@@ -1182,12 +1185,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func resolveVoiceShortcut() {
         if voiceHold.recording { voiceShortcutReleased() }   // changing it mid-hold sends what was said
         voiceHotKey = nil
+        globeKey = nil
+        globeRetry?.invalidate(); globeRetry = nil
         voiceShortcut = nil
         var problem: String?
         if let shortcut = AppModel.storedShortcut(Prefs.voiceMessageShortcut, default: .defaultVoiceMessage) {
             let others = [app.callShortcut, muteShortcut, pauseShortcut, screenShortcut, listenShortcut].compactMap { $0 }
             if others.contains(shortcut) {
                 problem = "Voice message shortcut \(shortcut.display) is already another Speakeasy shortcut"
+            } else if shortcut.isGlobe {
+                // Globe isn't a hot key: watch modifier changes (needs Input Monitoring) instead.
+                globeKey = GlobeKeyMonitor(onPress: { [weak self] in self?.voiceShortcutPressed() },
+                                           onRelease: { [weak self] in self?.voiceShortcutReleased() },
+                                           onChord: { [weak self] in self?.voiceShortcutChorded() })
+                voiceShortcut = shortcut
+                problem = globeProblem()
+                if !GlobeKeyMonitor.allowed { GlobeKeyMonitor.requestAccess() }
+                if problem != nil {   // re-check until Input Monitoring is on and macOS lets go of Globe
+                    globeRetry = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+                        DispatchQueue.main.async { self?.recheckGlobe() }
+                    }
+                }
             } else if GlobalHotKey.collidesWithSystemShortcut(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) {
                 problem = "Voice message shortcut \(shortcut.display) is used by a macOS system shortcut"
             } else {
@@ -1233,7 +1251,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .ignore(let reason):
             if let reason {
                 NSLog("speakeasy voice message shortcut: %@", reason.text)
-                NSSound.beep()
+                // Globe also types fn combinations and opens emoji/dictation: a refused Globe press stays quiet.
+                if voiceShortcut?.isGlobe != true { NSSound.beep() }
             }
         }
     }
@@ -1244,6 +1263,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .discard: voiceShortcutFinished(send: false)
         case .start, .ignore: break
         }
+    }
+
+    /// Globe was held for a key combination (fn-arrow, Globe-E…): drop the recording quietly.
+    private func voiceShortcutChorded() {
+        guard voiceHold.recording else { return }
+        voiceHold.reset()
+        MacHomeComposerModel.shared.cancelRecording()
+        setBadge(badgeOn)
+    }
+
+    /// Why Globe can't work yet, in one line (nil = ready).
+    private func globeProblem() -> String? {
+        if !GlobeKeyMonitor.allowed {
+            return "To use 🌐, turn on Speakeasy in System Settings › Privacy & Security › Input Monitoring."
+        }
+        return GlobeKeySystemUse.note
+    }
+
+    private func recheckGlobe() {
+        guard let globeKey else { globeRetry?.invalidate(); globeRetry = nil; return }
+        globeKey.retryTap()
+        let problem = globeProblem()
+        if app.voiceMessageShortcutProblem != problem { app.voiceMessageShortcutProblem = problem }
+        if problem == nil { globeRetry?.invalidate(); globeRetry = nil }
     }
 
     private func voiceShortcutFinished(send: Bool) {
@@ -1260,7 +1303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             else { voiceSentByShortcut = false; NSSound.beep() }      // nothing heard / not sent
         } else {
             composer.cancelRecording()   // a tap, not a message
-            NSSound.beep()
+            if voiceShortcut?.isGlobe != true { NSSound.beep() }   // a Globe tap is usually meant for macOS
         }
     }
 

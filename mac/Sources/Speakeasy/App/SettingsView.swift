@@ -315,13 +315,14 @@ private struct ShortcutSettings: View {
                 LabeledContent("Hold to send a voice message") {
                     ShortcutRecorder(shortcut: voice, name: "Voice message", defaultShortcut: .defaultVoiceMessage,
                                      taken: [app.callShortcut] + [mute, pause, screen, listening].compactMap { $0 },
-                                     onTurnOff: { app.setExtraShortcut(Prefs.voiceMessageShortcut, nil) }) {
+                                     onTurnOff: { app.setExtraShortcut(Prefs.voiceMessageShortcut, nil) },
+                                     allowsGlobe: true) {
                         app.setExtraShortcut(Prefs.voiceMessageShortcut, $0)
                     }
                 }
                 if let problem = app.voiceMessageShortcutProblem, voice != nil { Text(problem).foregroundStyle(.orange) }
             } footer: {
-                Text("Works from any app, window open or closed. Hold it while you talk; let go and it goes to Home. Not during a call.")
+                Text("Works from any app, window open or closed. Hold it while you talk; let go and it goes to Home. Not during a call. The 🌐 key works too.")
             }
             Section {
                 LabeledContent("Mute or unmute") {

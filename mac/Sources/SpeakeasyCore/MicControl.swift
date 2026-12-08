@@ -39,6 +39,13 @@ public struct KeyShortcut: Equatable, Sendable {
     /// Default hold-to-record shortcut (SPK-764): Control–Option–V. Held = record a voice message,
     /// released = send it to Home. Registered whenever Speakeasy is paired and not on a call.
     public static let defaultVoiceMessage = KeyShortcut(keyCode: 0x09, modifiers: control | option, keyName: "V")
+    /// The Globe (fn) key on its own, held. Only the hold-to-record shortcut takes it: Carbon hot keys
+    /// can't see it, so the app watches modifier changes instead (`GlobeKeyMonitor`).
+    public static let globe = KeyShortcut(keyCode: globeKeyCode, modifiers: 0, keyName: "Globe")
+    /// kVK_Function. Some newer Apple keyboards report the Globe key as 0xB3 instead.
+    public static let globeKeyCode: UInt32 = 0x3F
+    public static let globeKeyCodes: Set<UInt32> = [0x3F, 0xB3]
+    public var isGlobe: Bool { modifiers == 0 && Self.globeKeyCodes.contains(keyCode) }
 
     /// ANSI virtual key codes (kVK_ANSI_*), cross-checked against Carbon in tests.
     public static let keyCodes: [String: UInt32] = [
@@ -61,6 +68,7 @@ public struct KeyShortcut: Equatable, Sendable {
     public static func parse(_ raw: String, reserved: KeyShortcut? = KeyShortcut.call) -> Result<KeyShortcut, ParseError> {
         var text = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .failure(.empty) }
+        if ["globe", "fn", "🌐"].contains(text) { return .success(.globe) }
         for (symbol, word) in [("⌃", "ctrl+"), ("⌥", "opt+"), ("⌘", "cmd+"), ("⇧", "shift+")] {
             text = text.replacingOccurrences(of: symbol, with: word)
         }
@@ -92,6 +100,7 @@ public struct KeyShortcut: Equatable, Sendable {
 
     /// Stored form, e.g. `ctrl+opt+space`; `parse(storage, reserved: nil)` round-trips it.
     public var storage: String {
+        if isGlobe { return "globe" }
         var parts: [String] = []
         if modifiers & Self.control != 0 { parts.append("ctrl") }
         if modifiers & Self.option != 0 { parts.append("opt") }
@@ -115,6 +124,7 @@ public struct KeyShortcut: Equatable, Sendable {
 
     /// Mac-style glyph string, e.g. `⌃⌥M`.
     public var display: String {
+        if isGlobe { return "🌐 Globe" }
         var out = ""
         if modifiers & Self.control != 0 { out += "⌃" }
         if modifiers & Self.option != 0 { out += "⌥" }

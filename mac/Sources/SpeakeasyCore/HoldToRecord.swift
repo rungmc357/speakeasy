@@ -77,3 +77,41 @@ public struct HoldToRecord: Equatable, Sendable {
     /// The recording ended some other way (a call started, the mic failed, the app quit): forget it.
     public mutating func reset() { since = nil }
 }
+
+/// The Globe (fn) key as a hold-to-record key. macOS reports it only as a modifier change, never as
+/// a key press, so this turns raw modifier events into press/release edges. Holding Globe while
+/// pressing another key (fn-arrow, fn-F5, Globe-E…) is a key combination, not a voice message.
+public struct GlobeKeyState: Equatable, Sendable {
+    public enum Edge: Equatable, Sendable {
+        case pressed, released
+    }
+
+    public private(set) var down = false
+    /// Another key went down while Globe was held: this hold is a combination.
+    public private(set) var chorded = false
+
+    public init() {}
+
+    /// A modifier-change event: `keyCode` is the key that changed, `fnDown` whether the fn flag is set
+    /// now. Only real changes count (two event sources may report the same change, and other
+    /// modifiers repeat the fn flag while Globe is held).
+    public mutating func flagsChanged(keyCode: UInt32, fnDown: Bool) -> Edge? {
+        if !KeyShortcut.globeKeyCodes.contains(keyCode) {
+            if !fnDown && down { reset(); return .released }   // Globe's own key-up got lost
+            return nil
+        }
+        guard fnDown != down else { return nil }
+        down = fnDown
+        chorded = false
+        return fnDown ? .pressed : .released
+    }
+
+    /// An ordinary key went down. True the first time that turns a Globe hold into a combination.
+    public mutating func otherKeyDown() -> Bool {
+        guard down, !chorded else { return false }
+        chorded = true
+        return true
+    }
+
+    public mutating func reset() { down = false; chorded = false }
+}

@@ -90,4 +90,69 @@ final class HoldToRecordTests: XCTestCase {
         }
         XCTAssertEqual(recorded, v)
     }
+
+    // MARK: Globe key
+
+    func testGlobeShortcutStoresAndReadsBack() {
+        let g = KeyShortcut.globe
+        XCTAssertTrue(g.isGlobe)
+        XCTAssertEqual(g.storage, "globe")
+        XCTAssertEqual(g.display, "🌐 Globe")
+        for raw in ["globe", "fn", "Globe", " FN ", "🌐"] {
+            guard case .success(let parsed) = KeyShortcut.parse(raw, reserved: nil) else { return XCTFail(raw) }
+            XCTAssertEqual(parsed, g, raw)
+        }
+        XCTAssertFalse(KeyShortcut.defaultVoiceMessage.isGlobe)
+        for other in [KeyShortcut.call, .defaultMute, .defaultPause, .defaultScreen, .suggestedListening, .defaultVoiceMessage] {
+            XCTAssertNotEqual(g, other)
+        }
+        // A combination that includes fn is still a normal parse (fn isn't a modifier token there).
+        if case .success = KeyShortcut.parse("fn+v", reserved: nil) { XCTFail("fn+v isn't a shortcut") }
+    }
+
+    func testGlobeHoldGivesOnePressAndOneRelease() {
+        var k = GlobeKeyState()
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x3F, fnDown: true), .pressed)
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x3F, fnDown: true), nil)          // the same change from a second source
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x38, fnDown: true), nil)          // Shift while Globe is held
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x3F, fnDown: false), .released)
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x3F, fnDown: false), nil)
+        XCTAssertEqual(k.flagsChanged(keyCode: 0xB3, fnDown: true), .pressed)     // newer keyboards' Globe code
+        XCTAssertEqual(k.flagsChanged(keyCode: 0xB3, fnDown: false), .released)
+    }
+
+    func testOtherModifiersNeverPressGlobe() {
+        var k = GlobeKeyState()
+        XCTAssertNil(k.flagsChanged(keyCode: 0x3B, fnDown: false))   // Control
+        XCTAssertNil(k.flagsChanged(keyCode: 0x3A, fnDown: true))    // Option with a stale fn flag
+        XCTAssertFalse(k.down)
+    }
+
+    func testLostGlobeReleaseIsRecoveredFromTheNextModifierChange() {
+        var k = GlobeKeyState()
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x3F, fnDown: true), .pressed)
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x38, fnDown: false), .released)   // fn already up
+        XCTAssertFalse(k.down)
+    }
+
+    func testAKeyPressedWhileGlobeIsHeldIsACombinationOnce() {
+        var k = GlobeKeyState()
+        XCTAssertFalse(k.otherKeyDown())                     // typing without Globe
+        _ = k.flagsChanged(keyCode: 0x3F, fnDown: true)
+        XCTAssertTrue(k.otherKeyDown())                      // fn-arrow
+        XCTAssertFalse(k.otherKeyDown())                     // reported once per hold
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x3F, fnDown: false), .released)
+        _ = k.flagsChanged(keyCode: 0x3F, fnDown: true)
+        XCTAssertTrue(k.otherKeyDown())                      // a new hold starts clean
+    }
+
+    func testGlobeHoldDrivesTheRecordGesture() {
+        var k = GlobeKeyState()
+        var hold = HoldToRecord()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x3F, fnDown: true), .pressed)
+        XCTAssertEqual(hold.press(at: t0, blocker: nil), .start)
+        XCTAssertEqual(k.flagsChanged(keyCode: 0x3F, fnDown: false), .released)
+        XCTAssertEqual(hold.release(at: t0.addingTimeInterval(2)), .send)
+    }
 }
