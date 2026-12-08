@@ -1024,13 +1024,33 @@ def approval_from_event(event: Any) -> dict[str, Any] | None:
     The answers are the ones Hermes offers; Speakeasy never sends "always" (hermes_api.approve)."""
     if not isinstance(event, dict):
         return None
-    request_id = event.get("request_id")
+    if event.get("kind") not in (None, "approval"):
+        return None   # a session-authority control that isn't an approval (a clarify question)
+    # Hermes with session authority names the request ``prompt_id`` (stream event and the run's
+    # ``pending_controls``); older Hermes calls it ``request_id``. Same id either way.
+    request_id = event.get("request_id") or event.get("prompt_id")
     if not isinstance(request_id, str) or not ID_RE.fullmatch(request_id):
         return None
     description = safe_user_text(event.get("description") or event.get("reason"), 500)
     offered = event.get("choices") if isinstance(event.get("choices"), list) else []
     choices = ["once"] + (["session"] if "session" in offered else []) + ["deny"]
     return {"request_id": request_id, "description": description or "Consequential action", "choices": choices}
+
+
+def approval_from_run(reply: Any) -> dict[str, Any] | None:
+    """The approval a waiting run's status holds: ``approval`` (older Hermes) or the first approval
+    in ``pending_controls`` (Hermes with session authority, where ``approval`` is never set)."""
+    if not isinstance(reply, dict):
+        return None
+    found = approval_from_event(reply.get("approval"))
+    if found is not None:
+        return found
+    for control in reply.get("pending_controls") or ():
+        if isinstance(control, dict) and control.get("kind") == "approval":
+            found = approval_from_event(control)
+            if found is not None:
+                return found
+    return None
 
 
 def interaction_tasks(store: Any, interaction: Interaction, assistant_name: str = "Hermes") -> list[dict[str, Any]]:

@@ -371,8 +371,29 @@ class HermesAPI:
             raise HermesError(400, "approval choice must be once, session or deny")
         if choice == "session" and "session" not in (offered or ()):
             raise HermesError(400, "this approval can only be allowed once or denied")
-        return self._json("POST", f"/v1/runs/{run_id}/approval", {"request_id": request_id, "choice": choice},
-                          base=self._run_base(run_id))
+        body: dict[str, Any] = {"request_id": request_id, "choice": choice}
+        generation = self._approval_generation(run_id, request_id)
+        if generation is not None:
+            body["execution_generation"] = generation
+        return self._json("POST", f"/v1/runs/{run_id}/approval", body, base=self._run_base(run_id))
+
+    def _approval_generation(self, run_id: str, request_id: str) -> int | None:
+        """Hermes with session authority answers an approval only with the run's execution
+        generation (the body must be exactly request_id + execution_generation + choice, else 400).
+        It's on the waiting run's ``pending_controls``; older Hermes has none and takes the old body."""
+        try:
+            reply = self.get_run(run_id)
+        except HermesError:
+            return None
+        if not isinstance(reply, dict):
+            return None
+        for control in reply.get("pending_controls") or ():
+            if isinstance(control, dict) and control.get("prompt_id") == request_id:
+                generation = control.get("execution_generation")
+                if type(generation) is int:
+                    return generation
+        generation = reply.get("execution_generation") if reply.get("pending_controls") else None
+        return generation if type(generation) is int else None
 
     def session_messages(self, session_id: str, limit: int = 60, timeout: float = 1.5) -> list[dict[str, Any]]:
         data = self._json("GET", f"/api/sessions/{urllib.parse.quote(session_id, safe='')}/messages"

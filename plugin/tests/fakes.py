@@ -146,6 +146,11 @@ class FakeHermes(BaseHTTPRequestHandler):
                 status["error"] = run["error"]
             if run.get("approval"):
                 status["approval"] = run["approval"]   # Hermes' pending request while it waits
+            if self.state.authority_approvals:
+                status["pending_controls"] = list(run.get("controls") or []) if run["status"] == "running" else []
+                status["execution_generation"] = 4
+                if status["pending_controls"]:
+                    status["status"] = "waiting_for_approval"
             self._json(200, status)
             return
         self._json(404, {"error": "not found"})
@@ -265,8 +270,17 @@ class FakeHermes(BaseHTTPRequestHandler):
             if self.state.drop_terminal:
                 run["events"] = [e for e in run["events"] if not e["event"].startswith("run.")]
             if self.state.approval_first:
-                run["pre_events"] = [{"event": "approval.request", "request_id": "apr_" + run_id,
-                                      "description": "Delete an old file", "choices": list(self.state.approval_choices)}]
+                if self.state.authority_approvals:
+                    # Hermes with session authority (api_server_runs ``_control_cb``): the prompt's own
+                    # fields, ``prompt_id`` not ``request_id``, plus the execution generation.
+                    prompt = {"kind": "approval", "prompt_id": "prm" + run_id[-8:], "execution_generation": 4,
+                              "command": "rm -rf old", "description": "Delete an old file",
+                              "choices": list(self.state.approval_choices)}
+                    run["controls"] = [prompt]
+                    run["pre_events"] = [{"event": "approval.request", "run_id": run_id, **prompt}]
+                else:
+                    run["pre_events"] = [{"event": "approval.request", "request_id": "apr_" + run_id,
+                                          "description": "Delete an old file", "choices": list(self.state.approval_choices)}]
             if self.state.live_events:
                 run["pre_events"] = run.get("pre_events", []) + list(self.state.live_events)
             if self.state.hold or self.state.approval_first:
@@ -291,6 +305,13 @@ class FakeHermes(BaseHTTPRequestHandler):
                 self._json(200, {"accepted": run["status"] == "running"})
             elif parts[3] == "approval":
                 self.state.approvals.append(body)
+                if self.state.authority_approvals and (
+                        set(body) != {"request_id", "execution_generation", "choice"}
+                        or body.get("execution_generation") != 4
+                        or body.get("request_id") not in {c["prompt_id"] for c in run.get("controls") or []}):
+                    # api_server_authority_runs.respond_run: exactly these three fields, else 400/409
+                    self._json(400, {"error": {"code": "invalid_params"}})
+                    return
                 if body.get("choice") not in self.state.approval_choices:
                     self._json(400, {"error": {"code": "invalid_approval_choice"}})
                     return
@@ -323,6 +344,7 @@ class FakeHermesServer:
         self.hold = False
         self.approval_first = False
         self.approval_choices = ("once", "deny")  # the approval.request ``choices`` Hermes offers
+        self.authority_approvals = False  # Hermes with session authority: prompt_id + generation shape
         self.live_events: list[dict[str, Any]] = []  # streamed while a held run is still working
         self.steers: list[tuple[str, str]] = []
         self.fail_with: str | None = None  # every run fails with this Hermes error line

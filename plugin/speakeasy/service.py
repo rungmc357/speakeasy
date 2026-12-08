@@ -881,7 +881,7 @@ class VoiceService(SecureInputMixin):
             # An approval still waiting on Hermes is armed again from the request Hermes holds (its
             # id lived only in the old process), so its buttons work; one Hermes no longer offers
             # is left to the orphan sweep, which says it expired.
-            approval = CALLS.approval_from_event(reply.get("approval")) \
+            approval = CALLS.approval_from_run(reply) \
                 if reply.get("status") == "waiting_for_approval" else None
             if waiting and approval is None and reply.get("status") == "waiting_for_approval":
                 continue
