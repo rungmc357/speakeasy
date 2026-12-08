@@ -102,6 +102,16 @@ _STATUS_FILLER = re.compile(r"(?i)\b(?:the|of|on|for|with|work|working|going|com
                             r"right|currently|today|please|ticket|issue|card|task|job|thing|stuff|speakeasy|"
                             r"in\s+linear|on\s+the\s+board)\b|[\"\u201c\u201d'`?.!,]")
 _STATUS_VAGUE = {"it", "that", "this", "everything", "things", "all", "we", "they", "he", "she", "life", "stuff"}
+# A loose lead ("how's", "where is", "any news on", "the latest on") is as often about the world as about
+# work: "how is Bitcoin moving?", "how are stocks doing today?", "any updates on the market?". On a call
+# (SPK-767) the price part of a three-part market ask took this path, searched Linear for the coin's name,
+# and the voice read an unrelated canceled ticket out as the answer. Only "status"/"progress" say work by
+# themselves; a loose lead needs the rest of the question to name some work.
+_STATUS_STRICT = re.compile(r"(?i)\b(?:status|progress)\b")
+_WORK_NAMED = re.compile(r"(?i)\b(?:[A-Z]{2,}-\d+|(?:build|release|version)[\s_-]*\d+|fix(?:es)?|bugs?|tickets?|"
+                         r"issues?|cards?|tasks?|jobs?|work|lanes?|branch(?:es)?|PRs?|pull\s+requests?|releases?|"
+                         r"features?|projects?|redesign|refactor|migration|rollout|mockups?|tests?|suite|merge|deploy)\b"
+                         r"|[\"\u201c][^\"\u201d]+[\"\u201d]")
 
 
 def status_wanted(request: str | None) -> bool:
@@ -114,6 +124,8 @@ def status_wanted(request: str | None) -> bool:
     m = _STATUS.search(text)
     if not m or _STATUS_NOT.search(text[m.end():]):
         return False
+    if not _STATUS_STRICT.search(m.group()) and not _WORK_NAMED.search(text[m.end():]):
+        return False   # "how is Bitcoin moving?": a question about the world, never a Linear lookup
     rest = status_words(text)
     return bool(rest) and rest.lower() not in _STATUS_VAGUE
 
@@ -385,6 +397,21 @@ def status_rows(words: str, issues: list[dict[str, Any]], cards: dict[str, dict[
     return view, "\n".join(lines[:3])
 
 
+def names_it(words: str, issue: Any) -> bool:
+    """Does a status search hit name the work asked about? Linear's search also matches descriptions and
+    comments, so a coin's name found a QA ticket that merely mentioned it; read out as the answer, that is
+    a wrong answer (SPK-767). A ref or a build is that issue / that build's own list; free words must share
+    a word stem with the issue's title (or be its identifier)."""
+    if not isinstance(issue, dict):
+        return False
+    text = " ".join(str(words or "").split())
+    if re.fullmatch(r"(?i)[A-Z]+-\d+", text) or _BUILD.search(text):
+        return True
+    title = set(re.findall(r"[a-z0-9]+", f"{issue.get('identifier') or ''} {issue.get('title') or ''}".lower()))
+    return any(any(w.startswith(word[:5]) for w in title)
+               for word in re.findall(r"[a-z0-9]+", text.lower()) if len(word) >= 3)
+
+
 def tool_call(answer: Any) -> tuple[str, dict[str, Any]] | None:
     """The single tool call in a model answer (``{"tool", "args"}``, home_chat's shape), or None.
     A Claude subscription route names tools ``mcp__<name>`` on the wire; the name is the same tool."""
@@ -417,7 +444,7 @@ class Sources:
             if self.linear is None:
                 raise LookupError("no Linear here")
             words = str(args.get("words") or args.get("filter") or "")
-            issues = self.linear.search(words)
+            issues = [i for i in self.linear.search(words) if names_it(words, i)]
             refs = [str(i.get("identifier") or "") for i in issues if isinstance(i, dict)]
             cards: dict[str, dict[str, Any]] = {}
             if self.boards is not None and hasattr(self.boards, "cards_for"):
