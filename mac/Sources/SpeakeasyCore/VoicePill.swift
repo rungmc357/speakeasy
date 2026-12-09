@@ -138,3 +138,51 @@ public struct VoicePill: Equatable, Sendable {
         }
     }
 }
+
+// The pill is click-through and never takes focus, so VoiceOver can't read it by moving there:
+// what it says has to be announced. `Announcer` decides which lines are spoken, once each.
+extension VoicePill {
+    public static let cantHearText = "Can't hear you"
+
+    /// With Reduce Motion the level is a row of still bars that light from the left: how many of
+    /// `count` are lit for a level (0…1). None at silence, all for a loud voice.
+    public static func litBars(_ level: Float, of count: Int) -> Int {
+        guard level.isFinite, count > 0 else { return 0 }
+        let v = max(0, min(1, level))
+        return min(count, Int((v * Float(count)).rounded(.up)))
+    }
+
+    /// The lines VoiceOver should hear: "Can't hear you" once per silent stretch (again only after
+    /// the mic heard a voice), and how a hold ended once per ending. Nothing while it records
+    /// normally (the start sound already says so, and speech then would go into the recording).
+    public struct Announcer: Equatable, Sendable {
+        private var saidCantHear = false
+        private var saidEnding: Phase?
+
+        public init() {}
+
+        /// The line to announce now, if any, for the pill as it is at `now`.
+        public mutating func next(_ pill: VoicePill, at now: Date = Date()) -> String? {
+            switch pill.phase {
+            case .recording:
+                saidEnding = nil
+                guard pill.cantHear(at: now) else { saidCantHear = false; return nil }
+                if saidCantHear { return nil }
+                saidCantHear = true
+                return VoicePill.cantHearText
+            case .done(let outcome, _):
+                saidCantHear = false
+                if saidEnding == pill.phase { return nil }
+                saidEnding = pill.phase
+                return outcome.text
+            case .starting:
+                saidCantHear = false
+                saidEnding = nil
+                return nil
+            case .hidden, .sending:
+                saidCantHear = false
+                return nil
+            }
+        }
+    }
+}

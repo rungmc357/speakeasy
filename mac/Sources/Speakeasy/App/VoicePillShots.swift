@@ -12,6 +12,7 @@ enum VoicePillShots {
     private static var failures = 0
     private static var controller: VoicePillController?
     private static var typing: NSWindow?
+    private static var said: [String] = []
 
     private static func check(_ ok: Bool, _ what: String) {
         print((ok ? "PASS " : "FAIL ") + what)
@@ -22,6 +23,8 @@ enum VoicePillShots {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let c = VoicePillController()
         controller = c
+        // What VoiceOver would be told (the pill can't take focus, so it announces instead).
+        c.model.announce = { line in said.append(line); print("announce: \(line)") }
 
         // A window you're typing in, with the caret in its field.
         let w = NSWindow(contentRect: NSRect(x: 200, y: 400, width: 420, height: 120), styleMask: [.titled],
@@ -88,8 +91,42 @@ enum VoicePillShots {
                 await pause(0.4)
             }
 
+            // VoiceOver: each line the pill shows that matters was announced.
+            for line in [VoicePill.cantHearText, "Sent to Home", "Hold to talk", "You're on a call",
+                         "Microphone is off", "Didn't send. It's on Home"] {
+                check(said.contains(line), "VoiceOver hears \"\(line)\"")
+            }
+
+            // Reduce Motion: the level is still bars (only how many are lit changes) and the dot
+            // doesn't pulse, so two renders a moment apart match; without it the dot's pulse differs.
+            for look in ["light", "dark"] {
+                let start = Date().addingTimeInterval(-3.5)
+                var r = VoicePill()
+                r.pressed(at: start); r.started(at: start)
+                c.model.preview(r)
+                for _ in 0..<6 { c.model.heard(0.62); await pause(0.05) }
+                shot(c, look: look, name: "recording-reduce-motion", dir: dir, still: true)
+                var still = false, moving = false
+                for _ in 0..<4 {
+                    let before = VoiceMessageFlow.clock(c.model.now.timeIntervalSince(start))
+                    let a = render(c, look: look, still: true), m1 = render(c, look: look, still: false)
+                    await pause(0.35)
+                    c.model.heard(0.62)
+                    let b = render(c, look: look, still: true), m2 = render(c, look: look, still: false)
+                    if VoiceMessageFlow.clock(c.model.now.timeIntervalSince(start)) != before { continue }   // the time ticked over: try again
+                    still = a != nil && a == b; moving = m1 != nil && m1 != m2
+                    break
+                }
+                check(still, "\(look): with Reduce Motion the recording pill holds still")
+                check(moving, "\(look): without it the same check sees motion (the check works)")
+                check(VoicePill.litBars(0.62, of: LevelMeter.count) > 0, "\(look): Reduce Motion still shows it hears you")
+                c.model.cancel()
+                await pause(0.3)
+            }
+
             // The real flow: press, mic on, voice, let go, delivered → "Sent to Home", gone within ~1.3 s.
             NSApp.appearance = nil
+            said.removeAll()
             c.model.pressed(); c.model.started()
             for _ in 0..<10 { c.model.heard(0.6); await pause(0.05) }
             c.model.sending()
@@ -98,6 +135,7 @@ enum VoicePillShots {
             if case .done(.sent, _) = c.model.pill.phase { check(true, "flow: delivered → Sent to Home") }
             else { check(false, "flow: delivered → Sent to Home") }
             check(c.panel.isVisible && !c.panel.isKeyWindow, "flow: shown, never key")
+            check(said == ["Sent to Home"], "flow: VoiceOver hears only \"Sent to Home\" (got \(said))")
             await pause(1.5)
             check(!c.model.pill.visible && !c.panel.isVisible, "flow: faded within about a second and a half")
             check(NSApp.keyWindow === keyBefore && w.firstResponder === editor, "flow: focus never moved")
@@ -129,11 +167,22 @@ enum VoicePillShots {
 
     /// The pill's own view, drawn by SwiftUI at 2x on a plain backdrop (the on-screen window adds
     /// the system's shadow around it, which a render can't include).
-    private static func shot(_ c: VoicePillController, look: String, name: String, dir: String, bars: [Float]? = nil) {
+    private static func shot(_ c: VoicePillController, look: String, name: String, dir: String, bars: [Float]? = nil,
+                             still: Bool = false) {
+        guard let png = render(c, look: look, bars: bars, still: still) else {
+            print("FAIL shot \(name): no image"); failures += 1; return
+        }
+        let path = "\(dir)/pill-\(name)-\(look).png"
+        do { try png.write(to: URL(fileURLWithPath: path)); print("shot \(path)") }
+        catch { print("FAIL shot \(name): \(error)"); failures += 1 }
+    }
+
+    /// One render of the pill as PNG data (`still`: as with Reduce Motion on).
+    private static func render(_ c: VoicePillController, look: String, bars: [Float]? = nil, still: Bool) -> Data? {
         let appearance = NSAppearance(named: look == "light" ? .aqua : .darkAqua)!
         var png: Data?
         appearance.performAsCurrentDrawingAppearance {
-            let content = VoicePillView(model: c.model, seedBars: bars)
+            let content = VoicePillView(model: c.model, seedBars: bars, forceReduceMotion: still)
                 .frame(width: VoicePillController.size.width, height: VoicePillController.size.height)
                 .background(look == "light" ? Color(white: 0.88) : Color(white: 0.16))
                 .environment(\.colorScheme, look == "light" ? .light : .dark)
@@ -143,10 +192,7 @@ enum VoicePillShots {
                 png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
             }
         }
-        guard let png else { print("FAIL shot \(name): no image"); failures += 1; return }
-        let path = "\(dir)/pill-\(name)-\(look).png"
-        do { try png.write(to: URL(fileURLWithPath: path)); print("shot \(path)") }
-        catch { print("FAIL shot \(name): \(error)"); failures += 1 }
+        return png
     }
 }
 

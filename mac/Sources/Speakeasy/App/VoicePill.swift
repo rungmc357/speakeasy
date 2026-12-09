@@ -17,17 +17,16 @@ final class VoicePillModel: ObservableObject {
     @Published private(set) var now = Date()
     /// Visible or not changed.
     var onVisible: ((Bool) -> Void)?
+    /// Speaks a line to VoiceOver (the pill itself can't take focus to be read). Replaceable in checks.
+    var announce: (String) -> Void = { VoicePillModel.postAnnouncement($0) }
+    private var announcer = VoicePill.Announcer()
     private var timer: Timer?
 
     func pressed() { change { $0.pressed(at: Date()) }; level = 0 }
     func started() { change { $0.started(at: Date()) } }
     func sending() { change { $0.sending(at: Date()) } }
-    func finish(_ outcome: VoicePill.Outcome) { change { $0.finish(outcome, at: Date()) }; announce(outcome) }
-    func delivered(_ ok: Bool) {
-        let was = pill.phase
-        change { $0.delivered(ok, at: Date()) }
-        if case .done(let outcome, _) = pill.phase, pill.phase != was { announce(outcome) }
-    }
+    func finish(_ outcome: VoicePill.Outcome) { change { $0.finish(outcome, at: Date()) } }
+    func delivered(_ ok: Bool) { change { $0.delivered(ok, at: Date()) } }
     func cancel() { change { $0.cancel() } }
     func heard(_ value: Float) {
         guard pill.recording else { return }
@@ -49,14 +48,15 @@ final class VoicePillModel: ObservableObject {
             timer?.invalidate(); timer = nil
         }
         if pill.visible != wasVisible { onVisible?(pill.visible) }
+        if let line = announcer.next(pill, at: now) { announce(line) }
     }
 
     private func tick() { change { $0.tick(at: Date()) } }
 
-    /// VoiceOver hears how it ended (the pill itself can't take focus to be read).
-    private func announce(_ outcome: VoicePill.Outcome) {
+    /// VoiceOver hears "Can't hear you" and how it ended, even with another app in front.
+    static func postAnnouncement(_ line: String) {
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                             userInfo: [.announcement: outcome.text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+                             userInfo: [.announcement: line, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     #if DEBUG
@@ -181,7 +181,10 @@ struct VoicePillView: View {
     @ObservedObject var model: VoicePillModel
     /// Screenshots: the level bars already moving (the live pill fills them as you talk).
     var seedBars: [Float]? = nil
+    /// Screenshots and checks: draw as with Reduce Motion on (otherwise the system setting).
+    var forceReduceMotion = false
     @Environment(\.colorScheme) private var scheme
+    private var reduceMotion: Bool { forceReduceMotion || Live.reduceMotion }
 
     var body: some View {
         content
@@ -198,7 +201,7 @@ struct VoicePillView: View {
             .overlay(Capsule().strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
                                             lineWidth: 0.75))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(Live.reduceMotion ? nil : .snappy(duration: 0.18), value: key)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: key)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("voice-pill")
     }
@@ -225,18 +228,24 @@ struct VoicePillView: View {
             }
         case .recording(let since):
             HStack(spacing: 9) {
-                LiveDot(color: Live.red, size: 7)
+                LiveDot(color: Live.red, size: 7, active: !reduceMotion)
                 Text(VoiceMessageFlow.clock(model.now.timeIntervalSince(since)))
                     .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Live.red).fixedSize()
                 if model.pill.cantHear(at: model.now) {
                     HStack(spacing: 5) {
                         Image(systemName: "mic.slash").font(.system(size: 11, weight: .semibold))
-                        Text("Can't hear you")
+                        Text(VoicePill.cantHearText)
                     }
                     .foregroundStyle(.secondary)
                     .frame(width: 112, alignment: .leading)
                     .accessibilityIdentifier("voice-pill-cant-hear")
+                } else if reduceMotion {
+                    // Reduce Motion: the bars stay put (no scrolling waveform); how many are lit
+                    // shows the level, so you can still see it hears you.
+                    LevelMeter(level: model.level)
+                        .frame(width: 112, height: 18, alignment: .trailing)
+                        .accessibilityLabel("Recording")
                 } else {
                     TimelineView(.periodic(from: .now, by: 0.08)) { ctx in
                         LevelBars(level: model.level, active: true, now: ctx.date, seed: seedBars)
@@ -259,5 +268,23 @@ struct VoicePillView: View {
             }
             .accessibilityIdentifier("voice-pill-done")
         }
+    }
+}
+
+/// The level with Reduce Motion on: a row of fixed bars that light up from the left as the voice
+/// gets louder. Nothing slides or grows; only how many are lit changes.
+struct LevelMeter: View {
+    var level: Float
+    static let count = 19   // fills the same 112 pt as the moving bars
+    var body: some View {
+        let on = VoicePill.litBars(level, of: Self.count)
+        HStack(alignment: .center, spacing: 3) {
+            ForEach(0..<Self.count, id: \.self) { i in
+                Capsule().fill(i < on ? Live.red.opacity(0.9) : Color.secondary.opacity(0.25))
+                    .frame(width: 3, height: 6 + CGFloat(i % 3) * 3)
+            }
+        }
+        .frame(maxHeight: .infinity)
+        .accessibilityHidden(true)
     }
 }
