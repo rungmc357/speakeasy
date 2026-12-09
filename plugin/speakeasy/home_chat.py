@@ -93,7 +93,7 @@ COORDINATOR_MODELS: list[tuple[str | None, str]] = [
 ]
 FAST_FAMILIES = 3             # "Fast replies" offers only these leading families (Sonnet, Terra, Haiku)
 FAST_OPTIONS = 3              # "Fast replies" rows besides Auto (one per connected family of those)
-PAID_OPTIONS = 3              # "Fast replies" rows after those, from the user's own pay-per-use keys; never Auto
+PAID_OPTIONS = 3              # "Fast replies" rows after those, from the user's own keyed endpoints (Venice); never Auto, never an aggregator
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 # Home never "thinks" in silence (Geo, 11-11: "it said thinking for like almost a minute before it
@@ -2704,7 +2704,7 @@ class HomeChat:
         # user's own past pick while it is still connected, so the sheet shows what is in use. Then
         # the user's own pay-per-use keys, labelled as such: offered for a pick, never taken by Auto.
         options = approved(entries, COORDINATOR_MODELS[:FAST_FAMILIES])[:16]
-        paid = [m for m in MD.metered_models(entries) if m not in options]
+        paid = [m for m in MD.own_key_models(entries) if m not in options]
         if current and current in entries and current not in options + paid and route.get("source") == "chosen":
             options.insert(0, current)
 

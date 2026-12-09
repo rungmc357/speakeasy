@@ -146,14 +146,14 @@ def test_fast_replies_offer_the_users_pay_per_use_keys_after_the_families_and_au
     c = body["coordinator"]
     assert status == 200 and c["source"] == "auto" and c["auto"]["id"] == "anthropic/claude-sonnet-5-5"
     assert c["model"]["id"] == "anthropic/claude-sonnet-5-5"
-    # The user's own endpoint first, then the aggregators, HC.PAID_OPTIONS at most; the local server never.
+    # The user's own keyed endpoint after the families; never an aggregator, never the local server.
     assert [o["id"] for o in c["options"]] == [
         "openai-codex/gpt-6.1-terra", "anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5",
-        "venice/deepseek-v4-1-flash-1017", "openrouter/anthropic/claude-sonnet-5-5", "openrouter/acme/big-model-3"]
+        "venice/deepseek-v4-1-flash-1017"]
     assert c["options"][3] == {
         "id": "venice/deepseek-v4-1-flash-1017", "name": "DeepSeek V4.1 Flash", "provider": "venice",
         "provider_name": "Venice AI", "provider_label": "Venice AI — pay per use", "metered": True}
-    assert [o["metered"] for o in c["options"]] == [False, False, False, True, True, True]
+    assert [o["metered"] for o in c["options"]] == [False, False, False, True]
 
 
 def test_picking_the_venice_model_for_fast_replies_routes_home_to_it_and_auto_comes_back(

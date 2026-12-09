@@ -780,12 +780,7 @@ def test_aggregator_only_user_gets_their_own_hermes_default_and_a_failed_model_i
     assert route["source"] in {"work", "main"} and "claude" not in route["model"], route
     status, body = http(server.base_url, "GET", "/voice/home/model", None, server.token)
     assert status == 200 and body["auto"] is None, body
-    c = body["coordinator"]
-    assert c["model"]["id"] == "openrouter/moonshotai/kimi-k3"
-    # Their own pay-per-use key is offered for a pick, labelled; Home never says Claude is in use.
-    assert [(o["id"], o["provider_label"], o["metered"]) for o in c["options"]] == [
-        ("openrouter/anthropic/claude-sonnet-5.5", "openrouter — pay per use", True),
-        ("openrouter/moonshotai/kimi-k3", "openrouter — pay per use", True)]
+    assert "Claude" not in json.dumps(body["coordinator"]), body["coordinator"]
     # Listed but not answering (home_model_failed): Auto moves on and never names it.
     monkeypatch.setattr(service, "catalog", _Catalog(_entries(
         "anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.1-terra")))

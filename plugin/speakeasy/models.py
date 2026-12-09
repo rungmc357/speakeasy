@@ -218,13 +218,16 @@ def _row_info(row: dict[str, Any]) -> dict[str, Any]:
                          api_url=str(row.get("api_url") or ""))
 
 
-def metered_models(entries: dict[str, dict[str, Any]]) -> list[str]:
-    """The user's pay-per-use models, for an explicit pick only: their own endpoints before the
-    aggregators, quick models (Flash, Mini...) first, otherwise Hermes' order. Pure."""
-    hits = [e for e in entries.values()
-            if (e if "metered" in e else provider_info(str(e.get("provider") or "")))["metered"]]
-    hits.sort(key=lambda e: (str(e.get("provider") or "").lower() in METERED_PROVIDERS,
-                             not FAST_HINT.search(str(e.get("model") or ""))))
+def own_key_models(entries: dict[str, dict[str, Any]]) -> list[str]:
+    """Models on the user's own keyed endpoints (a ``providers:`` entry on the public internet, such
+    as Venice), for an explicit pick only: quick models (Flash, Mini...) first, otherwise Hermes'
+    order. Never an aggregator or a portal: those stay out of "Fast replies" (Geo, 11-12). Pure."""
+    def own(e: dict[str, Any]) -> bool:
+        slug = str(e.get("provider") or "").lower()
+        return (e.get("provider_kind") == "metered" and slug not in METERED_PROVIDERS
+                and not slug.startswith("custom:"))
+    hits = sorted((e for e in entries.values() if own(e)),
+                  key=lambda e: not FAST_HINT.search(str(e.get("model") or "")))
     return [e["id"] for e in hits]
 
 
