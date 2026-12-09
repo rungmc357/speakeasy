@@ -36,6 +36,11 @@ def test_every_rule_reaches_the_task(rule, typed):
         assert P.truthfulness(NAMES) in prompt and P.status_rule(NAMES) in prompt
 
 
+def test_the_status_tile_rule_reaches_the_task():
+    assert ("a status tile's value is the figure your verdict is about (load or CPU %, jobs waiting, minutes down), "
+            "never an unrelated one like disk free.") in P.build_task_prompt(NAMES, 1, CONTEXT)
+
+
 def test_sections_come_in_one_order_with_or_without_the_optional_blocks():
     for prompt in (P.build_task_prompt(NAMES, 1, CONTEXT), _full(), _full(typed=True)):
         assert _headings(prompt) == HEADINGS
