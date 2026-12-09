@@ -85,6 +85,15 @@ def test_the_action_set_is_closed_and_every_tool_maps_into_it():
      {"reply": "Trying it again.", "action": "none", "run_id": None, "request": None, "unkept": "retry_job"}),
     ("Starting it now.\n(start_job_now called: job j1)",
      {"reply": "Starting it now.", "action": "none", "run_id": None, "request": None, "unkept": "start_job_now"}),
+    # Only a note that ends the reply is a claim; one quoted mid-sentence or broken over lines is not.
+    ("It says (retry_job called: job j1) in the log.",
+     {"reply": "It says in the log.", "action": "none", "run_id": None, "request": None}),
+    ("The log ends with (retry_job called:\njob j1)",
+     {"reply": "The log ends with (retry_job called:\njob j1)", "action": "none", "run_id": None, "request": None}),
+    ("Told it.\n(message_job called: job j1)",
+     {"reply": "Told it.", "action": "none", "run_id": None, "request": None}),
+    ("Stopped it. (cancel_job called: job j1)",
+     {"reply": "Stopped it.", "action": "none", "run_id": None, "request": None}),
     ("Cleared it for you.", {"reply": "Cleared it for you.", "action": "none", "run_id": None, "request": None}),
     ("Cleared.\n(clear_home called)",
      {"reply": "Cleared.\n(clear_home called)", "action": "none", "run_id": None, "request": None}),
@@ -206,8 +215,10 @@ def test_a_tool_note_written_as_prose_is_asked_again_and_the_call_then_counts(se
                        tool("retry_job", job="j1", reply="Trying the photo move again."))
     body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
     assert body["action"] == "retry" and body["reply"]["text"] == "Trying the photo move again."
-    assert seen[1][-2:] == [{"role": "assistant", "content": "Trying the photo move again."},
-                            {"role": "user", "content": HC.UNKEPT_NOTE}]
+    assert seen[1][-2:] == [{"role": "assistant", "content": "Trying the photo move again."}, {
+        "role": "user", "content": "(Note from the app, not the user: you ended your reply with a retry_job note, "
+                                   "but no tool was called, so nothing happened. Call retry_job now, with the same "
+                                   "short reply.)"}]
     wait_for(lambda: hermes.calls[1:])
 
 
@@ -244,16 +255,6 @@ def test_a_start_job_now_note_without_the_call_is_never_posted_as_done(
     assert body["action"] == "none" and body["reply"]["text"] == "I said that without doing it. Ask me once more?"
     assert started == [] and len(hermes.calls) == 1 and kind_of(server, second["run_id"]) == "waiting"
     assert not [line for line in said(server) if "Starting" in line]
-
-
-def test_a_copied_start_job_note_then_a_plain_answer_is_chat_as_before(server, service, hermes):
-    seen = coordinator(service, "Looking that up.\n(start_job called: job j1)", "Paris is the capital of France.")
-    body = post(server, {"text": "what's the capital of France?", "client_id": "c_paris"})[1]
-    assert body["action"] == "none" and body["run_id"] is None
-    assert body["reply"]["text"] == "Paris is the capital of France."
-    assert seen[1][-2:] == [{"role": "assistant", "content": "Looking that up."},
-                            {"role": "user", "content": HC.UNKEPT_NOTE}]
-    assert said(server) == ["Paris is the capital of France."] and not hermes.calls
 
 
 def test_clearing_home_is_not_a_tool():
@@ -374,6 +375,19 @@ def test_a_picture_with_a_retry_starts_a_job_and_never_says_it_retried(
     wait_for(lambda: hermes.calls[1:])
     assert sent == [] and kind_of(server, run_id) == "stopped"
     assert "Trying the photo move again." not in said(server)
+
+
+def test_a_picture_with_a_retry_note_written_twice_starts_a_job_and_says_nothing_false(
+        server, service, hermes, reads_images):
+    run_id = failed_job(server, service, hermes)
+    a = stage(server, jpeg())[1]["id"]
+    note = "Trying the photo move again.\n(retry_job called: job j1)"
+    coordinator(service, note, note)
+    status, body = post(server, {"text": "try that again", "attachments": [a], "client_id": "c_pic"})
+    assert status == 200 and body["action"] == "start" and body["reply"] is None
+    wait_for(lambda: hermes.calls[1:])
+    assert kind_of(server, run_id) == "stopped"
+    assert not [line for line in said(server) if "Trying" in line or "Ask me once more" in line]
 
 
 def test_a_picture_with_a_start_job_now_starts_a_job_and_never_says_it_started(

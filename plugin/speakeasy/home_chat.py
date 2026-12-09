@@ -75,12 +75,14 @@ STATE_LINE = {"retry": "Trying {name} again.", "start_now": "Starting {name} now
 NOT_STARTED = "I couldn't start {name}. It may have already started or finished."
 WHICH_JOB = "I couldn't tell which job you mean. Which one?"
 STOPPED_TOGETHER = "A few jobs stopped together. Open that card to retry one."
-STATE_TOOLS = frozenset({"retry_job", "start_job_now"})   # a reply about these claims a change
 NOT_DONE = "I said that without doing it. Ask me once more?"
-# What the coordinator is told when it wrote that something is done or under way with no tool call.
+# What the coordinator is told when it wrote that work is under way with no tool call.
 UNKEPT_NOTE = ("(Note from the app, not the user: you wrote that you're doing it, but no tool was called, "
-               "so nothing happened. Call the tool now (start_job once for each ask that needs work), with "
-               "the same short reply.)")
+               "so nothing started. Call start_job now, once for each ask that needs work, with the "
+               "same short reply.)")
+# The same when its reply ended in a retry_job or start_job_now note with no call behind it.
+UNKEPT_STATE_NOTE = ("(Note from the app, not the user: you ended your reply with a {tool} note, but no tool "
+                     "was called, so nothing happened. Call {tool} now, with the same short reply.)")
 RETRY_WORDS = "That failed. Please try again: {what}"   # the Mac's Retry button sends the job these words
 EXTRA_JOBS = 3                # "two asks in one message are two jobs": at most this many more per message
 CHOICE_META = "home_model"    # the coordinator's model pick, a catalog id ("provider/model"); unset = Auto
@@ -728,7 +730,10 @@ _TOOL_ACTION = {"start_job": "start", "message_job": "follow_up", "cancel_job": 
 _HISTORY_TOOL = {"start": "start_job called: job", "follow_up": "message_job called: job",
                  "cancel": "cancel_job called: job", "retry": "retry_job called: job",
                  "start_now": "start_job_now called: job"}
-_TOOL_NOTE = r"\s*\((start_job_now|(?:start|message|cancel|retry)_job) called[^)]*\)"
+# A history note the model copied into its prose is taken out of the reply.
+_TOOL_NOTE = r"\s*\((?:start|message|cancel)_job called[^)]*\)"
+# A retry or start-now note: one that ends the reply claims a change that never happened (``unkept``).
+_STATE_NOTE = r"\s*\((retry_job|start_job_now) called[^)\n]*\)"
 
 
 def _plain(reply: str) -> dict[str, Any]:
@@ -897,10 +902,9 @@ def parse(raw: Any, aliases: dict[str, str], titles: dict[str, str] | None = Non
             if not isinstance(data, dict) or "action" not in data and "reply" not in data:
                 data = None
         if data is None:
-            # A tool's history note copied into prose: the model claimed the call without making it.
-            note = re.search(_TOOL_NOTE, text)
+            note = re.search(_STATE_NOTE + r"\Z", text)
             noted = {"unkept": note.group(1)} if note else {}
-            text = re.sub(_TOOL_NOTE, "", text).strip() or text
+            text = re.sub(f"{_TOOL_NOTE}|{_STATE_NOTE}", "", text).strip() or text
             return {"reply": us_units_first(text)[:REPLY_CHARS], "action": "none", "run_id": None, "request": None,
                     **noted}
     action = str(data.get("action") or "none").strip().lower()
@@ -2000,18 +2004,17 @@ class HomeChat:
             # "Looking for a rain jacket." with no tool call starts nothing (seen live on a fast model):
             # ask once more, showing it what it wrote, so the work it promised really starts.
             retried, again = self._decide(context_text, history, (jobs, aliases), len(ids), focus=focus,
-                                          unkept=decided["reply"])
+                                          unkept=decided["reply"], noted=decided.get("unkept"))
+            noted = decided.get("unkept") or (retried or {}).get("unkept")
             if retried is not None and retried["action"] != "none":
                 decided, model = {**retried, "reply": retried["reply"] or decided["reply"]}, again or model
-            elif retried is not None and not claims_work(retried["reply"]) and not retried.get("unkept") \
-                    and decided.get("unkept") not in STATE_TOOLS:
+            elif retried is not None and not claims_work(retried["reply"]) and not noted:
                 decided, model = retried, again or model   # on reflection it was only chat
-            elif decided.get("unkept", "start_job") != "start_job" \
-                    or retried is not None and retried.get("unkept") in STATE_TOOLS:
+            elif noted:
                 # A retry or start-now note in either answer and still no call: never posted as
-                # done, and not a job either.
+                # done, and not a job either. With a picture the rule below starts one, so no line.
                 logger.info("speakeasy: Home's coordinator wrote a tool's note without calling it, asked twice")
-                decided = _plain(NOT_DONE)
+                decided = _plain("" if ids else NOT_DONE)
             else:
                 # Promised twice (or no second answer) and still no call: the user's words run as a
                 # job, as Home always did.
@@ -2554,7 +2557,8 @@ class HomeChat:
         return _clip(text, RESULT_CHARS)
 
     def _decide(self, text: str, history: list[dict[str, Any]], jobs: tuple[str, dict[str, str]] | str,
-                attachments: int, focus: str | None = None, unkept: str | None = None) -> tuple[dict[str, Any] | None, dict | None]:
+                attachments: int, focus: str | None = None, unkept: str | None = None,
+                noted: str | None = None) -> tuple[dict[str, Any] | None, dict | None]:
         job_lines, aliases = jobs if isinstance(jobs, tuple) else (jobs, {})
         name = (self.svc.settings.get() or {}).get("assistant_name") or "Hermes"
         note = (f"- The user attached {attachments} picture(s), video(s) or file(s). Only a job can open them: use "
@@ -2582,7 +2586,8 @@ class HomeChat:
         messages.append({"role": "user", "content": text or "(pictures, no words)"})
         if unkept:
             messages.append({"role": "assistant", "content": unkept})
-            messages.append({"role": "user", "content": UNKEPT_NOTE})
+            messages.append({"role": "user",
+                             "content": UNKEPT_STATE_NOTE.format(tool=noted) if noted else UNKEPT_NOTE})
         try:
             raw, model = self._model_call(messages)
         except Exception as exc:
