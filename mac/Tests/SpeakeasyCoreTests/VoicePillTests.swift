@@ -132,4 +132,73 @@ final class VoicePillTests: XCTestCase {
         pill.sending(at: t0)
         XCTAssertFalse(pill.visible)
     }
+
+    // MARK: VoiceOver announcements (the pill is click-through and never takes focus)
+
+    func testAnnouncesCantHearOncePerSilentStretch() {
+        var pill = VoicePill(); var say = VoicePill.Announcer()
+        pill.pressed(at: t0); XCTAssertNil(say.next(pill, at: t0))
+        pill.started(at: t0); XCTAssertNil(say.next(pill, at: at(0.5)), "recording normally: silent")
+        XCTAssertEqual(say.next(pill, at: at(2.1)), "Can't hear you")
+        XCTAssertNil(say.next(pill, at: at(2.2)), "said once, not every tick")
+        XCTAssertNil(say.next(pill, at: at(4)))
+        pill.level(0.6, at: at(4.5))
+        XCTAssertNil(say.next(pill, at: at(4.6)), "heard a voice: the hint is gone, nothing said")
+        XCTAssertNil(say.next(pill, at: at(9)), "a short pause after talking isn't a broken mic")
+        XCTAssertEqual(say.next(pill, at: at(10.6)), "Can't hear you", "a new silent stretch says it again")
+    }
+
+    func testAnnouncesEachEndingOnce() {
+        var pill = VoicePill(); var say = VoicePill.Announcer()
+        pill.pressed(at: t0); pill.started(at: t0); _ = say.next(pill, at: t0)
+        pill.sending(at: at(3)); XCTAssertNil(say.next(pill, at: at(3)))
+        pill.delivered(true, at: at(3.2))
+        XCTAssertEqual(say.next(pill, at: at(3.2)), "Sent to Home")
+        XCTAssertNil(say.next(pill, at: at(3.5)))
+        pill.tick(at: at(4.3)); XCTAssertNil(say.next(pill, at: at(4.3)))
+        // A slow send that fails after the pill faded comes back to say so, and that is announced.
+        pill.delivered(false, at: at(6))
+        XCTAssertEqual(say.next(pill, at: at(6)), "Didn't send. It's on Home")
+    }
+
+    func testAnnouncesEveryFailureReason() {
+        let outcomes: [VoicePill.Outcome] = [.tooShort, .nothingHeard, .notSent, .noMic,
+                                             .blocked(.onCall), .blocked(.notPaired),
+                                             .blocked(.noVoiceMessages), .blocked(.busy)]
+        for outcome in outcomes {
+            var pill = VoicePill(); var say = VoicePill.Announcer()
+            pill.pressed(at: t0); _ = say.next(pill, at: t0)
+            pill.finish(outcome, at: at(0.3))
+            XCTAssertEqual(say.next(pill, at: at(0.3)), outcome.text)
+            XCTAssertFalse(outcome.text.isEmpty)
+        }
+    }
+
+    func testSameEndingTwiceInARowIsAnnouncedBothTimes() {
+        var pill = VoicePill(); var say = VoicePill.Announcer()
+        pill.pressed(at: t0); _ = say.next(pill, at: t0)
+        pill.finish(.tooShort, at: at(0.2)); XCTAssertEqual(say.next(pill, at: at(0.2)), "Hold to talk")
+        pill.tick(at: at(1.3)); _ = say.next(pill, at: at(1.3))
+        pill.pressed(at: at(2)); _ = say.next(pill, at: at(2))
+        pill.finish(.tooShort, at: at(2.2)); XCTAssertEqual(say.next(pill, at: at(2.2)), "Hold to talk")
+    }
+
+    func testCancelledSaysNothing() {
+        var pill = VoicePill(); var say = VoicePill.Announcer()
+        pill.pressed(at: t0); pill.started(at: t0); _ = say.next(pill, at: t0)
+        pill.cancel()
+        XCTAssertNil(say.next(pill, at: at(0.5)))
+    }
+
+    // MARK: Reduce Motion level meter
+
+    func testReduceMotionMeterLightsBarsByLevel() {
+        XCTAssertEqual(VoicePill.litBars(0, of: 14), 0, "silence: nothing lit")
+        XCTAssertEqual(VoicePill.litBars(-1, of: 14), 0)
+        XCTAssertEqual(VoicePill.litBars(.nan, of: 14), 0)
+        XCTAssertEqual(VoicePill.litBars(0.5, of: 14), 7)
+        XCTAssertEqual(VoicePill.litBars(1, of: 14), 14)
+        XCTAssertEqual(VoicePill.litBars(3, of: 14), 14)
+        XCTAssertGreaterThan(VoicePill.litBars(VoicePill.heardLevel, of: 14), 0, "a voice lights at least one bar")
+    }
 }
