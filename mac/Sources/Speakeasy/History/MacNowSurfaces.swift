@@ -83,7 +83,7 @@ struct MacNowCallControls: View {
             .accessibilityLabel(paused ? "Call paused" : "On call")
             .accessibilityValue(stage)
             .accessibilityHint(caption)
-            .accessibilityAddTraits(.updatesFrequently)
+            .accessibilityAddTraits([.isStaticText, .updatesFrequently])
             .accessibilityIdentifier("mac-now-call-status")
             if let since = presentationState.callStartedAt {
                 TimelineView(.periodic(from: since, by: 1)) { ctx in

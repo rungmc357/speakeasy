@@ -17,6 +17,8 @@ final class SpeakeasyWindow: NSPanel {
     var onBarMoved: () -> Void = {}
     /// ⌘V on the bar: true when it took the pasteboard's pictures or files for the call.
     var onBarPaste: () -> Bool = { false }
+    /// Esc that reached the window (nothing focused used it): true when it was handled (SPK-734).
+    var onEscape: () -> Bool = { false }
 
     static let titledMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
     static let barMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
@@ -37,6 +39,17 @@ final class SpeakeasyWindow: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
+
+    /// SPK-734: Esc reaches the window only when no view used it (a focused field clears or leaves
+    /// first), so this is the call view's last step: collapse to the bar.
+    override func cancelOperation(_ sender: Any?) {
+        if !onEscape() { super.cancelOperation(sender) }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty, onEscape() { return }
+        super.keyDown(with: event)
+    }
     override var canBecomeMain: Bool { mode != .bar }
 
     /// Style, level, Spaces and size limits for a mode. The frame is the controller's job.
