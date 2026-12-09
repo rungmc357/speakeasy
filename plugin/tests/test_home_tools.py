@@ -86,6 +86,8 @@ def test_the_action_set_is_closed_and_every_tool_maps_into_it():
     ("Starting it now.\n(start_job_now called: job j1)",
      {"reply": "Starting it now.", "action": "none", "run_id": None, "request": None, "unkept": "start_job_now"}),
     ("Cleared it for you.", {"reply": "Cleared it for you.", "action": "none", "run_id": None, "request": None}),
+    ("Cleared.\n(clear_home called)",
+     {"reply": "Cleared.\n(clear_home called)", "action": "none", "run_id": None, "request": None}),
 ])
 def test_parse_checks_a_tool_call_before_anything_is_done(raw, want):
     assert HC.parse(raw, {"j1": "run_1"}) == want
@@ -256,6 +258,20 @@ def test_a_copied_start_job_note_then_a_plain_answer_is_chat_as_before(server, s
 def test_clearing_home_is_not_a_tool():
     assert HC.parse(tool("clear_home", undo=False, reply="Cleared."), {"j1": "run_1"}) is None
     assert "clear_home" not in HC._PROMPT
+
+
+def test_a_clear_home_call_from_old_habit_clears_nothing_and_the_users_words_run_as_a_job(
+        server, service, hermes, monkeypatch):
+    # Any tool Home doesn't offer goes the way it goes on main: the user's own words become a job.
+    cleared: list[tuple] = []
+    monkeypatch.setattr(service, "now_clear_seen", lambda *a, **k: cleared.append((a, k)) or {})
+    coordinator(service, tool("clear_home", undo=False, reply="Cleared."))
+    status, body = post(server, {"text": "clear my home screen", "client_id": "c_clear"})
+    assert status == 200 and body["action"] == "start" and body["run_id"]
+    call = wait_for(lambda: hermes.calls)[0]
+    assert "clear my home screen" in str(call["input"])
+    assert cleared == [] and service.store.get_meta("now_cleared_at") is None
+    assert "Cleared." not in said(server)
 
 
 def test_the_prompt_names_each_new_tool_once_and_stays_near_its_size():
