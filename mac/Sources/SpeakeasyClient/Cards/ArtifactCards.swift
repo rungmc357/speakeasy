@@ -50,7 +50,11 @@ struct ExploreSection: View {
                 Spacer(minLength: 4)
             }
             ScrollView(.horizontal) {
-                LazyHStack(spacing: 12) {
+                // SPK-693: tiles share a top edge and one height, whether or not each has a picture.
+                // A centred row left a text-only tile floating between empty bands beside a pictured
+                // one. The row is eager (a section holds a handful of things) so the tallest tile is
+                // always measured, sized to its tallest tile, and each tile fills that height.
+                ExploreTileRow {
                     ForEach(Array(items.enumerated()), id: \.offset) { i, item in
                         // One thing fills the width; several peek the next one so the swipe is obvious.
                         EntityTile(item: item, entity: item["_entity"].string ?? entity)
@@ -80,6 +84,17 @@ struct ExploreSection: View {
                 .frame(maxWidth: .infinity).accessibilityHidden(true)
             }
         }
+    }
+}
+
+/// SPK-693: a carousel's row of tiles, top-aligned and as tall as its tallest tile. Each tile
+/// stretches to that height (`EntityTile` fills it, its facts and buttons pinned to the bottom), so
+/// a text-only tile beside a pictured one shares its top, its bottom and its button line.
+struct ExploreTileRow<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) { content }
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -187,6 +202,9 @@ struct EntityTile: View {
                 }
             }
             }
+            // SPK-693: in a row with a taller tile, the gap opens here, so every tile's facts and
+            // buttons sit on the same line at the bottom.
+            Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 4) {
                 let sub = item["sub"].string ?? item["creator"].string
                 // "Old Town, Springfield · Springfield": the city only when the line doesn't already say it.
@@ -222,6 +240,7 @@ struct EntityTile: View {
             }
             .padding(12)
         }
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(look.well))
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(look.hairline))
