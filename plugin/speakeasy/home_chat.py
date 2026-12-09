@@ -72,6 +72,7 @@ JOB_STATE = {"retry": "stopped", "start_now": "waiting"}
 WRONG_STATE = {"retry": "I can only retry a job that stopped, and {name} hasn't.",
                "start_now": "I can only start a job early while it waits on another, and {name} isn't waiting."}
 STATE_LINE = {"retry": "Trying {name} again.", "start_now": "Starting {name} now."}
+NOT_STARTED = "I couldn't start {name}. It may have already started or finished."
 WHICH_JOB = "I couldn't tell which job you mean. Which one?"
 WHICH_STOPPED = "A few jobs stopped together. Open that card and retry the one you want."
 STATE_TOOLS = frozenset({"retry_job", "start_job_now"})   # a reply about these claims a change
@@ -2044,6 +2045,13 @@ class HomeChat:
                     logger.info("speakeasy: Home's job reply guessed at the job's answer; kept the acknowledgement")
                     decided = {**decided, "reply": deferred}
         decided = self._checked(decided, on_home)
+        if decided["action"] == "start_now":
+            # Before its reply is posted: the job may have started or ended since the list was read.
+            try:
+                self.svc.start_now(decided["run_id"])
+            except Exception as exc:
+                logger.info("speakeasy: Home's start-now found nothing to start (%s)", type(exc).__name__)
+                decided = _plain(NOT_STARTED.format(name=job_name(decided["what"]) or "that job"))
         answering = None   # the idem key of the question this message answers
         if decided["action"] == "follow_up":
             answering = self._asking(decided["run_id"])
@@ -2125,11 +2133,7 @@ class HomeChat:
                 started = self.svc.task_message(decided["run_id"], msg, device_id)
                 run_id = started.get("run_id") or decided["run_id"]
             elif action == "start_now":
-                run_id = decided["run_id"]
-                try:
-                    self.svc.start_now(run_id)
-                except Exception as exc:  # it started by itself meanwhile: the reply still stands
-                    logger.info("speakeasy: Home's start-now found nothing waiting (%s)", type(exc).__name__)
+                run_id = decided["run_id"]   # started above, before its reply was posted
             elif action != "none":   # "quick" became an answer or a job
                 raise ValueError(f"Home action {action!r} has no handler")
         except Exception:

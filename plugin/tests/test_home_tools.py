@@ -9,6 +9,7 @@ import pytest
 
 from fakes import http, wait_for
 from speakeasy import home_chat as HC
+from speakeasy.service import ServiceError
 from test_home_chat import coordinator, post, stream
 from test_home_chat_says_when_done import finish, start_held
 from test_home_held_jobs import items, quick, repo, two  # noqa: F401  (quick and repo are fixtures)
@@ -161,6 +162,26 @@ def test_start_job_now_starts_the_held_job_beside_the_other(server, service, her
     assert "(waiting on another job, started" in seen[0][0]["content"]
     wait_for(lambda: len(hermes.calls) == 2)
     assert "settings page" in str(hermes.calls[1]["input"])
+
+
+@pytest.mark.parametrize("refusal", [ServiceError(409, "That job isn't waiting, so there's nothing to start."),
+                                     ServiceError(404, "I couldn't find that task."), RuntimeError("the store is closed")])
+def test_start_job_now_that_the_service_refuses_says_so_and_never_says_starting(
+        server, service, hermes, repo, monkeypatch, refusal):  # noqa: F811
+    # The job started or ended between the turn's read of the list and the call.
+    _, second, _ = two(server, service, hermes, repo)
+    wait_for(lambda: kind_of(server, second["run_id"]) == "waiting")
+
+    def refuse(run_id):
+        raise refusal
+    monkeypatch.setattr(service, "start_now", refuse)
+    coordinator(service, tool("start_job_now", job="j1", reply="Starting the settings refactor now."))
+    status, body = post(server, {"text": "just start it", "client_id": "c_now"})
+    assert status == 200 and body["action"] == "none" and body["run_id"] is None
+    assert body["reply"]["text"] == ("I couldn't start \u201cRefactor the settings page\u201d. "
+                                     "It may have already started or finished.")
+    assert not [line for line in said(server) if "Starting" in line]
+    assert len(hermes.calls) == 1 and kind_of(server, second["run_id"]) == "waiting"
 
 
 def test_start_job_now_on_a_running_job_says_so_and_does_nothing(server, service, hermes, monkeypatch):
