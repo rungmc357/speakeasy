@@ -25,7 +25,7 @@ enum SettingsPages {
         case .behavior: return "Behavior"
         case .delivery: return "Delivery"
         case .approvals: return "Approvals"
-        case .home: return "Home"
+        case .home: return SettingsWords.smartHomeTab
         case .connection: return "Connection"
         case .about: return "About"
         }
@@ -40,7 +40,7 @@ enum SettingsPages {
         case .behavior: return "slider.horizontal.3"
         case .delivery: return "paperplane"
         case .approvals: return "checkmark.shield"
-        case .home: return "house"
+        case .home: return SettingsWords.smartHomeSymbol
         case .connection: return "network"
         case .about: return "info.circle"
         }
@@ -802,9 +802,10 @@ private struct BehaviorSettings: View {
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 RoutingModelPicker(app: app)
-                Text(app.status?.routingHint ?? "Stored in your Hermes config under auxiliary → speakeasy_router.")
-                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(SettingsWords.routingSaved)
+                    .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                TechnicalDetails(lines: [app.status?.routingHint ?? SettingsWords.routingTechnical])
             }
         }
     }
@@ -1086,13 +1087,14 @@ private struct ConnectionSettings: View {
                         Button("Unpair", role: .destructive) { confirmUnpair = true }
                     }
                 }
+                if app.isPaired { TechnicalDetails(lines: [SettingsWords.unpairTechnical]) }
             }
         }
         .formStyle(.grouped)
         .confirmationDialog("Unpair this Mac?", isPresented: $confirmUnpair) {
             Button("Unpair", role: .destructive) { app.unpair() }
         } message: {
-            Text("The device token is removed from this Mac's Keychain. Revoke it on the server with hermes voice revoke.")
+            Text(SettingsWords.unpairMessage)
         }
     }
 }

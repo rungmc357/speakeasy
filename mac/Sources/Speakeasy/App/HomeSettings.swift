@@ -73,7 +73,52 @@ struct HomeDevicePicker: View {
     }
 }
 
-/// Settings › Home.
+/// SPK-738: the engineer-only lines (env vars, config paths, `hermes …` commands), closed by
+/// default. A real DisclosureGroup, so Tab reaches it and Space opens it.
+struct TechnicalDetails: View {
+    let lines: [String]
+    @State private var open: Bool
+
+    init(lines: [String], open: Bool = false) {
+        self.lines = lines
+        _open = State(initialValue: open)
+    }
+
+    var body: some View {
+        DisclosureGroup(SettingsWords.technicalDetails, isExpanded: $open) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(lines, id: \.self) { line in
+                    Text(line).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 2)
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .accessibilityIdentifier("settings.technicalDetails")
+    }
+}
+
+/// Smart Home when Hermes has no Home Assistant: plain words, the env-var detail tucked away.
+struct HomeUnavailable: View {
+    let reason: String
+    var detailsOpen = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(SettingsWords.homeReason(reason), systemImage: "lightbulb.slash")
+                .foregroundStyle(.secondary)
+            Text(SettingsWords.homeSetUp)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TechnicalDetails(lines: [SettingsWords.homeTechnical]
+                             + [SettingsWords.homeReasonTechnical(reason)].compactMap { $0 },
+                             open: detailsOpen)
+        }
+    }
+}
+
+/// Settings › Smart Home (Home Assistant). Not Speakeasy's Home screen.
 struct HomeSettings: View {
     @EnvironmentObject var app: AppModel
     @State private var selection: Set<String> = []
@@ -98,11 +143,7 @@ struct HomeSettings: View {
                         .disabled(!info.enabled)
                         .opacity(info.enabled ? 1 : 0.5)
                 } else {
-                    Label(info.reason.isEmpty ? "Home Assistant isn't set up in Hermes." : info.reason,
-                          systemImage: "house.slash")
-                        .foregroundStyle(.secondary)
-                    Text("Home control uses the Home Assistant connection your Hermes already has (HASS_URL and HASS_TOKEN in its .env). Set that up in Hermes, then come back here.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HomeUnavailable(reason: info.reason)
                     Spacer()
                 }
             } else if let error = app.homeError {
@@ -189,9 +230,48 @@ enum HomeSmoke {
         }
         let settings = window(HomeSettingsPreview().frame(width: 560, height: 470), NSSize(width: 560, height: 470), "Home")
         let step = window(HomeStepPreview().padding(24).frame(width: 520, height: 460), NSSize(width: 520, height: 460), "Setup")
+        // SPK-738: Hermes without Home Assistant, as an older plugin words it (env var in the reason).
+        let oldReason = "Hermes doesn't have Home Assistant set up (HASS_TOKEN)."
+        func unavailable(_ open: Bool) -> some View {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(homeExplainerFallback).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HomeUnavailable(reason: oldReason, detailsOpen: open)
+                Spacer()
+            }.padding(20).frame(width: 560, height: 470).background(Color(nsColor: .windowBackgroundColor))
+        }
+        let missing = window(unavailable(false), NSSize(width: 560, height: 470), "Smart Home")
+        let missingOpen = window(unavailable(true), NSSize(width: 560, height: 470), "Smart Home")
+        let routing = window(Form {
+            Section("Task routing") {
+                Text(routingExplainerFallback).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(SettingsWords.routingSaved).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TechnicalDetails(lines: [SettingsWords.routingTechnical], open: true)
+            }
+            Section { TechnicalDetails(lines: [SettingsWords.unpairTechnical]) }
+        }.formStyle(.grouped).frame(width: 560, height: 360), NSSize(width: 560, height: 360), "Behavior")
+        // The real toolbar tabs, every tab shown: none may fall into the overflow chevron.
+        let tabs = NSTabViewController()
+        tabs.tabStyle = .toolbar
+        for tab in SettingsPages.tabs(approvals: true) {
+            let host = NSHostingController(rootView: Color.clear)
+            host.preferredContentSize = SettingsPages.size
+            let item = NSTabViewItem(viewController: host)
+            item.label = SettingsPages.title(tab)
+            item.image = NSImage(systemSymbolName: SettingsPages.symbol(tab), accessibilityDescription: item.label)
+            tabs.addTabViewItem(item)
+        }
+        let bar = NSWindow(contentViewController: tabs)
+        bar.styleMask = [.titled, .closable]
+        bar.toolbarStyle = .preference
+        bar.setContentSize(SettingsPages.size)
+        bar.makeKeyAndOrderFront(nil)
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            for (w, name) in [(settings, "home-settings"), (step, "home-setup")] {
+            let all = bar.toolbar?.items.count ?? 0, visible = bar.toolbar?.visibleItems?.count ?? 0
+            print("settings toolbar: \(visible) of \(all) tabs visible at width \(Int(bar.frame.width)) "
+                  + "(\(SettingsPages.tabs(approvals: true).map(SettingsPages.title).joined(separator: ", ")))")
+            for (w, name) in [(settings, "home-settings"), (step, "home-setup"), (missing, "home-settings-missing"),
+                              (missingOpen, "home-settings-missing-details"), (routing, "routing-details")] {
                 guard let view = w.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
@@ -229,7 +309,7 @@ private struct HomeStepPreview: View {
             Text("Control your home by voice, instantly.").foregroundStyle(.secondary)
             HomeStepContent(selection: $selection, info: HomeSmoke.sample).frame(maxHeight: .infinity)
             HStack { Button("Back") {}; Spacer(); Button("Not now") {}; Button("Turn on") {}.keyboardShortcut(.defaultAction) }
-            Text("You can change this any time in Settings › Home.").font(.caption).foregroundStyle(.secondary)
+            Text("You can change this any time in Settings › \(SettingsWords.smartHomeTab).").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
