@@ -216,6 +216,43 @@ def test_a_tool_note_written_twice_without_the_call_is_never_posted_as_done(serv
     assert kind_of(server, run_id) == "stopped" and len(hermes.calls) == 1
 
 
+def test_a_tool_note_in_the_second_answer_only_is_not_done_and_starts_no_job(server, service, hermes):
+    run_id = failed_job(server, service, hermes)
+    coordinator(service, "On it.", "Trying the photo move again.\n(retry_job called: job j1)")
+    body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
+    assert body["action"] == "none" and body["reply"]["text"] == "I said that without doing it. Ask me once more?"
+    assert kind_of(server, run_id) == "stopped" and len(hermes.calls) == 1
+    assert "Trying the photo move again." not in said(server)
+
+
+NOW_NOTE = "Starting the settings refactor now.\n(start_job_now called: job j1)"
+
+
+@pytest.mark.parametrize("answers", [(NOW_NOTE, NOW_NOTE), (NOW_NOTE, "Starting the settings refactor now."),
+                                     ("On it.", NOW_NOTE)])
+def test_a_start_job_now_note_without_the_call_is_never_posted_as_done(
+        server, service, hermes, repo, monkeypatch, answers):  # noqa: F811
+    _, second, _ = two(server, service, hermes, repo)
+    wait_for(lambda: kind_of(server, second["run_id"]) == "waiting")
+    started: list[str] = []
+    monkeypatch.setattr(service, "start_now", lambda rid: started.append(rid))
+    coordinator(service, *answers)
+    body = post(server, {"text": "just start it", "client_id": "c_now"})[1]
+    assert body["action"] == "none" and body["reply"]["text"] == "I said that without doing it. Ask me once more?"
+    assert started == [] and len(hermes.calls) == 1 and kind_of(server, second["run_id"]) == "waiting"
+    assert not [line for line in said(server) if "Starting" in line]
+
+
+def test_a_copied_start_job_note_then_a_plain_answer_is_chat_as_before(server, service, hermes):
+    seen = coordinator(service, "Looking that up.\n(start_job called: job j1)", "Paris is the capital of France.")
+    body = post(server, {"text": "what's the capital of France?", "client_id": "c_paris"})[1]
+    assert body["action"] == "none" and body["run_id"] is None
+    assert body["reply"]["text"] == "Paris is the capital of France."
+    assert seen[1][-2:] == [{"role": "assistant", "content": "Looking that up."},
+                            {"role": "user", "content": HC.UNKEPT_NOTE}]
+    assert said(server) == ["Paris is the capital of France."] and not hermes.calls
+
+
 def test_clearing_home_is_not_a_tool():
     assert HC.parse(tool("clear_home", undo=False, reply="Cleared."), {"j1": "run_1"}) is None
     assert "clear_home" not in HC._PROMPT

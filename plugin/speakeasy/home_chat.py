@@ -2006,10 +2006,11 @@ class HomeChat:
             elif retried is not None and not claims_work(retried["reply"]) and not retried.get("unkept") \
                     and decided.get("unkept") not in STATE_TOOLS:
                 decided, model = retried, again or model   # on reflection it was only chat
-            elif decided.get("unkept", "start_job") != "start_job":
-                # A retry or start-now note copied twice without the call: never posted as done,
-                # and not a job either.
-                logger.info("speakeasy: Home's coordinator wrote a tool's note twice without calling it")
+            elif decided.get("unkept", "start_job") != "start_job" \
+                    or retried is not None and retried.get("unkept") in STATE_TOOLS:
+                # A retry or start-now note in either answer and still no call: never posted as
+                # done, and not a job either.
+                logger.info("speakeasy: Home's coordinator wrote a tool's note without calling it, asked twice")
                 decided = _plain(NOT_DONE)
             else:
                 # Promised twice (or no second answer) and still no call: the user's words run as a
