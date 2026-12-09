@@ -736,9 +736,10 @@ _TOOL_NOTE = r"\s*\((?:start|message|cancel)_job called[^)]*\)"
 _STATE_NOTE = r"\s*\((retry_job|start_job_now) called[^)\n]*\)"
 
 
-def _plain(reply: str) -> dict[str, Any]:
-    """A tool call that can't be carried out: the reply says why, and nothing is done."""
-    return {"reply": reply, "action": "none", "run_id": None, "request": None, "extra": []}
+def _plain(reply: str, extra: Any = None) -> dict[str, Any]:
+    """A tool call that can't be carried out: the reply says why, and nothing is done. *extra*: the
+    message's other asks (the refused decision's own), which still start."""
+    return {"reply": reply, "action": "none", "run_id": None, "request": None, "extra": list(extra or [])}
 
 
 def finish_line(status: str | None, result: Any = None, summary: Any = None, *, title: Any = None,
@@ -916,7 +917,8 @@ def parse(raw: Any, aliases: dict[str, str], titles: dict[str, str] | None = Non
     request = data.get("request")
     request = " ".join(request.split()) if isinstance(request, str) and request.strip() else None
     if action in JOB_STATE and not run_id:
-        return _plain(WHICH_JOB)
+        return _plain(WHICH_JOB, [e["request"] for e in data.get("extra") or []
+                                  if isinstance(e, dict) and isinstance(e.get("request"), str)])
     if action in {"follow_up", "cancel"} and not run_id:
         return None
     if action == "quick" and not request:
@@ -1954,9 +1956,10 @@ class HomeChat:
         job = on_home.get(decided["run_id"]) or {}
         name = job_name(job.get("title")) or "that job"
         if job.get("kind") != JOB_STATE[action] or (action == "start_now" and not job.get("startable")):
-            return _plain(WRONG_STATE[action].format(name=name))
+            return _plain(WRONG_STATE[action].format(name=name), decided.get("extra"))
         if action == "retry" and job.get("grouped"):
-            return _plain(STOPPED_TOGETHER)   # one card for several stopped jobs: its title names them all
+            # One card for several stopped jobs: its title names them all.
+            return _plain(STOPPED_TOGETHER, decided.get("extra"))
         return {**decided, "what": job.get("title") or "",
                 "reply": decided["reply"] or STATE_LINE[action].format(name=name)}
 
@@ -2055,7 +2058,8 @@ class HomeChat:
                 self.svc.start_now(decided["run_id"])
             except Exception as exc:
                 logger.info("speakeasy: Home's start-now found nothing to start (%s)", type(exc).__name__)
-                decided = _plain(NOT_STARTED.format(name=job_name(decided["what"]) or "that job"))
+                decided = _plain(NOT_STARTED.format(name=job_name(decided["what"]) or "that job"),
+                                 decided.get("extra"))
         answering = None   # the idem key of the question this message answers
         if decided["action"] == "follow_up":
             answering = self._asking(decided["run_id"])

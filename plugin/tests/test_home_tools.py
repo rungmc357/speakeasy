@@ -23,6 +23,9 @@ def tool(name, **args):
     return {"tool": name, "text": "", "args": args}
 
 
+GIFT = tool("start_job", request="Find Sam a birthday gift", more_jobs=[], reply="And a gift for Sam.")
+
+
 def said(server):
     return [e["text"] for e in stream(server) if e["kind"] == "message" and e.get("role") == "assistant"]
 
@@ -81,6 +84,8 @@ def test_the_action_set_is_closed_and_every_tool_maps_into_it():
     (tool("retry_job", job=7, reply="Trying it again."), WHICH),
     (tool("start_job_now", job="", reply="Starting it."), WHICH),
     ('{"reply":"Again.","action":"retry"}', WHICH),
+    ({**tool("retry_job", job="j7", reply="Trying it again."), "more": [GIFT]},
+     {**WHICH, "extra": ["Find Sam a birthday gift"]}),
     ("Trying it again. (retry_job called: job j1)",
      {"reply": "Trying it again.", "action": "none", "run_id": None, "request": None, "unkept": "retry_job"}),
     ("Starting it now.\n(start_job_now called: job j1)",
@@ -157,6 +162,18 @@ def test_retrying_a_finished_job_says_so_and_does_nothing(server, service, herme
     assert len(hermes.calls) == 1
 
 
+def test_a_refused_retry_still_starts_the_messages_other_ask(server, service, hermes, monkeypatch):
+    start_held(server, service, hermes)
+    sent: list[str] = []
+    monkeypatch.setattr(service, "task_message", lambda *a, **k: sent.append(a[0]) or {})
+    coordinator(service, {**tool("retry_job", job="j1", reply="Trying it again."), "more": [GIFT]})
+    body = post(server, {"text": "retry the cafe one and find Sam a birthday gift", "client_id": "c_two"})[1]
+    assert body["action"] == "none" and body["run_id"] is None
+    assert body["reply"]["text"] == "I can only retry a job that stopped, and the A quiet cafe near the river hasn't."
+    call = wait_for(lambda: hermes.calls[1:])[0]
+    assert "Find Sam a birthday gift" in str(call["input"]) and sent == []
+
+
 def test_a_job_the_model_made_up_gets_a_question_and_no_job(server, service, hermes):
     coordinator(service, tool("retry_job", job="j4", reply="Trying it again."))
     body = post(server, {"text": "retry it", "client_id": "c_r"})[1]
@@ -194,6 +211,24 @@ def test_start_job_now_that_the_service_refuses_says_so_and_never_says_starting(
                                      "It may have already started or finished.")
     assert not [line for line in said(server) if "Starting" in line]
     assert len(hermes.calls) == 1 and kind_of(server, second["run_id"]) == "waiting"
+
+
+def test_a_start_job_now_the_service_refuses_still_starts_the_messages_other_ask(
+        server, service, hermes, repo, monkeypatch):  # noqa: F811
+    _, second, _ = two(server, service, hermes, repo)
+    wait_for(lambda: kind_of(server, second["run_id"]) == "waiting")
+
+    def refuse(run_id):
+        raise ServiceError(409, "That job isn't waiting, so there's nothing to start.")
+    monkeypatch.setattr(service, "start_now", refuse)
+    coordinator(service, {**tool("start_job_now", job="j1", reply="Starting the settings refactor now."),
+                          "more": [GIFT]})
+    body = post(server, {"text": "just start it, and find Sam a birthday gift", "client_id": "c_now"})[1]
+    assert body["action"] == "none" and body["reply"]["text"] == (
+        "I couldn't start \u201cRefactor the settings page\u201d. It may have already started or finished.")
+    call = wait_for(lambda: hermes.calls[1:])[0]
+    assert "Find Sam a birthday gift" in str(call["input"])
+    assert kind_of(server, second["run_id"]) == "waiting"
 
 
 def test_start_job_now_on_a_running_job_says_so_and_does_nothing(server, service, hermes, monkeypatch):
