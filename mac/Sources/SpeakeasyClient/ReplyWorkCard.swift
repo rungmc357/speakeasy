@@ -44,26 +44,35 @@ public struct ReplyWorkCard: View {
             Button {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
             } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: symbol)
-                        .font(.system(size: 18))
-                        .foregroundStyle(work.failed ? Color.orange : work.running || work.answered ? Color.accentColor : Color.secondary)
-                    if work.running && !expanded && !typeSize.isAccessibilitySize {
-                        // Its live line changes as it works: one fixed-height line crossfading in place,
-                        // never a wrap onto the next row or a re-layout of the row (SPK-231 R4, B73-05).
-                        LiveStatusLine(heading, font: .subheadline.weight(.medium), color: .primary)
-                            .accessibilityIdentifier("reply-work-line")
-                    } else {
-                        Text(AgentMarkdown.attributed(heading)).font(.subheadline.weight(.medium))
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(expanded || typeSize.isAccessibilitySize ? nil : 2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("reply-work-line")
+                Group {
+                if typeSize.isAccessibilitySize {
+                    // SPK-768: at the accessibility sizes the time and chevron sit under the heading.
+                    // Beside it they left the heading a narrow column, and "Compared 6 flights" broke
+                    // mid-word, a few letters per line ("Co / mp / are / d 6") on an iPhone SE.
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        icon
+                        VStack(alignment: .leading, spacing: 6) {
+                            headingText
+                            HStack(spacing: 8) { duration; chevron }
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 4)
-                    duration
-                    Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
-                        .rotationEffect(.degrees(expanded ? 180 : 0)).foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 10) {
+                        icon
+                        if work.running && !expanded {
+                            // Its live line changes as it works: one fixed-height line crossfading in place,
+                            // never a wrap onto the next row or a re-layout of the row (SPK-231 R4, B73-05).
+                            LiveStatusLine(heading, font: .subheadline.weight(.medium), color: .primary)
+                                .accessibilityIdentifier("reply-work-line")
+                        } else {
+                            headingText
+                        }
+                        Spacer(minLength: 4)
+                        duration
+                        chevron
+                    }
+                }
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -148,6 +157,25 @@ public struct ReplyWorkCard: View {
 
     /// "2 min": how long it has been going (ticking while it runs) or took. Whole seconds/minutes only,
     /// in its own fixed slot so the line beside it never re-lays out as the clock moves.
+    private var icon: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 18))
+            .foregroundStyle(work.failed ? Color.orange : work.running || work.answered ? Color.accentColor : Color.secondary)
+    }
+
+    private var headingText: some View {
+        Text(AgentMarkdown.attributed(heading)).font(.subheadline.weight(.medium))
+            .multilineTextAlignment(.leading)
+            .lineLimit(expanded || typeSize.isAccessibilitySize ? nil : 2)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("reply-work-line")
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
+            .rotationEffect(.degrees(expanded ? 180 : 0)).foregroundStyle(.secondary)
+    }
+
     @ViewBuilder private var duration: some View {
         if work.running {
             TimelineView(.periodic(from: .now, by: 1)) { context in
