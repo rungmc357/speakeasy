@@ -25,6 +25,7 @@ something specific when Spotify isn't set up in Hermes.
 from __future__ import annotations
 
 import dataclasses
+import difflib
 import json
 import logging
 import re
@@ -698,13 +699,25 @@ class MusicLane:
         n = _norm(q)
         tracks, artists, albums, lists = items("track"), items("artist"), items("album"), items("playlist")
         if kind == "any":
-            for pool, k, name in ((artists, "artist", lambda i: i.get("name", "")),
-                                  (tracks, "track", lambda i: _title(i.get("name", ""))),
-                                  (albums, "album", lambda i: i.get("name", "")),
-                                  (lists, "playlist", lambda i: i.get("name", ""))):
+            def close(a: str) -> bool:
+                a = _norm(a)
+                return bool(a) and (a == n or difflib.SequenceMatcher(None, a, n).ratio() >= 0.88)
+
+            def lead(t: dict[str, Any]) -> str:
+                names = [a.get("name", "") for a in t.get("artists") or [] if isinstance(a, dict)]
+                return names[0] if names else ""
+            artist_hit = next((a for a in artists if _norm(a.get("name", "")) == n), None)
+            track_hit = next((t for t in tracks if close(_title(t.get("name", "")))), None)
+            if artist_hit and (not track_hit or (tracks and _norm(lead(tracks[0])) == n)):
+                # "play paper lanterns": the band (its own songs top the track results). A band that
+                # shares a famous song's title loses to the song: "California Dreaming" is the song.
+                return artist_hit["uri"], artist_hit.get("name", q), "artist"
+            if track_hit:
+                return track_hit["uri"], _title(track_hit.get("name", "")), "track"
+            for pool, k in ((albums, "album"), (lists, "playlist")):
                 for item in pool:
-                    if _norm(name(item)) == n:
-                        return item["uri"], name(item), k
+                    if close(item.get("name", "")):
+                        return item["uri"], item.get("name", q), k
             if tracks:
                 return tracks[0]["uri"], _title(tracks[0].get("name", "")), "track"
             for pool, k in ((artists, "artist"), (albums, "album"), (lists, "playlist")):
@@ -744,6 +757,7 @@ class MusicLane:
                 if intent.volume is not None:
                     self._set_volume(sp, intent.volume)
                 vol = f", {intent.volume}" if intent.volume is not None else ""
+                said = " ".join(re.sub(r"[^\w\s'&.,:!?()\-/]", " ", said).split())   # no emoji read aloud
                 text = f"{said}, {place}{vol}." if said else f"Playing {where}{vol}."
                 return Reply(True, _cap(text), action="play")
             if intent.action == "pause":

@@ -47,6 +47,9 @@ CATALOG = {
     "jazz": {"playlists": [None, {"name": "Late Jazz", "uri": "spotify:playlist:p1"}]},
     "lighthouse keeper": {"tracks": [{"name": "Lighthouse Keeper - Single Version", "uri": "spotify:track:t2",
                                       "artists": [{"name": "Ferris Hill"}]}]},
+    # A small band named after a famous song: the song is what's meant.
+    "harbor lights": {"artists": [{"name": "Harbor Lights", "uri": "spotify:artist:a2"}],
+                      "tracks": [{"name": "Harbour Lights", "uri": "spotify:track:t4", "artists": [{"name": "Ferris Hill"}]}]},
 }
 
 
@@ -182,6 +185,12 @@ def test_artist_and_genre_play_from_their_context():
     assert sp.plays()[-1] == {"action": "play", "device_id": "dev_office", "context_uri": "spotify:artist:a1"}
     assert music.respond("play some jazz in the office").text == "Late Jazz, office."
     assert sp.plays()[-1]["context_uri"] == "spotify:playlist:p1"
+
+
+def test_a_song_beats_a_band_named_after_it():
+    music, _, sp, _ = lane()
+    assert music.respond("play harbor lights in the office").text == "Harbour Lights, office."
+    assert sp.plays()[-1]["uris"] == ["spotify:track:t4"]
 
 
 def test_pause_and_turn_off_go_to_the_speaker():
