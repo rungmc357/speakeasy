@@ -93,6 +93,7 @@ COORDINATOR_MODELS: list[tuple[str | None, str]] = [
 ]
 FAST_FAMILIES = 3             # "Fast replies" offers only these leading families (Sonnet, Terra, Haiku)
 FAST_OPTIONS = 3              # "Fast replies" rows besides Auto (one per connected family of those)
+PAID_OPTIONS = 3              # "Fast replies" rows after those, from the user's own keyed endpoints (Venice); never Auto, never an aggregator
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 # Home never "thinks" in silence (Geo, 11-11: "it said thinking for like almost a minute before it
@@ -2700,9 +2701,11 @@ class HomeChat:
                 current = f"{aux.get('provider') or 'auto'}/{aux['model']}"
         # "Fast replies": the Sonnet / Terra / Haiku families the user has (newest version each), never
         # the user's main model (often the top tier, which is the work model's job), plus the
-        # user's own past pick while it is still connected, so the sheet shows what is in use.
+        # user's own past pick while it is still connected, so the sheet shows what is in use. Then
+        # the user's own pay-per-use keys, labelled as such: offered for a pick, never taken by Auto.
         options = approved(entries, COORDINATOR_MODELS[:FAST_FAMILIES])[:16]
-        if current and current in entries and current not in options and route.get("source") == "chosen":
+        paid = [m for m in MD.own_key_models(entries) if m not in options]
+        if current and current in entries and current not in options + paid and route.get("source") == "chosen":
             options.insert(0, current)
 
         def row(mid: str) -> dict[str, Any]:
@@ -2719,13 +2722,16 @@ class HomeChat:
         note = None
         if current and current in failed:
             note = f"{row(current)['name']} didn't answer last time, so another model replied."
-        rows: list[dict[str, Any]] = []
-        for mid in options:
-            r = row(mid)
-            # One row per model per provider: the same model from two providers stays two rows (SPK-508).
-            if mid == current or (r["name"], r["provider"]) not in {(x["name"], x["provider"]) for x in rows}:
-                rows.append(r)
-        rows = rows[:FAST_OPTIONS] + [r for r in rows[FAST_OPTIONS:] if r["id"] == current]
+
+        def distinct(ids: list[str], cap: int) -> list[dict[str, Any]]:
+            rows: list[dict[str, Any]] = []
+            for mid in ids:
+                r = row(mid)
+                # One row per model per provider: the same model from two providers stays two rows (SPK-508).
+                if mid == current or (r["name"], r["provider"]) not in {(x["name"], x["provider"]) for x in rows}:
+                    rows.append(r)
+            return rows[:cap] + [r for r in rows[cap:] if r["id"] == current]
+        rows = distinct(options, FAST_OPTIONS) + distinct(paid, PAID_OPTIONS)
         coordinator = {"model": row(current) if current else None, "source": route.get("source"),
                        "auto": row(auto) if auto else None, "options": rows, "note": note}
         # Top level = the coordinator (kept for older apps); ``work`` = what Home's chip picks.
