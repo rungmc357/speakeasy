@@ -51,11 +51,15 @@ final class ExploreMixedTilesTests: XCTestCase {
         return rep
     }
 
-    /// The first and last pixel rows (2x) in column `x` that aren't the backdrop.
+    /// The first and last pixel rows (2x) in column `x` that aren't the backdrop. The tile's well is
+    /// translucent, so its fill is only a shade off the backdrop: the threshold is low on purpose.
     private func extent(_ rep: NSBitmapImageRep, x: Int) -> (top: Int, bottom: Int)? {
+        // The backdrop as rendered (colour-space conversion moves it off pure magenta).
+        let corner = rep.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB) ?? .clear
         func tile(_ y: Int) -> Bool {
             let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) ?? .clear
-            return abs(c.redComponent - 1) + abs(c.greenComponent) + abs(c.blueComponent - 1) > 0.25
+            return abs(c.redComponent - corner.redComponent) + abs(c.greenComponent - corner.greenComponent)
+                + abs(c.blueComponent - corner.blueComponent) > 0.04
         }
         guard let top = (0..<rep.pixelsHigh).first(where: tile),
               let bottom = (0..<rep.pixelsHigh).reversed().first(where: tile) else { return nil }
@@ -78,6 +82,7 @@ final class ExploreMixedTilesTests: XCTestCase {
             let ext = (0..<3).map { i in extent(rep, x: (16 + i * (240 + 12) + 40) * 2) }
             let found = ext.compactMap { $0 }
             XCTAssertEqual(found.count, 3, "\(scheme): every tile drew (\(ext))")
+            XCTAssertGreaterThan(found[0].top, 0, "\(scheme): the backdrop shows above the tiles (\(ext))")
             guard found.count == 3 else { continue }
             for i in 1..<3 {
                 XCTAssertEqual(found[i].top, found[0].top, accuracy: 2, "\(scheme): tile \(i + 1) top \(found[i].top) vs pictured tile \(found[0].top)")
