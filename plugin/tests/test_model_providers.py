@@ -54,7 +54,9 @@ def test_provider_info_names_what_each_provider_is():
 @pytest.mark.parametrize("api_url", [
     "http://127.0.0.1:8787/v1", "http://localhost:11434/v1", "http://[::1]:8080/v1", "http://10.0.0.5:1234/v1",
     "http://192.168.1.20/v1", "http://172.16.4.2:8000/v1", "http://172.31.255.1/v1", "http://studio.local:8080/v1",
-    "http://100.101.102.103:8080/v1", "http://studio:8080/v1", ""])
+    "http://100.101.102.103:8080/v1", "http://studio:8080/v1", "",
+    "http://studio.tail1a2b.ts.net:8080/v1", "http://nas.lan/v1", "http://box.home.arpa:1234/v1",
+    "http://host.docker.internal:11434/v1", "http://gpu.localdomain/v1"])
 def test_a_users_own_endpoint_on_this_machine_or_network_is_local(api_url):
     assert MD.provider_info("studio-qwen", "Studio Qwen", user_defined=True, api_url=api_url) == {
         "provider_label": "Studio Qwen", "metered": False, "provider_kind": "local"}

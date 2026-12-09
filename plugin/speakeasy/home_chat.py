@@ -74,6 +74,8 @@ WRONG_STATE = {"retry": "I can only retry a job that stopped, and {name} hasn't.
                "start_now": "I can only start a job early while it waits on another, and {name} isn't waiting."}
 STATE_LINE = {"retry": "Trying {name} again.", "start_now": "Starting {name} now."}
 WHICH_JOB = "I couldn't tell which job you mean. Which one?"
+WHICH_STOPPED = "A few jobs stopped together. Which one should I try again?"
+STATE_TOOLS = frozenset({"retry_job", "start_job_now", "clear_home"})   # a reply about these claims a change
 NOT_DONE = "I said that without doing it. Ask me once more?"
 # What the coordinator is told when it wrote that something is done or under way with no tool call.
 UNKEPT_NOTE = ("(Note from the app, not the user: you wrote that you're doing it, but no tool was called, "
@@ -1959,9 +1961,13 @@ class HomeChat:
             return decided
         job = self._jobs.get(decided["run_id"]) or {}
         name = job_name(job.get("title")) or "that job"
-        if job.get("kind") != JOB_STATE[action]:
+        if job.get("kind") != JOB_STATE[action] or (action == "start_now" and not job.get("startable")):
             return _plain(WRONG_STATE[action].format(name=name))
-        return decided if decided["reply"] else {**decided, "reply": STATE_LINE[action].format(name=name)}
+        if action == "retry" and job.get("grouped"):
+            return _plain(WHICH_STOPPED)   # one card for several stopped jobs: its title names them all
+        # The title rides on the decision: another turn's jobs() read may replace self._jobs meanwhile.
+        return {**decided, "what": job.get("title") or "",
+                "reply": decided["reply"] or STATE_LINE[action].format(name=name)}
 
     def _tidy(self, decided: dict[str, Any]) -> dict[str, Any]:
         """Home's Clear, or its Undo (the app's own buttons: ``now_clear_seen``), done before the reply
@@ -2026,8 +2032,8 @@ class HomeChat:
                                           unkept=decided["reply"])
             if retried is not None and retried["action"] != "none":
                 decided, model = {**retried, "reply": retried["reply"] or decided["reply"]}, again or model
-            elif retried is not None and not claims_work(retried["reply"]) and not (
-                    decided.get("unkept") or retried.get("unkept")):
+            elif retried is not None and not claims_work(retried["reply"]) and not retried.get("unkept") \
+                    and decided.get("unkept") not in STATE_TOOLS:
                 decided, model = retried, again or model   # on reflection it was only chat
             elif decided.get("unkept", "start_job") != "start_job":
                 # "Brought them back." under a copied clear_home note, twice without the call: never
@@ -2047,7 +2053,9 @@ class HomeChat:
                        {"reply": "", "action": "start", "run_id": None, "request": None})
             model = None
         if ids and decided["action"] not in {"start", "follow_up"}:
-            decided = {**decided, "action": "start", "run_id": None}  # pictures always reach a job
+            # Pictures always reach a job; a line saying Home was cleared or a job retried would be false.
+            said = "" if decided["action"] in {"retry", "start_now", "clear", "restore"} else decided["reply"]
+            decided = {**decided, "action": "start", "run_id": None, "reply": said}
         if deeper is None and not ids and not (quote and quote.get("run_id")):
             decided = self._steer_check(text, decided, history)
         if decided["action"] == "quick":
@@ -2142,8 +2150,8 @@ class HomeChat:
                 except Exception as exc:  # already finished: the reply still stands
                     logger.info("speakeasy: Home's cancel found nothing running (%s)", type(exc).__name__)
             elif action == "retry":
-                msg = {"text": RETRY_WORDS.format(what=self._jobs[decided["run_id"]]["title"] or "that job"),
-                       "source": "typed"}
+                what = self._run_title(decided["run_id"]) or decided.get("what") or "that job"
+                msg = {"text": RETRY_WORDS.format(what=what), "source": "typed"}
                 if client_id:
                     msg["client_id"] = ("hr" + client_id)[:128]
                 started = self.svc.task_message(decided["run_id"], msg, device_id)
@@ -2530,7 +2538,9 @@ class HomeChat:
                          for i in ordered[:JOBS] if i.get("kind") == "working"}
         # A dismissed question's card reads "waiting", but it waits on the user, not on another job.
         self._jobs = {i["run_id"]: {"kind": "paused" if i.get("dismissed_question") else str(i.get("kind") or ""),
-                                    "title": str(i.get("title") or "")}
+                                    "title": str(i.get("title") or ""),
+                                    "startable": bool(i.get("can_start_now")),
+                                    "grouped": len(i.get("group") or []) > 1}
                       for i in ordered[:JOBS]}
         self._finished = sum(1 for i in items if i.get("kind") in {"new_answer", "seen_answer"})
         return ("\n".join(lines) or "(none)"), aliases

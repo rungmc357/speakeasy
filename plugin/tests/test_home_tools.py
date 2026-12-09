@@ -12,6 +12,7 @@ from speakeasy import home_chat as HC
 from test_home_chat import coordinator, post, stream
 from test_home_chat_says_when_done import finish, start_held
 from test_home_held_jobs import items, quick, repo, two  # noqa: F401  (quick and repo are fixtures)
+from test_staged_attachments import jpeg, reads_images, stage  # noqa: F401  (reads_images is a fixture)
 
 WHICH = {"reply": "I couldn't tell which job you mean. Which one?", "action": "none", "run_id": None,
          "request": None, "extra": []}
@@ -107,7 +108,8 @@ def test_retry_without_a_line_from_the_model_still_says_what_it_did(server, serv
     run_id = failed_job(server, service, hermes)
     coordinator(service, tool("retry_job", job="j1", reply=""))
     body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
-    assert service.home_chat._jobs[run_id] == {"kind": "stopped", "title": "Move the photo archive"}
+    assert service.home_chat._jobs[run_id] == {"kind": "stopped", "title": "Move the photo archive",
+                                               "startable": False, "grouped": False}
     assert body["action"] == "retry" and body["reply"]["text"] == "Trying \u201cMove the photo archive\u201d again."
 
 
@@ -246,3 +248,77 @@ def test_the_prompt_names_each_new_tool_once_and_stays_near_its_size():
     for name in ("retry_job", "start_job_now", "clear_home"):
         assert HC._PROMPT.count(f"- {name} ") == 1
     assert len(HC._PROMPT) <= 5814 * 1.15
+
+
+def test_retry_reaches_the_stopped_job_itself(server, service, hermes, monkeypatch):
+    run_id = failed_job(server, service, hermes)
+    sent: list[tuple[str, str]] = []
+    real = service.task_message
+    monkeypatch.setattr(service, "task_message",
+                        lambda rid, msg, *a, **k: sent.append((rid, msg["text"])) or real(rid, msg, *a, **k))
+    coordinator(service, tool("retry_job", job="j1", reply="Trying the photo move again."))
+    body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
+    assert body["action"] == "retry"
+    assert sent == [(run_id, "That failed. Please try again: Move the photo archive")]
+
+
+def test_retry_keeps_its_job_when_another_turn_rereads_the_list(server, service, hermes, monkeypatch):
+    run_id = failed_job(server, service, hermes)
+    chat = service.home_chat
+    checked = chat._checked
+    monkeypatch.setattr(chat, "_checked", lambda d: (lambda out: (chat._jobs.clear(), out)[1])(checked(d)))
+    coordinator(service, tool("retry_job", job="j1", reply="Trying the photo move again."))
+    body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
+    assert body["action"] == "retry" and body["reply"]["text"] == "Trying the photo move again."
+    call = wait_for(lambda: hermes.calls[1:])[0]
+    assert "That failed. Please try again: Move the photo archive" in str(call["input"])
+
+
+def test_retrying_a_card_that_stands_for_several_stopped_jobs_asks_which(server, service, hermes, monkeypatch):
+    run_id = failed_job(server, service, hermes)
+    chat = service.home_chat
+    jobs = chat.jobs
+
+    def grouped():
+        out = jobs()
+        chat._jobs[run_id]["grouped"] = True
+        return out
+    monkeypatch.setattr(chat, "jobs", grouped)
+    sent: list[str] = []
+    monkeypatch.setattr(service, "task_message", lambda *a, **k: sent.append(a[0]) or {})
+    coordinator(service, tool("retry_job", job="j1", reply="Trying those again."))
+    body = post(server, {"text": "try those again", "client_id": "c_those"})[1]
+    assert body["action"] == "none"
+    assert body["reply"]["text"] == "A few jobs stopped together. Which one should I try again?"
+    assert sent == []
+
+
+def test_start_job_now_on_a_job_that_cannot_start_early_says_so(server, service, hermes, monkeypatch):
+    run_id, _ = start_held(server, service, hermes)
+    chat = service.home_chat
+    jobs = chat.jobs
+
+    def waiting_in_its_own_chat():
+        out = jobs()
+        chat._jobs[run_id].update(kind="waiting", startable=False)
+        return out
+    monkeypatch.setattr(chat, "jobs", waiting_in_its_own_chat)
+    started: list[str] = []
+    monkeypatch.setattr(service, "start_now", lambda rid: started.append(rid))
+    coordinator(service, tool("start_job_now", job="j1", reply="Starting it now."))
+    body = post(server, {"text": "just start it", "client_id": "c_now"})[1]
+    assert body["action"] == "none" and started == []
+    assert body["reply"]["text"].startswith("I can only start a job early while it waits on another, and ")
+
+
+def test_a_picture_with_a_clear_starts_a_job_and_never_says_cleared(server, service, hermes, reads_images):
+    a = stage(server, jpeg())[1]["id"]
+    cleared: list[int] = []
+    real = service.now_clear_seen
+    service.now_clear_seen = lambda *x, **k: cleared.append(1) or real(*x, **k)
+    coordinator(service, tool("clear_home", undo=False, reply="Cleared. Say undo if you want it back."))
+    status, body = post(server, {"text": "clear my home", "attachments": [a], "client_id": "c_pic"})
+    assert status == 200
+    assert body["action"] == "start" and cleared == []
+    wait_for(lambda: hermes.calls)
+    assert not any("Cleared" in line for line in said(server))

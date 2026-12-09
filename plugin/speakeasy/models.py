@@ -167,7 +167,8 @@ METERED_PROVIDERS = {"openrouter", "nous", "ai-gateway", "kilocode", "requesty",
 
 
 ProviderKind = Literal["subscription", "metered", "local", "other"]
-LOCAL_SUFFIXES = (".local", ".localhost")
+# Names that only resolve on the user's own machines or tailnet: their server, not a billed API.
+LOCAL_SUFFIXES = (".local", ".localhost", ".lan", ".internal", ".home", ".home.arpa", ".localdomain", ".ts.net")
 
 
 def _is_remote(api_url: str) -> bool:
