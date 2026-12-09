@@ -94,6 +94,7 @@ final class OneWindowSmoke {
         let barFrame = bar.frame, number = bar.windowNumber
         check(abs(barFrame.minX - spot.x) <= 1 && abs(barFrame.maxY - spot.y) <= 1, "the bar sits at its last spot (\(barFrame))")
         check(bar.level.rawValue >= NSWindow.Level.floating.rawValue, "the bar floats over other apps")
+        barChecks(bar)
         snapshot("1-bar")
 
         // 2. The bar's Expand button: the same window grows into the call view, out of the bar.
@@ -114,6 +115,7 @@ final class OneWindowSmoke {
         }
         check(callOpen, "expanded: the call goes on")
         snapshot("2-call-view")
+        if let call { await escChecks(call, barWidth: barFrame.width) }
 
         // 3. The call view's Open Speakeasy: the same window grows into the full app.
         film?.caption = "Click Open Speakeasy"
@@ -226,6 +228,73 @@ final class OneWindowSmoke {
     private func finish() -> [String] {
         film?.stop()
         return failures
+    }
+
+    // MARK: SPK-734: the bar's stage, Pause and End clearance; Esc in the call view
+
+    private func frame(_ node: NSObject) -> CGRect {
+        guard node.responds(to: NSSelectorFromString("accessibilityFrame")) else { return .null }
+        return (node.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue ?? .null
+    }
+
+    private func barChecks(_ bar: NSWindow) {
+        for id in ["mac-now-call-expand", "mac-now-call-mic", "mac-now-call-pause", "mac-now-call-end"] {
+            check(find(id, in: bar) != nil, "SPK-734: the floating bar has \(id)")
+        }
+        if let status = find("mac-now-call-status", in: bar) {
+            let value = status.value(forKey: "accessibilityValue") as? String
+            check(value == "Listening", "SPK-734: the bar's stage is its accessibility value (\(value ?? "nil"))")
+        } else { check(false, "SPK-734: the bar has its stage (mac-now-call-status)") }
+        guard let end = find("mac-now-call-end", in: bar), let pause = find("mac-now-call-pause", in: bar),
+              let mic = find("mac-now-call-mic", in: bar) else { return }
+        let e = frame(end), p = frame(pause), m = frame(mic)
+        print("bar \(bar.frame) mic \(m) pause \(p) end \(e)")
+        check(e.width >= 27.5 && e.height >= 27.5 && m.width >= 27.5 && p.width >= 27.5,
+              "SPK-734: the bar's buttons are 28 pt targets (mic \(m.size), pause \(p.size), end \(e.size))")
+        check(e.minX - max(m.maxX, p.maxX) >= 13.5, "SPK-734: End keeps 14 pt from Mute/Pause (\(e.minX - max(m.maxX, p.maxX)))")
+        check(e.maxX <= bar.frame.maxX - 8 && m.minX >= bar.frame.minX, "SPK-734: nothing clips off the bar's right edge")
+    }
+
+    private func escape(_ w: NSWindow) {
+        guard let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: w.windowNumber, context: nil, characters: "\u{1b}",
+                                        charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53),
+              let up = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: w.windowNumber, context: nil, characters: "\u{1b}",
+                                        charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) else { return }
+        w.sendEvent(ev); w.sendEvent(up)
+    }
+
+    /// Esc while typing clears the words, Esc again leaves the field, Esc again collapses; then the
+    /// call view comes back for the rest of the run.
+    private func escChecks(_ call: NSWindow, barWidth: CGFloat) async {
+        let saved = MacNowPresentation.shared.canType
+        MacNowPresentation.shared.canType = true
+        performMainMenu("Collapse to Call Bar"); await settle(1.0)
+        performMainMenu("Expand Call"); await settle(1.2)   // the call view again, now with Type
+        NSApp.activate(ignoringOtherApps: true)
+        call.makeKeyAndOrderFront(nil)
+        guard let key = find("mac-call-keyboard", in: call) else {
+            check(false, "SPK-734: the call view has Type (mac-call-keyboard)")
+            MacNowPresentation.shared.canType = saved; return
+        }
+        check(press(key), "SPK-734: Type opens the message field")
+        await settle(0.6)
+        MacCallTyping.shared.draft = "Draft that Esc must not lose to a collapse"
+        await settle(0.3)
+        let editing = call.firstResponder is NSTextView
+        check(editing, "SPK-734: the message field has the keyboard (\(String(describing: call.firstResponder)))")
+        escape(call); await settle(0.5)
+        check(MacCallTyping.shared.draft.isEmpty, "SPK-734: Esc with words typed clears them")
+        check(call.frame.width > barWidth * 1.1, "SPK-734: ... and the call view stays open")
+        escape(call); await settle(0.5)
+        check(!(call.firstResponder is NSTextView), "SPK-734: Esc again leaves the field")
+        check(call.frame.width > barWidth * 1.1, "SPK-734: ... and the call view stays open")
+        escape(call); await settle(1.4)
+        check(abs(call.frame.width - barWidth) <= 1, "SPK-734: Esc a third time collapses to the bar (\(call.frame.size))")
+        check(callOpen, "SPK-734: the call goes on after Esc")
+        MacNowPresentation.shared.canType = saved
+        performMainMenu("Expand Call"); await settle(1.4)
     }
 
     private func end() {

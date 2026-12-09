@@ -346,7 +346,7 @@ enum NowMacShots {
             precondition(alpha(mid, y) > 0.5, "SPK-543: the call bar must be filled at row \(y) of its centre column (alpha \(alpha(mid, y)))")
         }
         precondition(alpha(0, 0) < 0.1 && alpha(rep.pixelsWide - 1, last) < 0.1,
-                     "SPK-543: the call bar's corners must be rounded off its own 320 × 56 outline")
+                     "SPK-543: the call bar's corners must be rounded off its own outline")
         print("callbar fill: \(rep.pixelsWide)x\(rep.pixelsHigh) px, centre column filled top to bottom, corners clear")
     }
 

@@ -119,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let i = args.firstIndex(of: "--confirm-shots"), i + 1 < args.count { ConfirmationShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--welcome-shots"), i + 1 < args.count { DispatchQueue.main.async { WelcomeShots.run(dir: args[i + 1]) }; return }
         if let i = args.firstIndex(of: "--now-mac-shots"), i + 1 < args.count { NowMacShots.run(dir: args[i + 1]); return }
+        if let i = args.firstIndex(of: "--call-bar-shots"), i + 1 < args.count { CallBarShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--history-shots"), i + 1 < args.count { HistoryShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--hold-recording-smoke"), i + 1 < args.count { HoldRecordingSmoke.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--card-panel-smoke"), i + 1 < args.count { CardPanelSmoke.run(dir: args[i + 1]); return }

@@ -63,7 +63,7 @@ public enum MacNowLayout {
     /// Menu-bar popover width (design §4.3: 360 wide, auto height up to 560).
     public static let popoverWidth: Double = 360
     /// The floating call bar (design §4.3).
-    public static let callBarSize = (width: 320.0, height: 56.0)
+    public static let callBarSize = (width: 344.0, height: 56.0)
 
     /// Keep server order within each group. A compact menu must not become a second board:
     /// up to 2 questions and 2 working rows, plus (off a call only) 2 new answers and one stopped
