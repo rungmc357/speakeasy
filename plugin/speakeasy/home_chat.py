@@ -126,6 +126,14 @@ ACK_TOKENS = 40
 # delay is shared). So it stays one call on the coordinator's model, started first on the turn,
 # with a small prompt; the fallback line covers the rest.
 ACK_TIMEOUT_S = 8.0
+# SPK-772 (Geo, 12-09: "still getting 'one sec' and 'on it' too much"; "One sec is the same filler
+# with different words"). There is no stock line any more: when the model's acknowledgement isn't
+# ready at the fallback mark, Home keeps waiting for it until ACK_WAIT_SHARE of the deadline (4 s of
+# 2.5) and then shows no words at all; the turn's Thinking capsule (the user message reads `pending`)
+# carries it until the answer or the job's card. Measured (12-09, invented asks, Claude Sonnet 5.5
+# racing a coordinator-sized call as on a live turn, 24 calls): median 0.6 s, p90 2.8 s, max 3.7 s,
+# all 24 by 4 s; the live log's writer times (Dec 7-9) were 0.7-2.3 s when it finished by 1.8 s.
+ACK_WAIT_SHARE = 1.6
 INTERRUPTED_S = 3600          # a turn cut off by a restart this recent gets a line saying so
 LANE_QUICK = "quick"   # SPK-644: home_messages.lane kind for an answer from the quick lookup lane
 # Go deeper on a quick answer: the full job's ask (the label's question, plus what Home already said).
@@ -347,10 +355,16 @@ def asking(text: str) -> bool:
 # what I'm saying and what we've just been talking about"). When no model line is ready in time the
 # fallback never reads the user's words back: topic templates built from the ask mangled them
 # (invented: "is the new pillow worth it" came out as "Taking a look at the new pillow worth it.").
-# It names the job a follow-up is about, or it is a short neutral beat; a remark never gets "let me
-# look into that".
-NEUTRAL_ACKS = ("On it.", "One moment.", "Sure, one sec.")
-CHAT_ACKS = ("One sec.", "Mm, one sec.")
+# SPK-772: and it is never a stock beat ("On it.", "One sec.", "One moment."): it names the job a
+# follow-up is about or what was sent, else there is no line and the Thinking capsule carries the
+# wait. Whole replies that are only one of these never go up from any path (``stock_only``).
+_STOCK_ONLY = re.compile(r"(?i)^\W*(?:(?:ok(?:ay)?|sure|mm+|yep|alright)\W+)?(?:on it|one sec(?:ond)?|"
+                         r"one moment|just a (?:sec(?:ond)?|moment)|hang on|hold on|give me a (?:sec(?:ond)?|moment))\W*$")
+
+
+def stock_only(line: str | None) -> bool:
+    """True for a reply that is only a stock beat ("On it.", "Sure, one sec.", "One moment.")."""
+    return bool(_STOCK_ONLY.match(line or ""))
 
 
 def job_name(title: Any) -> str:
@@ -372,21 +386,13 @@ def job_name(title: Any) -> str:
     return f"the {name}"
 
 
-def _pick(lines: tuple[str, ...], key: str, avoid: str | None) -> str:
-    i = sum(map(ord, key or "")) % len(lines)
-    for k in range(len(lines)):
-        line = lines[(i + k) % len(lines)]
-        if line != avoid:
-            return line
-    return lines[0]
-
-
 def fallback_ack(asked: str, files: Any = None, avoid: str | None = None, job: str | None = None,
                  chat: bool = False) -> str:
     """The acknowledgement when no model wrote one in time, never the same line as *avoid* (the last
     thing Home said) and never built from the user's words. *job* is the title of the job a
-    follow-up is about (a quoted card, the selected job): "Back on the paint search." *chat* marks a
-    conversational turn (a remark, small talk): a plain beat. Deterministic for one ask."""
+    follow-up is about (a quoted card, the selected job): "Back on the paint search." A picture or
+    file sent without words: "Let me take a look at the picture." Anything else (and any
+    conversational turn, *chat*) gets "": no line, never a stock beat (SPK-772). Deterministic."""
     if not (asked or "").strip() and files:
         noun = _sent_noun(files)
         return (f"Let me take a look at the {noun.split(' ', 1)[-1]}." if noun != "something"
@@ -396,9 +402,7 @@ def fallback_ack(asked: str, files: Any = None, avoid: str | None = None, job: s
         for line in (f"Back on {name}.", f"Still on {name}."):
             if line != avoid and len(line) <= 90:
                 return line
-    if chat or small_talk(asked) or not asking(asked):
-        return _pick(CHAT_ACKS, asked, avoid)
-    return _pick(NEUTRAL_ACKS, asked, avoid)
+    return ""
 
 
 ACK_CHAT, ACK_JOB = "CHAT", "JOB"
@@ -419,7 +423,7 @@ def clean_ack(raw: Any, asked: str) -> str | None:
         return None
     kind, text = ack_tag(raw)
     text = text.strip(" \"'\u201c\u201d")
-    if not text or text.upper().startswith("SKIP"):
+    if not text or text.upper().startswith("SKIP") or stock_only(text):
         return None
     text = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
     if len(text) > 140 or len(text.split()) < 2 or parrots(text, asked) or _MECHANICS.search(text):
@@ -493,6 +497,7 @@ class _Turn:
         self.visible = False          # words for this turn are in the thread
         self.ack: str | None = None   # the acknowledgement posted at the deadline, if one was
         self.ack_row: str | None = None
+        self.detached = False         # SPK-772: the request returned with no words yet (Thinking shows)
         self.result: dict[str, Any] | None = None
         self.error: BaseException | None = None
         self.started = time.monotonic() if started is None else started   # F5: when the request arrived
@@ -1616,6 +1621,7 @@ class HomeChat:
         early, hard = deadline * ACK_EARLY_SHARE, deadline * ACK_FALLBACK_SHARE
         chat_mark = deadline * CHAT_SHARE
         grace = min(ANSWER_GRACE_S, deadline * 0.2)
+        wait_mark = max(hard, deadline * ACK_WAIT_SHARE)
 
         def until(mark: float) -> float:
             return max(0.0, turn.started + mark - time.monotonic())
@@ -1623,6 +1629,11 @@ class HomeChat:
         def chatty() -> bool:
             kind = ack_box.get("kind")
             return kind == ACK_CHAT or (kind is None and chat)
+
+        def template() -> str:
+            # SPK-772: only a line that says something specific (the job a follow-up is about, what
+            # was sent); never a stock beat. "" = no line.
+            return fallback_ack(text, files, avoid=last, job=ack_box.get("job"), chat=chatty())
         if turn.done.wait(until(early)):
             return
         while not turn.done.is_set() and not turn.visible and not ack_box.get("text") and until(hard) > 0:
@@ -1632,6 +1643,17 @@ class HomeChat:
                 ack_ready.wait(min(0.02, until(hard)))
         if turn.done.is_set() or turn.visible:
             return
+        if not ack_box.get("text") and not template():
+            # No line of our own to fall back on: the model's acknowledgement is worth waiting a little
+            # longer for (ACK_WAIT_SHARE), and so is the answer itself; if neither comes by then (or the
+            # writer came back with nothing usable), no words go up and the request returns pending.
+            while not turn.done.is_set() and not turn.visible and not ack_box.get("text") and until(wait_mark) > 0:
+                if ack_ready.is_set():
+                    turn.done.wait(min(0.02, until(wait_mark)))
+                else:
+                    ack_ready.wait(min(0.02, until(wait_mark)))
+            if turn.done.is_set() or turn.visible or not ack_box.get("text"):
+                return
         if chatty():
             # Conversation: the answer itself is the reply; a beat goes up only if it is slow. A late
             # JOB tag from the writer ends the hold (its line goes up now).
@@ -1649,7 +1671,9 @@ class HomeChat:
                     turn.done.wait(0.02)
                 if turn.done.is_set() or turn.visible:
                     return
-        said = ack_box.get("text") or fallback_ack(text, files, avoid=last, job=ack_box.get("job"), chat=chatty())
+        said = ack_box.get("text") or template()
+        if not said:
+            return   # SPK-772: no words beat a stock beat; the Thinking capsule carries the wait
         with turn.lock:
             if not turn.visible:
                 turn.ack_row = self._add("assistant", said, self.clock(), reply_to=turn.user_id, part=PART_ACK,
@@ -1657,7 +1681,7 @@ class HomeChat:
                 turn.ack = said
                 turn.visible = True
                 turn.first_words_s = time.monotonic() - turn.started
-                turn.first_kind = "ack" if ack_box.get("text") else "fallback ack"
+                turn.first_kind = "ack" if ack_box.get("text") else "job line"
 
     def _turn(self, text: str, client_id: str | None, ids: list[str], body: dict[str, Any],
               device_id: str | None, voice: dict | None, job_text: str | None,
@@ -1705,13 +1729,13 @@ class HomeChat:
                                          history, jobs_aliases, files, quote)
             except BaseException as exc:  # noqa: BLE001 - re-raised to the request when it still waits
                 turn.error = exc
-                if turn.ack is not None:
+                if turn.ack is not None or turn.detached:
                     logger.warning("speakeasy: Home's turn failed after its acknowledgement (%s)",
                                    type(exc).__name__)
             finally:
                 turn.done.set()
                 self._inflight.pop(user_id, None)
-                if turn.ack is not None:
+                if turn.ack is not None or turn.detached:
                     self.publish_soon()   # the request already returned: the answer is news
         import contextvars
         # The turn's worker carries the request's context (which profile the app looks at).
@@ -1730,6 +1754,22 @@ class HomeChat:
                     user = self._rows("WHERE id=?", (user_id,), limit=1)[0]
                     ack_row = self._rows("WHERE id=?", (turn.ack_row,), limit=1)[0]
                     out = self._reply(user, ack_row)
+                    out.update(action="pending", pending=True)
+                    return out
+            elif self.deadline_s > 0:
+                # SPK-772: no words of its own yet (no stock beat stands in): the request returns now
+                # with the message pending, so the app shows its Thinking capsule and never times out
+                # on a slow coordinator; the answer or the job's card follows in this exchange.
+                with turn.lock:
+                    if not turn.done.is_set() and not turn.visible:
+                        turn.detached = True
+                if turn.detached:
+                    if turn.done.is_set():
+                        self.publish_soon()   # it finished as we let go: make sure it is told
+                    logger.info("speakeasy: Home's turn has no words yet after %.1fs; showing Thinking",
+                                time.monotonic() - turn.started)
+                    user = self._rows("WHERE id=?", (user_id,), limit=1)[0]
+                    out = self._reply(user, None)
                     out.update(action="pending", pending=True)
                     return out
             turn.done.wait(TIMEOUT_S * 3 + 60)   # the reply is up; what's left is starting the job
@@ -1889,7 +1929,11 @@ class HomeChat:
                     user_id: str, lane: dict | None = None) -> str | None:
         """The coordinator's reply into the thread. After an acknowledgement it is the answer part:
         only what the acknowledgement didn't already say (nothing at all for a job's bare ack). A
-        quick-lane answer (*lane*) is kept whole: it is the answer, never an acknowledgement."""
+        quick-lane answer (*lane*) is kept whole: it is the answer, never an acknowledgement. A reply
+        that is only a stock beat ("One sec.") never goes up (SPK-772)."""
+        if not lane and stock_only(said):
+            logger.info("speakeasy: Home's reply was only a stock beat; not posted")
+            return None
         if turn is None:
             return self._add("assistant", said, self.clock(), model=model, reply_to=user_id, lane=lane)
         with turn.lock:
@@ -1954,7 +1998,7 @@ class HomeChat:
             # Never the same canned line twice in a row, and never a bare "On it." (Geo: chattier Home).
             last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
             said = decided["reply"]
-            if clipped(said) or (said == last and said in ACKS):
+            if clipped(said) or stock_only(said) or (said == last and said in ACKS):
                 decided = {**decided, "reply": pick_ack(decided.get("request") or text, avoid=last)}
             else:
                 # SPK-563: no guess about what the job is about to look up; it answers that.

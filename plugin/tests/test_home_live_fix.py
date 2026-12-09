@@ -169,7 +169,9 @@ def test_the_models_ack_goes_up_as_soon_as_it_is_ready_after_the_early_mark(serv
     assert body["reply"]["part"] == "ack" and body["reply"]["text"] == ack
 
 
-def test_a_slow_ack_model_falls_back_at_the_hard_mark(server, service, hermes):
+def test_a_slow_ack_model_never_brings_a_stock_line(server, service, hermes):
+    """SPK-772: a writer slower than the wait mark puts up nothing (no stock line stands in): the
+    request returns pending at ACK_WAIT_SHARE of the deadline, counted from arrival."""
     gate = threading.Event()
     script(service, {"reply": "Here.", "action": "none"}, gate=gate, ack="Too late.", ack_delay=5.0,
            deadline=HC.ACK_DEADLINE_S)
@@ -177,9 +179,9 @@ def test_a_slow_ack_model_falls_back_at_the_hard_mark(server, service, hermes):
     _, body = post(server, {"text": "summarize what came in from the contractor", "client_id": "c_slowack"})
     took = time.monotonic() - t0
     gate.set()
-    hard = HC.ACK_DEADLINE_S * HC.ACK_FALLBACK_SHARE
-    assert hard - 0.05 <= took < HC.ACK_DEADLINE_S, took
-    assert body["reply"]["part"] == "ack" and body["reply"]["text"] != "Too late."
+    wait = HC.ACK_DEADLINE_S * HC.ACK_WAIT_SHARE
+    assert wait - 0.05 <= took < wait + 0.6, took
+    assert body["reply"] is None and body["pending"] is True
 
 
 def test_a_slow_home_build_never_delays_the_first_words(server, service, hermes, monkeypatch):
@@ -192,7 +194,8 @@ def test_a_slow_home_build_never_delays_the_first_words(server, service, hermes,
         real()
     monkeypatch.setattr(service, "_now_changed", slow)
     gate = threading.Event()
-    script(service, {"reply": "Here.", "action": "none"}, gate=gate, ack=None, deadline=HC.ACK_DEADLINE_S)
+    script(service, {"reply": "Here.", "action": "none"}, gate=gate, ack="Looking at the contractor's emails.",
+           ack_delay=0.1, deadline=HC.ACK_DEADLINE_S)
     t0 = time.monotonic()
     _, body = post(server, {"text": "summarize what came in from the contractor", "client_id": "c_slowhome"})
     took = time.monotonic() - t0
@@ -202,9 +205,9 @@ def test_a_slow_home_build_never_delays_the_first_words(server, service, hermes,
 
 
 def test_no_fallback_line_when_the_answer_is_moments_away(server, service, hermes, turns, monkeypatch):
-    """The coordinator has been taking a little longer than the fallback mark: when the mark comes
-    its answer is expected within the grace, so it comes alone instead of a fallback line it would
-    repeat in the same second.
+    """The coordinator has been taking a little longer than the fallback mark: when the model's late
+    acknowledgement lands just past it, the answer is expected within the grace, so it comes alone
+    instead of a line it would repeat in the same second.
 
     SPK-701: this used to sit on a 1.8 s / 1.9 s / 2.3 s wall-clock boundary (a 1.9 s sleeping
     coordinator, an estimate 0.1 s past the mark, a 0.5 s grace), so a loaded host either woke past
@@ -217,8 +220,8 @@ def test_no_fallback_line_when_the_answer_is_moments_away(server, service, herme
     grace = min(HC.ANSWER_GRACE_S, deadline * 0.2)
     hard = deadline * HC.ACK_FALLBACK_SHARE
     answer_now = threading.Event()
-    script(service, {"reply": "It's 51°F and clear.", "action": "none"}, ack=None, deadline=deadline,
-           gate=answer_now)
+    script(service, {"reply": "It's 51°F and clear.", "action": "none"}, ack="Checking the weather now.",
+           ack_delay=hard + 0.1, deadline=deadline, gate=answer_now)   # SPK-772: no stock fallback any more
     chat._decide_s = hard + grace / 2           # at the mark the answer is about half the grace away
     due_seen: list[float | None] = []
     real_due = chat._answer_due_in
