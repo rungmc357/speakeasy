@@ -2007,7 +2007,15 @@ struct LevelBars: View {
     var level: Float
     var active: Bool
     var now: Date
-    @State private var history: [Float] = Array(repeating: 0, count: 28)
+    @State private var history: [Float]
+    private let seeded: Bool
+
+    /// `seed`: the bars to start from (screenshots of a voice in progress); otherwise flat.
+    init(level: Float, active: Bool, now: Date, seed: [Float]? = nil) {
+        self.level = level; self.active = active; self.now = now
+        seeded = seed != nil
+        _history = State(initialValue: seed.map { Array($0.suffix(28)) } ?? Array(repeating: 0, count: 28))
+    }
     var body: some View {
         HStack(alignment: .center, spacing: 2.5) {
             ForEach(Array(history.enumerated()), id: \.offset) { i, v in
@@ -2020,7 +2028,7 @@ struct LevelBars: View {
             guard active else { return }
             history.removeFirst(); history.append(level)
         }
-        .onAppear { if level > 0 { history = (0..<28).map { i in Float(0.15 + 0.7 * abs(sin(Double(i) * 0.7))) * level } } }
+        .onAppear { if !seeded && level > 0 { history = (0..<28).map { i in Float(0.15 + 0.7 * abs(sin(Double(i) * 0.7))) * level } } }
         .accessibilityHidden(true)
     }
 }
