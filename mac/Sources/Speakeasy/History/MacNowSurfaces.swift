@@ -39,22 +39,38 @@ struct MacNowCallBar: View {
 struct MacNowCallControls: View {
     @ObservedObject var voice: VoicePanelModel
     var openHome: (() -> Void)?
-    /// The floating call bar (design §4.3): 320 × 56 with orb, state word, caption, timer, mute and end.
+    /// The floating call bar (design §4.3): 344 × 56 with the live orb, the stage word, the caption,
+    /// the timer, then Expand · Mute · Pause and, 14 pt further on, End (SPK-734).
     var floating = false
     @ObservedObject private var presentationState = MacNowPresentation.shared
 
     private var presentation: PillPresentation { present(voice.state) }
     private var paused: Bool { voice.state.connection == .paused }
+    private var hearing: Bool { voice.voicePhase == .hearing }
+    /// SPK-734: Listening, Thinking…, Speaking, Muted, Paused (the iPhone's call words).
+    private var stage: String {
+        MacCallBar.stageWord(voice.state, phase: voice.voicePhase, primary: presentation.primary)
+    }
+    private var caption: String {
+        if paused { return "Voice off · not billed" }
+        return voice.shownStatus.isEmpty ? "Your work stays here." : voice.shownStatus
+    }
 
     var body: some View {
-        HStack(spacing: floating ? 8 : 12) {
-            Image(systemName: "waveform.circle.fill")
-                .font(.system(size: floating ? 26 : 28)).foregroundStyle(JobLook.brass)
+        HStack(spacing: 6) {
+            // SPK-734: the call's own orb, live: blue ring listening, turning arc thinking, swelling
+            // while it speaks, dimmed muted. Reduce Motion stills it (JobOrb reads the setting).
+            JobOrb(state: voice.orbState, size: MacCallBar.orbSize, level: voice.orbLevel,
+                   mark: hearing ? .listening : presentation.mark, placement: floating ? "bar" : "popover",
+                   hearing: hearing)
+                .frame(width: MacCallBar.orbSize, height: MacCallBar.orbSize)
+                .padding(.trailing, 2)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: floating ? 1 : 3) {
-                Text(paused ? "Call paused" : "On call")
+                Text(stage)
                     .font(floating ? .subheadline.weight(.semibold) : .headline)
-                Text(voice.shownStatus.isEmpty ? "Your work stays here." : voice.shownStatus)
+                    .lineLimit(1).minimumScaleFactor(0.85)
+                Text(caption)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,47 +78,92 @@ struct MacNowCallControls: View {
             // SPK-667/750: the bar grows into the call view (the iPhone's call screen), then the app.
             // In the menu bar icon's popover it opens the call in the window.
             .onTapGesture { if floating { presentationState.expandCall() } else { openHome?() } }
+            // SPK-734: the stage is this element's value (and announced when it changes, below).
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(paused ? "Call paused" : "On call")
+            .accessibilityValue(stage)
+            .accessibilityHint(caption)
+            .accessibilityAddTraits(.updatesFrequently)
+            .accessibilityIdentifier("mac-now-call-status")
             if let since = presentationState.callStartedAt {
                 TimelineView(.periodic(from: since, by: 1)) { ctx in
                     Text(MacNowLayout.callClock(seconds: ctx.date.timeIntervalSince(since)))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
+                .fixedSize()
                 .accessibilityLabel("Call time")
             }
-            Button { presentationState.expandCall() } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-            }
-            .help(floating ? "Expand call (⇧⌘E)" : "Show the call")
-            .accessibilityLabel(floating ? "Expand call" : "Show the call")
-            .accessibilityIdentifier("mac-now-call-expand")
-            Button(action: voice.onToggleMic) {
-                Image(systemName: presentation.micMuted ? "mic.slash.fill" : "mic.fill")
-            }
-            .disabled(!presentation.micEnabled)
-            .help(presentation.micMuted ? "Unmute microphone" : "Mute microphone")
-            .accessibilityLabel(presentation.micMuted ? "Unmute microphone" : "Mute microphone")
-            if !floating {
-                Button(action: voice.onTogglePause) {
-                    Image(systemName: paused ? "play.fill" : "pause.fill")
+            HStack(spacing: MacCallBar.buttonGap) {
+                barButton("arrow.up.left.and.arrow.down.right",
+                          label: floating ? "Expand call" : "Show the call",
+                          help: floating ? "Expand call (⇧⌘E)" : "Show the call", id: "mac-now-call-expand") {
+                    presentationState.expandCall()
                 }
-                .help(paused ? "Resume call" : "Pause call")
-                .accessibilityLabel(paused ? "Resume call" : "Pause call")
+                barButton(presentation.micMuted ? "mic.slash.fill" : "mic.fill",
+                          label: presentation.micMuted ? "Unmute microphone" : "Mute microphone",
+                          help: presentation.micMuted ? "Unmute microphone" : "Mute microphone",
+                          id: "mac-now-call-mic",
+                          fill: presentation.micMuted ? Color.orange.opacity(0.9) : Color.primary.opacity(0.08),
+                          ink: presentation.micMuted ? .white : .primary,
+                          enabled: presentation.micEnabled, action: voice.onToggleMic)
+                // SPK-734: Pause stays on the floating bar too: it's what stops the call's billing.
+                if presentation.pauseLabel != nil || paused {
+                    barButton(paused ? "play.fill" : "pause.fill",
+                              label: paused ? "Resume call" : "Pause call",
+                              help: (paused ? "Resume call" : "Pause call: the voice stops; tasks keep running")
+                                + (voice.pauseShortcutHint.isEmpty ? "" : "\n" + voice.pauseShortcutHint),
+                              id: "mac-now-call-pause",
+                              fill: paused ? JobLook.brass.opacity(0.85) : Color.primary.opacity(0.08),
+                              ink: paused ? .white : .primary,
+                              enabled: presentation.pauseEnabled || paused, action: voice.onTogglePause)
+                }
             }
-            Button(action: voice.onEnd) { Image(systemName: "phone.down.fill").foregroundStyle(.red) }
-                .help("End call").accessibilityLabel("End call")
+            // 14 pt from Mute/Pause (6 of it is the row's spacing): a slip doesn't hang up.
+            barButton("phone.down.fill", label: "End call", help: "End call", id: "mac-now-call-end",
+                      fill: Color.red.opacity(0.9), ink: .white, action: voice.onEnd)
+                .padding(.leading, MacCallBar.endClearance - 6)
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, floating ? 12 : 14).padding(.vertical, floating ? 8 : 14)
-        // SPK-543: the floating bar takes its full 320 × 56 before the fill and tint are drawn, so
-        // they reach the bar's top and bottom edges. Sized after them, the fill stopped 4.5 pt short
+        .padding(.horizontal, floating ? 12 : 10).padding(.vertical, floating ? 8 : 14)
+        // SPK-543: the floating bar takes its full size before the fill and tint are drawn, so they
+        // reach the bar's top and bottom edges. Sized after them, the fill stopped 4.5 pt short
         // and the rounded clip cut the 56 pt outline, leaving see-through strips over the desktop.
         .frame(width: floating ? MacNowLayout.callBarSize.width : nil,
                height: floating ? MacNowLayout.callBarSize.height : nil)
         .background(floating ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(HistoryLook.window))
         .background(JobLook.brass.opacity(floating ? 0.08 : 0))
         .help(floating ? "Expand call" : (openHome == nil ? "" : "Open Speakeasy"))
+        // SPK-734: VoiceOver hears the new stage (Listening → Thinking… → Speaking) once. Only the
+        // floating bar announces, so the popover's copy of the row doesn't say it twice.
+        .onChange(of: stage) { _, word in if floating { MacCallBar.announce(word) } }
         .accessibilityElement(children: .contain)   // its buttons keep their own identifiers
         .accessibilityIdentifier(floating ? "mac-now-call-bar" : "mac-now-call-controls")
+    }
+
+    /// A 28 × 28 round button: a real target (not a bare glyph), reachable with Full Keyboard Access.
+    private func barButton(_ symbol: String, label: String, help: String, id: String,
+                           fill: Color = Color.primary.opacity(0.08), ink: Color = .primary, enabled: Bool = true,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ink)
+                .frame(width: MacCallBar.buttonSize, height: MacCallBar.buttonSize)
+                .background(Circle().fill(fill))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled).opacity(enabled ? 1 : 0.45)
+        .help(help).accessibilityLabel(label)
+        .accessibilityIdentifier(id)
+    }
+}
+
+extension MacCallBar {
+    /// The new stage, once, politely (it never cuts off what VoiceOver is reading).
+    @MainActor static func announce(_ word: String) {
+        guard !word.isEmpty else { return }
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: word,
+                                        .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 }
 

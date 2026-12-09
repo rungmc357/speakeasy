@@ -48,7 +48,7 @@ final class MacOneWindowTests: XCTestCase {
     /// Expanding grows out of the bar: same top edge, same centre, on the same screen.
     func testGrowingKeepsTheBarsTopAndCentre() {
         let bar = M.barFrame(topLeft: CGPoint(x: 600, y: 900), screens: [screen], fallback: screen)
-        XCTAssertEqual(bar, CGRect(x: 600, y: 844, width: 320, height: 56))
+        XCTAssertEqual(bar, CGRect(x: 600, y: 844, width: 344, height: 56))
         let call = M.grown(from: bar, to: M.callSize, within: screen)
         XCTAssertEqual(call.maxY, bar.maxY)
         XCTAssertEqual(call.midX, bar.midX)

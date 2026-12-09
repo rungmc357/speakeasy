@@ -133,7 +133,7 @@ final class MacNowLayoutTests: XCTestCase {
     }
 
     func testCallBarAndPopoverMatchTheDesign() {
-        XCTAssertEqual(MacNowLayout.callBarSize.width, 320)
+        XCTAssertEqual(MacNowLayout.callBarSize.width, 344)   // SPK-734: room for Pause
         XCTAssertEqual(MacNowLayout.callBarSize.height, 56)
         XCTAssertEqual(MacNowLayout.popoverWidth, 360)
     }
