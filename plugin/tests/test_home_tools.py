@@ -113,8 +113,7 @@ def test_tools_that_would_approve_send_or_delete_are_not_tools():
 
 
 def test_retry_sends_the_stopped_job_the_retry_buttons_words(server, service, hermes):
-    run_id = failed_job(server, service, hermes)
-    title = service.home_chat._run_title(run_id)
+    failed_job(server, service, hermes)
     seen = coordinator(service, tool("retry_job", job="j1", reply="Trying the photo move again."))
     status, body = post(server, {"text": "try that again", "client_id": "c_again"})
     assert status == 200 and body["action"] == "retry", body
@@ -122,7 +121,8 @@ def test_retry_sends_the_stopped_job_the_retry_buttons_words(server, service, he
     assert "Trying the photo move again." in said(server)
     assert "(stopped, started" in seen[0][0]["content"]
     call = wait_for(lambda: hermes.calls[1:])[0]
-    assert f"That failed. Please try again: {title}" in str(call["input"])
+    # The job's request as the Mac reads it: the user's own words, not the card's title.
+    assert "That failed. Please try again: move the photo archive" in str(call["input"])
     # The next turn sees which call went with that line.
     seen = coordinator(service, "Sure.")
     post(server, {"text": "thanks", "client_id": "c_ty"})
@@ -326,7 +326,7 @@ def test_retry_reaches_the_stopped_job_itself(server, service, hermes, monkeypat
     coordinator(service, tool("retry_job", job="j1", reply="Trying the photo move again."))
     body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
     assert body["action"] == "retry"
-    assert sent == [(run_id, "That failed. Please try again: Move the photo archive")]
+    assert sent == [(run_id, "That failed. Please try again: move the photo archive")]
 
 
 def test_retry_keeps_its_job_when_another_turn_rereads_the_list(server, service, hermes, monkeypatch):
@@ -348,7 +348,29 @@ def test_retry_keeps_its_job_when_another_turn_rereads_the_list(server, service,
     assert body["action"] == "retry" and body["reply"]["text"] == "Trying the photo move again."
     assert reread == [("(none)", {}, {})]
     call = wait_for(lambda: hermes.calls[1:])[0]
-    assert "That failed. Please try again: Move the photo archive" in str(call["input"])
+    assert "That failed. Please try again: move the photo archive" in str(call["input"])
+
+
+def test_retry_after_the_cards_own_retry_ran_leaves_the_new_run_alone(server, service, hermes, monkeypatch):
+    run_id = failed_job(server, service, hermes)
+    chat = service.home_chat
+    coordinator(service, tool("retry_job", job="j1", reply="Trying the photo move again."))
+    answer, real = chat._call, service.task_message
+    sent: list[str] = []
+    monkeypatch.setattr(service, "task_message", lambda rid, *a, **k: sent.append(rid) or real(rid, *a, **k))
+
+    def while_the_card_retries(messages):
+        # After this turn's own read of the list: the card's Retry button, as the Mac sends it.
+        real(run_id, {"text": "That failed. Please try again: move the photo archive", "source": "typed"}, None)
+        wait_for(lambda: kind_of(server, run_id) != "stopped")
+        return answer(messages)
+    chat._call = while_the_card_retries
+    body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
+    assert body["action"] == "none" and body["run_id"] is None
+    assert body["reply"]["text"] == ("\u201cMove the photo archive\u201d is no longer stopped, so it may already "
+                                     "be running again.")
+    assert sent == [] and len(hermes.calls) == 2
+    assert "Trying the photo move again." not in said(server)
 
 
 def test_retrying_a_card_that_stands_for_several_stopped_jobs_points_at_the_card(server, service, hermes, monkeypatch):

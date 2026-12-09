@@ -83,7 +83,10 @@ UNKEPT_NOTE = ("(Note from the app, not the user: you wrote that you're doing it
 # The same when its reply ended in a retry_job or start_job_now note with no call behind it.
 UNKEPT_STATE_NOTE = ("(Note from the app, not the user: you ended your reply with a {tool} note, but no tool "
                      "was called, so nothing happened. Call {tool} now, with the same short reply.)")
-RETRY_WORDS = "That failed. Please try again: {what}"   # the Mac's Retry button sends the job these words
+NOT_STOPPED = "{name} is no longer stopped, so it may already be running again."
+# What the Mac's Retry button sends the job; {what} is the job's request (the user's own words when
+# the store kept them, else the request it was given), else its title.
+RETRY_WORDS = "That failed. Please try again: {what}"
 EXTRA_JOBS = 3                # "two asks in one message are two jobs": at most this many more per message
 CHOICE_META = "home_model"    # the coordinator's model pick, a catalog id ("provider/model"); unset = Auto
 WORK_META = "home_work_model"  # the Home chip's pick: the model jobs started from Home run on; unset = Hermes' default
@@ -734,6 +737,11 @@ _HISTORY_TOOL = {"start": "start_job called: job", "follow_up": "message_job cal
 _TOOL_NOTE = r"\s*\((?:start|message|cancel)_job called[^)]*\)"
 # A retry or start-now note: one that ends the reply claims a change that never happened (``unkept``).
 _STATE_NOTE = r"\s*\((retry_job|start_job_now) called[^)\n]*\)"
+
+
+def _sentence(line: str) -> str:
+    """*line* with its first letter capital: a job's name ("the paint search") may open it."""
+    return line[:1].upper() + line[1:]
 
 
 def _plain(reply: str, extra: Any = None) -> dict[str, Any]:
@@ -1963,6 +1971,21 @@ class HomeChat:
         return {**decided, "what": job.get("title") or "",
                 "reply": decided["reply"] or STATE_LINE[action].format(name=name)}
 
+    def _still_stopped(self, run_id: str) -> bool:
+        """Whether a run is stopped right now, from its own row: failed or interrupted, and not
+        replaced since (a retry or follow-up dismisses it, or is a newer task of the same job).
+        The card rule is now.superseded; this is its one-run form, without building Home."""
+        key = self.store.key_for_run(run_id)
+        row = self.store.run_row(key) if key else None
+        return bool(row and row["status"] in {"failed", "interrupted"} and not row["dismissed"]
+                    and self.store.newest_in_job(key) in (None, key))
+
+    def _request(self, run_id: str) -> str:
+        """What a job was asked, as the Mac's Retry button reads it: the user's own words when the
+        store kept them, else the request it was given. "" when it has neither."""
+        key = self.store.key_for_run(run_id)
+        return ((self.store.asked_text(key) or self.store.request_text(key) or "") if key else "").strip()
+
     def _post_reply(self, turn: _Turn | None, said: str, action: str, model: dict | None,
                     user_id: str, lane: dict | None = None) -> str | None:
         """The coordinator's reply into the thread. After an acknowledgement it is the answer part:
@@ -2052,6 +2075,12 @@ class HomeChat:
                     logger.info("speakeasy: Home's job reply guessed at the job's answer; kept the acknowledgement")
                     decided = {**decided, "reply": deferred}
         decided = self._checked(decided, on_home)
+        if decided["action"] == "retry" and not self._still_stopped(decided["run_id"]):
+            # The card's own Retry ran since the list was read: the retry words would be steered into
+            # the healthy new run, or read as the answer to an approval it waits on.
+            logger.info("speakeasy: Home's retry found the job no longer stopped")
+            decided = _plain(_sentence(NOT_STOPPED.format(name=job_name(decided["what"]) or "that job")),
+                             decided.get("extra"))
         if decided["action"] == "start_now":
             # Before its reply is posted: the job may have started or ended since the list was read.
             try:
@@ -2134,7 +2163,8 @@ class HomeChat:
                 except Exception as exc:  # already finished: the reply still stands
                     logger.info("speakeasy: Home's cancel found nothing running (%s)", type(exc).__name__)
             elif action == "retry":
-                what = self._run_title(decided["run_id"]) or decided.get("what") or "that job"
+                what = (self._request(decided["run_id"]) or self._run_title(decided["run_id"])
+                        or decided.get("what") or "that job")
                 msg = {"text": RETRY_WORDS.format(what=what), "source": "typed"}
                 if client_id:
                     msg["client_id"] = ("hr" + client_id)[:128]
