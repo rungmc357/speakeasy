@@ -40,10 +40,14 @@ def second_answers(tool):
             "no second answer": []}
 
 
+@pytest.fixture(autouse=True)
+def the_body_is_the_whole_turn(service):
+    service.home_chat.deadline_s = 60   # the body is the turn's result, never "pending" on a slow host
+
+
 @pytest.fixture
 def running(server, service, hermes, monkeypatch):
     """One running Home job, with what the turn sends it or stops recorded instead of done."""
-    service.home_chat.deadline_s = 60   # the body is the turn's result, never "pending" on a slow host
     run_id, _ = start_held(server, service, hermes)
     sent: list[str] = []
     stopped: list[str] = []
@@ -89,7 +93,6 @@ def test_a_message_or_cancel_note_under_a_line_that_claims_no_work_is_posted_wit
 
 
 def test_a_start_job_note_is_asked_again_only_when_its_line_claims_work(server, service, hermes):
-    service.home_chat.deadline_s = 60
     seen = coordinator(service, "Looking that up.\n(start_job called: job j1)")
     body = post(server, {"text": "what's the capital of France?", "client_id": "c_paris"})[1]
     assert len(seen) == 1 and (body["action"], body["reply"]["text"]) == ("none", "Looking that up.")

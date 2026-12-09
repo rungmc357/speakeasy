@@ -5,6 +5,8 @@ A tool call is outside input: an unknown job, a job in the wrong state or a miss
 argument gets a plain reply and nothing is done. Invented data only; the coordinator and Hermes are faked."""
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from fakes import http, wait_for
@@ -17,6 +19,15 @@ from test_staged_attachments import jpeg, reads_images, stage  # noqa: F401  (re
 
 WHICH = {"reply": "I couldn't tell which job you mean. Which one?", "action": "none", "run_id": None,
          "request": None, "extra": []}
+
+
+@pytest.fixture(autouse=True)
+def the_body_is_the_whole_turn(request):
+    """A turn that passes its deadline (about 1.8 s) answers "pending" and finishes later. These tests
+    read the turn's result from the response body, so the deadline is far above a loaded host's noise
+    (as test_home_ack.py sets it)."""
+    if "service" in request.fixturenames:
+        request.getfixturevalue("service").home_chat.deadline_s = 60
 
 
 def tool(name, **args):
@@ -230,6 +241,34 @@ def test_a_start_job_now_the_service_refuses_still_starts_the_messages_other_ask
     call = wait_for(lambda: hermes.calls[1:])[0]
     assert "Find Sam a birthday gift" in str(call["input"])
     assert kind_of(server, second["run_id"]) == "waiting"
+
+
+def test_start_job_now_refused_after_an_acknowledgement_ends_with_the_plain_line(
+        server, service, hermes, repo, monkeypatch):  # noqa: F811
+    _, second, _ = two(server, service, hermes, repo)
+    wait_for(lambda: kind_of(server, second["run_id"]) == "waiting")
+
+    def refuse(run_id):
+        raise ServiceError(409, "That job isn't waiting, so there's nothing to start.")
+    monkeypatch.setattr(service, "start_now", refuse)
+    chat = service.home_chat
+    coordinator(service, tool("start_job_now", job="j1", reply="Starting the settings refactor now."))
+    answer, held = chat._call, threading.Event()
+    chat._call = lambda messages: (held.wait(30), answer(messages))[1]
+    chat._ack_call = lambda messages: ("JOB: One moment on the settings refactor.", None)
+    chat.deadline_s = 0.4   # the acknowledgement goes up while the coordinator is still out
+    status, body = post(server, {"text": "just start it", "client_id": "c_now"})
+    assert status == 200 and body["action"] == "pending", body
+    assert body["reply"]["text"] == "One moment on the settings refactor."
+    held.set()
+    wait_for(lambda: not chat.pending(body["message"]["id"]), timeout=60)
+    assert said(server)[-2:] == ["One moment on the settings refactor.",
+                                 "I couldn't start \u201cRefactor the settings page\u201d. "
+                                 "It may have already started or finished."]
+    assert not [line for line in said(server) if "Starting" in line]
+    row = chat._rows("WHERE id=?", (body["message"]["id"][2:],), limit=1)[0]
+    assert (row["action"], row["run_id"]) == ("none", None)
+    assert len(hermes.calls) == 1 and kind_of(server, second["run_id"]) == "waiting"
 
 
 def test_start_job_now_on_a_running_job_says_so_and_does_nothing(server, service, hermes, monkeypatch):
