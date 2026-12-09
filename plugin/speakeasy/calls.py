@@ -651,6 +651,8 @@ class Runtime:
     verdict_call: Callable[[str, str, str], str | None] | None = None
     # Instant home control (home_control.HomeControl); None or turned off = every request goes to Hermes.
     home: Any = None
+    # SPK-771 music lane (music.MusicLane); None = music asks go to Hermes as before.
+    music: Any = None
     # Quick answers (quick.answer); None = the real one. Tests swap in a fake.
     quick_call: Callable[[str, str], str | None] | None = None
     # The view fast path (view_fast.py): one turn of the coordinator's fast model with the view tools,
@@ -1459,6 +1461,10 @@ class SidebandWorker:
         self.set_aside_tasks: set[str] = set()
         self.home_notes: list[str] = []
         self.home_tasks: set[str] = set()        # task ids that were instant home commands
+        # SPK-771 music lane: its open "which speaker?" question, and when it last played/paused
+        # something (so "turn it up" right after is about the music).
+        self.music_pending: Any = None
+        self.music_at = float("-inf")
         # The last room-wide on/off (home_control.Scope), so "no, they're not" re-checks that room.
         self.home_scope: Any = None
         # Choices the voice offered out loud, shown as question cards (task id -> question asked).
@@ -4155,7 +4161,7 @@ class SidebandWorker:
                 await self.append("session.thinking.append", delegation_id, P.side_talk_note(self.names))
                 return
         if (not marked and not forced and not offered and router.is_fragment(last_request)
-                and not self.waiting_on_user() and self.home_question is None):
+                and not self.waiting_on_user() and self.home_question is None and self.music_pending is None):
             # "that", "there it is": a scrap with nothing to act on, and no question waiting for it.
             logger.info("speakeasy: a %d-word fragment with nothing waiting on it; no task started",
                         len(last_request.split()))
@@ -4243,6 +4249,8 @@ class SidebandWorker:
         logger.info("speakeasy: request on device %s%s (%d words)", (device or "unknown")[:8],
                     f" [{client_label(client)}]" if client else "", len(last_request.split()))
         home_follow = isinstance(marked, str) and marked in self.home_tasks
+        if not marked and await self.music_control(delegation_id, last_request):
+            return  # SPK-771: play / pause / skip / volume, straight to the speaker, no task
         if (not marked or home_follow) and await self.home_control(delegation_id, revision, last_request):
             return
         if not marked:
@@ -4871,6 +4879,35 @@ class SidebandWorker:
         focus = P.follow_up_focus(request, earlier, notice_text(found.result, 300) or None, found.status)
         await self.start_task(delegation_id, revision, context, f"{request} (following up: {earlier})",
                               focus=focus, session_id=session, parent=key)
+        return True
+
+    async def music_control(self, delegation_id: str, request: str) -> bool:
+        """SPK-771: a music command (play / pause / skip / volume) done straight on the speaker and
+        spoken back in one short line: no task, no card, no tracker row. False: not one (or the lane
+        is off), and the request goes on as before."""
+        lane = getattr(self.rt, "music", None)
+        if lane is None or not request or not getattr(lane, "enabled", False):
+            return False
+        from . import music as music_mod
+        pending, self.music_pending = self.music_pending, None   # answered at most once
+        following = time.monotonic() - self.music_at <= music_mod.FOLLOW_WINDOW_S
+        if pending is None and not music_mod.wants(request, following=following):
+            return False
+        try:
+            reply = await asyncio.to_thread(lane.respond, request, pending, following)
+        except Exception as exc:  # the fast path must never break a request
+            logger.warning("speakeasy: music lane failed, using Hermes (%s)", type(exc).__name__)
+            return False
+        if reply is None:
+            return False
+        self.handoff_at.pop(delegation_id, None)
+        if reply.ask is not None:
+            self.music_pending = reply.ask
+            await self.append("session.commentary.append", delegation_id, P.home_question(reply.text))
+            return True
+        if reply.ok:
+            self.music_at = time.monotonic()
+        await self.append("session.commentary.append", delegation_id, reply.text)
         return True
 
     async def home_control(self, delegation_id: str, revision: int, request: str) -> bool:
