@@ -136,6 +136,7 @@ ACK_TIMEOUT_S = 8.0
 ACK_WAIT_SHARE = 1.6
 INTERRUPTED_S = 3600          # a turn cut off by a restart this recent gets a line saying so
 LANE_QUICK = "quick"   # SPK-644: home_messages.lane kind for an answer from the quick lookup lane
+LANE_MUSIC = "music"   # SPK-771: a music command done on the speaker (play, pause, skip, volume)
 # Go deeper on a quick answer: the full job's ask (the label's question, plus what Home already said).
 P_DEEPER = ("{question}\n\n(Home already gave a quick answer from one search: \u201c{answer}\u201d. Go deeper than "
             "that: check it properly with fuller sources and add what a quick answer leaves out; say plainly if it "
@@ -913,6 +914,9 @@ class HomeChat:
         # an open "which one should I change?" ({text, request, runs, at}).
         self._running: dict[str, dict[str, str]] = {}
         self._which: dict[str, Any] | None = None
+        # SPK-771 music lane: its open "which speaker?" question, and when it last did something.
+        self._music_pending: Any = None
+        self._music_at = float("-inf")
         self._ack_call: Callable[..., Any] | None = None   # tests script the acknowledgement writer
         # SPK-644 quick lane: tests script its parts (None = the real instant answer, sources and writer).
         self._instant: Callable[[str], str | None] | None = None
@@ -1683,11 +1687,48 @@ class HomeChat:
                 turn.first_words_s = time.monotonic() - turn.started
                 turn.first_kind = "ack" if ack_box.get("text") else "job line"
 
+    def _music_turn(self, text: str, client_id: str | None, ids: list[str], voice: dict | None,
+                    quote: dict | None) -> dict[str, Any] | None:
+        """SPK-771: a music command (typed or a voice message) done on the speaker in seconds, with a
+        one-line reply ("Instant Crush, living room, 35."): no coordinator turn, no job, no card.
+        None: not one, and the message goes the usual way."""
+        lane = getattr(self.svc, "music", None)
+        if lane is None or not text or ids or (quote and quote.get("run_id")) or not getattr(lane, "enabled", False):
+            return None
+        from . import music as music_mod
+        pending, self._music_pending = self._music_pending, None   # answered at most once
+        following = time.monotonic() - self._music_at <= music_mod.FOLLOW_WINDOW_S
+        if pending is None and not music_mod.wants(text, following=following):
+            return None
+        try:
+            got = lane.respond(text, pending, following)
+        except Exception as exc:  # noqa: BLE001 - the usual way takes it
+            logger.info("speakeasy: Home's music lane failed (%s)", type(exc).__name__)
+            got = None
+        if got is None:
+            return None
+        if got.ask is not None:
+            self._music_pending = got.ask
+        elif got.ok:
+            self._music_at = time.monotonic()
+        user_id = self._add("user", text, self.clock(), client_id=client_id, voice=voice, quote=quote)
+        reply_id = self._add("assistant", got.text, self.clock(), reply_to=user_id,
+                             lane={"kind": LANE_MUSIC, "action": got.action})
+        self._link(user_id, None, "none")
+        self._link(reply_id, None, "none")
+        self.publish_soon()
+        user = self._rows("WHERE id=?", (user_id,), limit=1)[0]
+        reply = self._rows("WHERE id=?", (reply_id,), limit=1)[0]
+        return self._reply(user, reply)
+
     def _turn(self, text: str, client_id: str | None, ids: list[str], body: dict[str, Any],
               device_id: str | None, voice: dict | None, job_text: str | None,
               arrived: float | None = None) -> dict[str, Any]:
         history = self.shown()[-HISTORY_TURNS:]
         quote = self._quote(body.get("reply_to"))
+        music = self._music_turn(text, client_id, ids, voice, quote)
+        if music is not None:
+            return music
         last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
         # ack-context: the job a follow-up is about (a quoted card, else the job the user has selected;
         # that title is read on the acknowledgement's thread, off the clock).

@@ -421,6 +421,7 @@ class VoiceService(SecureInputMixin):
                  polish_call: Callable[[str], str | None] | None = None,
                  status_call: Callable[[str], str | None] | None = None,
                  home_plan_call: Callable[..., Any] | None = None, home_client: Callable[..., Any] | None = None,
+                 music_spotify: tuple[Callable[[str, dict], Any], Callable[[], bool]] | None = None,
                  tune_run: Callable[[str, str], tuple[str, str]] | None = None,
                  volume_backend: duck_mod.VolumeBackend | None = None,
                  grok_credential: Callable[[], tuple[str, str]] | None = None,
@@ -463,6 +464,20 @@ class VoiceService(SecureInputMixin):
                                         plan_call=home_plan_call or router_home_plan_call,
                                         client_factory=home_client or HomeAssistantClient)
         self.rt.home = self.home_control
+        # SPK-771: music asks on the instant lane (Hermes' own Spotify tools + Home Assistant speakers).
+        from .music import ROOMS_META, MusicLane, hermes_spotify
+        sp_call, sp_ready = music_spotify if music_spotify is not None else hermes_spotify(self.home)
+
+        def rooms_get() -> dict[str, Any]:
+            try:
+                got = json.loads(self.store.get_meta(ROOMS_META) or "{}")
+            except ValueError:
+                got = {}
+            return got if isinstance(got, dict) else {}
+        self.music = MusicLane(self.home_control, sp_call, plan_call=home_plan_call or router_home_plan_call,
+                               rooms_get=rooms_get, rooms_set=lambda rooms: self.store.set_meta(ROOMS_META, json.dumps(rooms)),
+                               spotify_ready=sp_ready)
+        self.rt.music = self.music
         from .schedules import Schedules
         self.schedules = Schedules(self.home, self.rt.state_db)
         from .kanban_board import KanbanBoards, kanban_root
