@@ -315,7 +315,7 @@ def test_retry_keeps_its_job_when_another_turn_rereads_the_list(server, service,
     assert "That failed. Please try again: Move the photo archive" in str(call["input"])
 
 
-def test_retrying_a_card_that_stands_for_several_stopped_jobs_asks_which(server, service, hermes, monkeypatch):
+def test_retrying_a_card_that_stands_for_several_stopped_jobs_points_at_the_card(server, service, hermes, monkeypatch):
     run_id = failed_job(server, service, hermes)
     card_shows(monkeypatch, service, run_id, group=[{"run_id": run_id}, {"run_id": "run_other"}])
     sent: list[str] = []
@@ -323,7 +323,7 @@ def test_retrying_a_card_that_stands_for_several_stopped_jobs_asks_which(server,
     coordinator(service, tool("retry_job", job="j1", reply="Trying those again."))
     body = post(server, {"text": "try those again", "client_id": "c_those"})[1]
     assert body["action"] == "none"
-    assert body["reply"]["text"] == "A few jobs stopped together. Open that card and retry the one you want."
+    assert body["reply"]["text"] == "A few jobs stopped together. Open that card to retry one."
     assert sent == []
 
 
@@ -343,7 +343,7 @@ def test_two_jobs_stopped_on_one_cause_fold_into_one_card_and_retry_points_at_it
     coordinator(service, tool("retry_job", job="j1", reply="Trying those again."))
     body = post(server, {"text": "try those again", "client_id": "c_foldretry"})[1]
     assert body["action"] == "none"
-    assert body["reply"]["text"] == "A few jobs stopped together. Open that card and retry the one you want."
+    assert body["reply"]["text"] == "A few jobs stopped together. Open that card to retry one."
     assert sent == []
 
 

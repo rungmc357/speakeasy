@@ -74,7 +74,7 @@ WRONG_STATE = {"retry": "I can only retry a job that stopped, and {name} hasn't.
 STATE_LINE = {"retry": "Trying {name} again.", "start_now": "Starting {name} now."}
 NOT_STARTED = "I couldn't start {name}. It may have already started or finished."
 WHICH_JOB = "I couldn't tell which job you mean. Which one?"
-WHICH_STOPPED = "A few jobs stopped together. Open that card and retry the one you want."
+STOPPED_TOGETHER = "A few jobs stopped together. Open that card to retry one."
 STATE_TOOLS = frozenset({"retry_job", "start_job_now"})   # a reply about these claims a change
 NOT_DONE = "I said that without doing it. Ask me once more?"
 # What the coordinator is told when it wrote that something is done or under way with no tool call.
@@ -1952,7 +1952,7 @@ class HomeChat:
         if job.get("kind") != JOB_STATE[action] or (action == "start_now" and not job.get("startable")):
             return _plain(WRONG_STATE[action].format(name=name))
         if action == "retry" and job.get("grouped"):
-            return _plain(WHICH_STOPPED)   # one card for several stopped jobs: its title names them all
+            return _plain(STOPPED_TOGETHER)   # one card for several stopped jobs: its title names them all
         return {**decided, "what": job.get("title") or "",
                 "reply": decided["reply"] or STATE_LINE[action].format(name=name)}
 
