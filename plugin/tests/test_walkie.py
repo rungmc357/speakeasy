@@ -258,3 +258,20 @@ def test_refusals(server, service, heard):
     assert talk(server, ctype="image/jpeg")[0] == 415
     assert poll(server, "wk_" + "0" * 20)[0] == 404
     assert http(server.base_url, "GET", "/voice/walkie/wk_" + "0" * 20, None, None)[0] == 401
+
+
+def test_a_job_with_no_reply_says_its_name_never_a_stock_on_it(server, service, hermes, heard, spoken):
+    """SPK-772: a started job whose coordinator wrote no reply is announced by the job's own name,
+    never a bare "On it."."""
+    heard[1]["text"] = "find a hardware store open late near home"
+    hermes.hold = True
+    coordinator(service, {"reply": "", "action": "start", "request": "Find a hardware store open late near home"})
+    try:
+        status, body = talk(server, Client_Id="wk-noreply")
+        assert status == 200, body
+        assert body["status"] == "started" and body["say"] != "On it."
+        assert body["say"] == "" or body["say"].startswith("Working on "), body["say"]
+    finally:
+        for run in list(hermes.runs.values()):
+            run["status"] = "completed"
+            run["done"].set()

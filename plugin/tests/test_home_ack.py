@@ -135,44 +135,82 @@ def test_the_answer_follows_the_ack_in_order_without_repeating_it(server, servic
     assert cur["reply_ids"] == [msgs[1]["id"], msgs[2]["id"]]
 
 
-def test_a_failed_ack_model_still_lands_a_line_from_the_ask_inside_the_deadline(server, service, hermes):
+def test_a_failed_ack_model_posts_no_stock_line_and_shows_thinking(server, service, hermes):
+    """SPK-772: no model line means no words (never "On it." / "One sec."): the request comes back
+    pending with no reply, the message reads pending (the Thinking capsule), and the answer follows."""
     gate = threading.Event()
     script(service, {"reply": "Your flight is JL 5 at 1:05 PM.", "action": "none"}, gate=gate,
            ack=RuntimeError("provider down"))
     t0 = time.monotonic()
     _, body = post(server, {"text": "what's my flight info for the Lisbon trip", "client_id": "c_fail"})
-    assert time.monotonic() - t0 < 0.9
-    said = body["reply"]["text"]
-    # ack-context: a neutral beat, never the ask read back ("Let me look into your flight info...").
-    assert body["reply"]["part"] == "ack" and said in HC.NEUTRAL_ACKS and "Lisbon" not in said
+    assert time.monotonic() - t0 < 0.4 * HC.ACK_WAIT_SHARE + 0.5
+    assert body["pending"] is True and body["action"] == "pending" and body["reply"] is None
+    assert [m["role"] for m in messages(server)] == ["user"]
+    assert now_body(server)["stream"]["current"]["pending"] is True
     gate.set()
-    wait_for(lambda: len([m for m in messages(server) if m["role"] == "assistant"]) == 2)
+    wait_for(lambda: len([m for m in messages(server) if m["role"] == "assistant"]) == 1)
+    reply = [m for m in messages(server) if m["role"] == "assistant"][0]
+    assert reply["text"] == "Your flight is JL 5 at 1:05 PM." and "part" not in reply   # the answer, whole
+    wait_for(lambda: not now_body(server)["stream"]["current"]["pending"])
 
 
-def test_a_slow_ack_model_is_not_waited_for(server, service, hermes):
+def test_a_slow_ack_model_is_waited_for_a_little_longer(server, service, hermes, turns):
+    """SPK-772: past the old fallback mark the model's own line is still worth a short wait (up to
+    ACK_WAIT_SHARE of the deadline): it goes up the moment it is ready."""
+    gate = threading.Event()
+    script(service, {"reply": "Done.", "action": "none"}, gate=gate, ack="Pulling up the patio quote.",
+           ack_delay=0.4 * (HC.ACK_FALLBACK_SHARE + HC.ACK_WAIT_SHARE) / 2)
+    _, body = post(server, {"text": "how is the patio quote going", "client_id": "c_slowack"})
+    assert body["reply"]["part"] == "ack" and body["reply"]["text"] == "Pulling up the patio quote."
+    turn = turns[-1]
+    assert 0.4 * HC.ACK_FALLBACK_SHARE <= turn.first_words_s < 0.4 * HC.ACK_WAIT_SHARE + 0.3, turn.first_words_s
+    gate.set()
+
+
+def test_a_very_late_ack_model_is_not_waited_for(server, service, hermes):
     gate = threading.Event()
     script(service, {"reply": "Done.", "action": "none"}, gate=gate, ack="Too late to matter.", ack_delay=3.0)
     t0 = time.monotonic()
-    _, body = post(server, {"text": "how is the patio quote going", "client_id": "c_slowack"})
-    assert time.monotonic() - t0 < 0.9
-    assert body["reply"]["text"] != "Too late to matter." and body["reply"]["text"] in HC.NEUTRAL_ACKS
+    _, body = post(server, {"text": "how is the patio quote going", "client_id": "c_lateack"})
+    assert time.monotonic() - t0 < 0.4 * HC.ACK_WAIT_SHARE + 0.5
+    assert body["reply"] is None and body["pending"] is True
     gate.set()
+    wait_for(lambda: [m["text"] for m in messages(server) if m["role"] == "assistant"] == ["Done."])
+    time.sleep(0.2)
+    assert "Too late to matter." not in [m["text"] for m in messages(server)]
 
 
-def test_no_home_turn_goes_past_the_deadline_without_words(server, service, hermes):
-    """The hard server-side deadline at its real value: a coordinator that hangs for 6 s still has
-    words in the thread by the fallback mark (ACK_FALLBACK_SHARE of ACK_DEADLINE_S, counted from the
-    request's arrival), so they reach the phone inside ACK_DEADLINE_S."""
+def test_no_home_turn_holds_the_request_past_the_wait_mark(server, service, hermes):
+    """The hard server-side clock at its real value: a coordinator that hangs and an ack writer with
+    nothing to say still return the request by ACK_WAIT_SHARE of ACK_DEADLINE_S (counted from the
+    request's arrival), with the message pending so the phone shows Thinking; no stock line."""
     gate = threading.Event()
-    script(service, {"reply": "Here.", "action": "none"}, gate=gate, ack=None, deadline=HC.ACK_DEADLINE_S)
-    assert 2.0 <= HC.ACK_DEADLINE_S <= 3.0
+    script(service, {"reply": "Here.", "action": "none"}, gate=gate, ack=None, ack_delay=6.0,
+           deadline=HC.ACK_DEADLINE_S)
+    assert 2.0 <= HC.ACK_DEADLINE_S <= 3.0 and HC.ACK_DEADLINE_S * HC.ACK_WAIT_SHARE <= 4.5
     t0 = time.monotonic()
     _, body = post(server, {"text": "summarize what came in from the contractor", "client_id": "c_hard"})
     took = time.monotonic() - t0
-    hard = HC.ACK_DEADLINE_S * HC.ACK_FALLBACK_SHARE
-    assert hard - 0.1 <= took < HC.ACK_DEADLINE_S, took
-    assert body["reply"]["part"] == "ack" and body["reply"]["text"]
+    wait = HC.ACK_DEADLINE_S * HC.ACK_WAIT_SHARE
+    assert wait - 0.1 <= took < wait + 0.6, took
+    assert body["reply"] is None and body["pending"] is True
+    user = [m for m in messages(server) if m["role"] == "user"][0]
+    assert user["pending"] is True
     gate.set()
+
+
+def test_an_unusable_model_line_posts_no_words(server, service, hermes):
+    """A writer that came back with nothing usable (SKIP, or a stock beat) puts up nothing: the request
+    waits for the answer until the wait mark, then returns pending with no reply."""
+    gate = threading.Event()
+    script(service, {"reply": "Here.", "action": "none"}, gate=gate, ack="JOB: One sec.", deadline=1.0)
+    t0 = time.monotonic()
+    _, body = post(server, {"text": "summarize what came in from the contractor", "client_id": "c_unusable"})
+    took = time.monotonic() - t0
+    assert 1.0 * HC.ACK_WAIT_SHARE - 0.1 <= took < 1.0 * HC.ACK_WAIT_SHARE + 0.5, took
+    assert body["reply"] is None and body["pending"] is True
+    gate.set()
+    wait_for(lambda: [m["text"] for m in messages(server) if m["role"] == "assistant"] == ["Here."])
 
 
 def test_a_retry_of_a_pending_turn_replays_the_ack_and_starts_nothing_twice(server, service, hermes):
@@ -228,20 +266,21 @@ def test_a_restart_mid_turn_keeps_the_ack_and_says_so(server, service, hermes):
 
 
 def test_fallback_ack_never_reads_the_ask_back():
-    """ack-context: the line without a model is a neutral beat or names the job a follow-up is about;
-    it never rebuilds the user's words (the old topic templates mangled them)."""
-    assert HC.fallback_ack("why is the build failing on the release branch") in HC.NEUTRAL_ACKS
-    assert HC.fallback_ack("can you check my flight info for japan") in HC.NEUTRAL_ACKS
-    b = HC.fallback_ack("check my flight info for japan")
-    assert HC.fallback_ack("check my flight info for japan", avoid=b) != b
+    """ack-context: the line without a model names the job a follow-up is about or what was sent;
+    it never rebuilds the user's words (the old topic templates mangled them). SPK-772: anything
+    else is no line at all, never a stock beat."""
+    assert HC.fallback_ack("why is the build failing on the release branch") == ""
+    assert HC.fallback_ack("can you check my flight info for japan") == ""
     assert HC.fallback_ack("", files=[{"kind": "picture"}]) == "Let me take a look at the picture."
-    assert HC.fallback_ack("that's a fun idea honestly") in HC.CHAT_ACKS
-    assert HC.fallback_ack("thanks!") in HC.CHAT_ACKS
+    assert HC.fallback_ack("that's a fun idea honestly") == ""
+    assert HC.fallback_ack("thanks!") == ""
     said = HC.fallback_ack("submit it", job="Opt out of the people-search sites")
     assert said.startswith("Back on \u201cOpt out of the people-search") and said.endswith("\u201d.")
     assert HC.fallback_ack("any update", job="Paint search") == "Back on the paint search."
-    assert HC.fallback_ack("ha nice", job="Paint search", chat=True) in HC.CHAT_ACKS
-    assert HC.fallback_ack("ok send it", job="A job") in HC.NEUTRAL_ACKS     # a placeholder title isn't a name
+    assert HC.fallback_ack("any update", job="Paint search", avoid="Back on the paint search.") == \
+        "Still on the paint search."
+    assert HC.fallback_ack("ha nice", job="Paint search", chat=True) == ""
+    assert HC.fallback_ack("ok send it", job="A job") == ""     # a placeholder title isn't a name
 
 
 INVENTED_ASKS = [
@@ -262,6 +301,7 @@ def test_fallback_never_echoes_or_mangles_the_users_words():
     for ask in INVENTED_ASKS:
         for job in (None, "Fence repair estimate"):
             line = HC.fallback_ack(ask, job=job)
+            assert not HC.stock_only(line), (ask, line)
             words = [w for w in re.findall(r"[a-z$0-9']+", ask.lower())]
             trigrams = {" ".join(words[i:i + 3]) for i in range(len(words) - 2)}
             flat = " ".join(re.findall(r"[a-z$0-9']+", line.lower()))
@@ -273,7 +313,7 @@ def test_fallback_never_echoes_or_mangles_the_users_words():
 def test_remarks_never_get_a_look_into_line():
     for remark in ("honestly that layover was brutal", "I think the green one looks better", "lol", "fair enough",
                    "that's a fun idea honestly", "ugh mondays"):
-        assert HC.fallback_ack(remark) in HC.CHAT_ACKS
+        assert HC.fallback_ack(remark) == ""
 
 
 def test_after_ack_never_repeats_the_acknowledgement():
@@ -424,12 +464,13 @@ def test_a_slow_conversational_answer_gets_the_writers_beat_then_the_answer(serv
     wait_for(lambda: not now_body(server)["stream"]["current"]["pending"])
 
 
-def test_a_slow_remark_with_no_model_line_gets_a_plain_beat(server, service, hermes):
+def test_a_slow_remark_with_no_model_line_gets_no_stock_beat(server, service, hermes):
     gate = threading.Event()
     script(service, {"reply": "Fair, it is a lot.", "action": "none"}, gate=gate, ack=RuntimeError("down"))
     _, body = post(server, {"text": "ugh airports are the worst", "client_id": "c_chat4"})
-    assert body["reply"]["part"] == "ack" and body["reply"]["text"] in HC.CHAT_ACKS
+    assert body["reply"] is None and body["pending"] is True     # SPK-772: Thinking, then the answer
     gate.set()
+    wait_for(lambda: [m["text"] for m in messages(server) if m["role"] == "assistant"] == ["Fair, it is a lot."])
 
 
 def test_a_job_tagged_line_still_goes_up_early(server, service, hermes, turns):

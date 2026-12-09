@@ -329,7 +329,12 @@ class Walkie:
             return "needs_confirmation", APPROVE_IN_APP, {"confirm": {"by_voice": False}, "poll": True}
         if status not in TERMINAL:
             progress = work.get("short_status")
-            return "started", reply or "On it.", {"progress": progress} if progress else {}
+            # SPK-772: never a bare stock "On it."; with no reply of Home's own the job's name says it.
+            if not reply:
+                from .home_chat import job_name
+                name = job_name(work.get("title"))
+                reply = f"Working on {name}." if name else ""
+            return "started", reply, {"progress": progress} if progress else {}
         result = work.get("result") or {}
         for index, view in enumerate(result.get("views") or []):
             if isinstance(view, dict) and view.get("kind") == "confirm" and view.get("state") == "pending":
