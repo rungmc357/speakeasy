@@ -66,16 +66,24 @@ REPLY_CHARS = 1500
 RESULT_CHARS = 1600           # a finished job's answer, for "what did it find?"
 JOBS = 8
 ACTIONS = {"none", "start", "follow_up", "cancel", "quick", "retry", "start_now"}
-# A tool that only fits a job in one state: action -> the Home card kind (now.py) it needs, what Home
-# says when the job is in another state (nothing is done), and its line when the model wrote none.
+# A tool that only fits a job in one state: action -> the Home card kind (now.py) it needs, and its
+# line when the model wrote none. In another state nothing is done and ``refusal`` says why.
 JOB_STATE = {"retry": "stopped", "start_now": "waiting"}
-WRONG_STATE = {"retry": "I can only retry a job that stopped, and {name} hasn't.",
-               "start_now": "I can only start a job early while it waits on another, and {name} isn't waiting."}
 STATE_LINE = {"retry": "Trying {name} again.", "start_now": "Starting {name} now."}
+_FINISHED_LINE = "{name} already finished. Want me to run it again?"
+_ASKING_LINE = "{name} is waiting on your answer."
+# (action, the card kind the job has instead) -> why not. ``jobs()`` adds two kinds of its own:
+# "paused" (a dismissed question) and "canceled". A waiting job here is one that can't start early.
+REFUSALS = {("retry", "working"): "{name} is still running.",
+            ("retry", "new_answer"): _FINISHED_LINE, ("retry", "seen_answer"): _FINISHED_LINE,
+            ("start_now", "waiting"): "I can't start {name} early. It goes when the one ahead finishes.",
+            ("start_now", "question"): _ASKING_LINE, ("start_now", "paused"): _ASKING_LINE}
+WRONG_STATE = {"retry": "I can only retry a job that stopped.",   # any other kind
+               "start_now": "I can only start a job early while it waits on another, and {name} isn't waiting."}
 NOT_STARTED = "I couldn't start {name}. It may have already started or finished."
 WHICH_JOB = "I couldn't tell which job you mean. Which one?"
-STOPPED_TOGETHER = "A few jobs stopped together. Open that card to retry one."
-NOT_DONE = "I said that without doing it. Ask me once more?"
+STOPPED_TOGETHER = "Those jobs stopped together. Open that card to retry one."
+NOT_DONE = "That didn't go through. Ask me once more?"
 # What the coordinator is told when it wrote that work is under way with no tool call.
 UNKEPT_NOTE = ("(Note from the app, not the user: you wrote that you're doing it, but no tool was called, "
                "so nothing started. Call start_job now, once for each ask that needs work, with the "
@@ -509,7 +517,7 @@ Format: JOB: <line> or CHAT: <line>"""
 class _Job(TypedDict):
     """One job on Home as a turn's ``jobs()`` read found it: what that turn's retry / start-now is
     checked against."""
-    kind: str          # the Home card kind (now.py); "paused" for a dismissed question
+    kind: str          # the Home card kind (now.py); "paused" for a dismissed question, "canceled"
     title: str
     startable: bool    # held behind another job and may start beside it
     grouped: bool      # its card stands for several stopped jobs
@@ -743,6 +751,17 @@ _STATE_NOTE = r"\s*\((retry_job|start_job_now) called[^)\n]*\)"
 def _sentence(line: str) -> str:
     """*line* with its first letter capital: a job's name ("the paint search") may open it."""
     return line[:1].upper() + line[1:]
+
+
+def refusal(action: str, job: Any) -> str | None:
+    """Why a retry or start-now can't go for *job* as the turn read it (a ``_Job``, or {} for one
+    not on Home), or None when it can."""
+    kind = job.get("kind")
+    if kind == JOB_STATE[action] and (action == "retry" or job.get("startable")):
+        # One card for several stopped jobs: its title names them all, so no one job to retry.
+        return STOPPED_TOGETHER if job.get("grouped") else None
+    name = job_name(job.get("title")) or "that job"
+    return _sentence(REFUSALS.get((action, kind), WRONG_STATE[action]).format(name=name))
 
 
 def _plain(reply: str, extra: Any = None) -> dict[str, Any]:
@@ -1963,14 +1982,11 @@ class HomeChat:
         if action not in JOB_STATE:
             return decided
         job = on_home.get(decided["run_id"]) or {}
-        name = job_name(job.get("title")) or "that job"
-        if job.get("kind") != JOB_STATE[action] or (action == "start_now" and not job.get("startable")):
-            return _plain(WRONG_STATE[action].format(name=name), decided.get("extra"))
-        if action == "retry" and job.get("grouped"):
-            # One card for several stopped jobs: its title names them all.
-            return _plain(STOPPED_TOGETHER, decided.get("extra"))
+        why_not = refusal(action, job)
+        if why_not:
+            return _plain(why_not, decided.get("extra"))
         return {**decided, "what": job.get("title") or "",
-                "reply": decided["reply"] or STATE_LINE[action].format(name=name)}
+                "reply": decided["reply"] or STATE_LINE[action].format(name=job_name(job.get("title")) or "that job")}
 
     def _still_stopped(self, run_id: str) -> bool:
         """Whether a run is stopped right now, from its own row: failed or interrupted, and not
@@ -2549,9 +2565,11 @@ class HomeChat:
         self._titles = titles
         self._running = {i["run_id"]: {"title": str(i.get("title") or ""), "line": str(i.get("line") or "")}
                          for i in ordered[:JOBS] if i.get("kind") == "working"}
-        # A dismissed question's card reads "waiting", but it waits on the user, not on another job.
+        # A dismissed question's card reads "waiting", but it waits on the user, not on another job;
+        # a job canceled from this chat keeps a card that reads as a seen answer.
         on_home: dict[str, _Job] = {
-            i["run_id"]: {"kind": "paused" if i.get("dismissed_question") else str(i.get("kind") or ""),
+            i["run_id"]: {"kind": "paused" if i.get("dismissed_question") else
+                          "canceled" if i.get("canceled") else str(i.get("kind") or ""),
                           "title": str(i.get("title") or ""),
                           "startable": bool(i.get("can_start_now")),
                           "grouped": len(i.get("group") or []) > 1}

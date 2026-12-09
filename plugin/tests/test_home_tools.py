@@ -34,11 +34,6 @@ def kind_of(server, run_id):
     return next((i["kind"] for i in items(server) if i.get("run_id") == run_id), None)
 
 
-def name_of(server, run_id):
-    """The job as Home's replies name it, from its card's title."""
-    return HC.job_name(next(i["title"] for i in items(server) if i.get("run_id") == run_id))
-
-
 def card_shows(monkeypatch, service, run_id, **fields):
     """Home's items with one job's card changed: a state the fake Hermes can't reach cheaply."""
     build = service.now_model.build
@@ -139,16 +134,22 @@ def test_retry_without_a_line_from_the_model_still_says_what_it_did(server, serv
     assert body["action"] == "retry" and body["reply"]["text"] == "Trying \u201cMove the photo archive\u201d again."
 
 
-def test_retrying_a_running_job_says_so_and_does_nothing(server, service, hermes, monkeypatch):
+@pytest.mark.parametrize("card,line", [
+    ({}, "The A quiet cafe near the river is still running."),
+    ({"kind": "seen_answer", "canceled": True}, "I can only retry a job that stopped."),
+    ({"kind": "waiting", "can_start_now": True}, "I can only retry a job that stopped."),
+])
+def test_retrying_a_job_that_has_not_stopped_says_why_and_does_nothing(
+        server, service, hermes, monkeypatch, card, line):
     run_id, _ = start_held(server, service, hermes)
+    card_shows(monkeypatch, service, run_id, **card)
     sent: list[str] = []
     monkeypatch.setattr(service, "task_message", lambda *a, **k: sent.append(a[0]) or {})
     coordinator(service, tool("retry_job", job="j1", reply="Trying it again."))
     body = post(server, {"text": "retry the cafe one", "client_id": "c_r"})[1]
-    name = name_of(server, run_id)
     assert body["action"] == "none" and body["run_id"] is None
-    assert body["reply"]["text"] == f"I can only retry a job that stopped, and {name} hasn't."
-    assert sent == [] and len(hermes.calls) == 1 and kind_of(server, run_id) == "working"
+    assert body["reply"]["text"] == line
+    assert sent == [] and len(hermes.calls) == 1
 
 
 def test_retrying_a_finished_job_says_so_and_does_nothing(server, service, hermes):
@@ -158,7 +159,7 @@ def test_retrying_a_finished_job_says_so_and_does_nothing(server, service, herme
     coordinator(service, tool("retry_job", job="j1", reply="Trying it again."))
     body = post(server, {"text": "retry the cafe one", "client_id": "c_r"})[1]
     assert body["action"] == "none"
-    assert body["reply"]["text"].startswith("I can only retry a job that stopped, and ")
+    assert body["reply"]["text"] == "The A quiet cafe near the river already finished. Want me to run it again?"
     assert len(hermes.calls) == 1
 
 
@@ -169,7 +170,7 @@ def test_a_refused_retry_still_starts_the_messages_other_ask(server, service, he
     coordinator(service, {**tool("retry_job", job="j1", reply="Trying it again."), "more": [GIFT]})
     body = post(server, {"text": "retry the cafe one and find Sam a birthday gift", "client_id": "c_two"})[1]
     assert body["action"] == "none" and body["run_id"] is None
-    assert body["reply"]["text"] == "I can only retry a job that stopped, and the A quiet cafe near the river hasn't."
+    assert body["reply"]["text"] == "The A quiet cafe near the river is still running."
     call = wait_for(lambda: hermes.calls[1:])[0]
     assert "Find Sam a birthday gift" in str(call["input"]) and sent == []
 
@@ -237,9 +238,9 @@ def test_start_job_now_on_a_running_job_says_so_and_does_nothing(server, service
     monkeypatch.setattr(service, "start_now", lambda run: started.append(run) or {})
     coordinator(service, tool("start_job_now", job="j1", reply="Starting it now."))
     body = post(server, {"text": "start it now", "client_id": "c_n"})[1]
-    name = name_of(server, run_id)
-    assert body["action"] == "none"
-    assert body["reply"]["text"] == f"I can only start a job early while it waits on another, and {name} isn't waiting."
+    assert body["action"] == "none" and kind_of(server, run_id) == "working"
+    assert body["reply"]["text"] == ("I can only start a job early while it waits on another, and the A quiet cafe "
+                                     "near the river isn't waiting.")
     assert started == []
 
 
@@ -261,7 +262,7 @@ def test_a_tool_note_written_twice_without_the_call_is_never_posted_as_done(serv
     run_id = failed_job(server, service, hermes)
     coordinator(service, "Trying the photo move again.\n(retry_job called: job j1)", "Trying the photo move again.")
     body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
-    assert body["action"] == "none" and body["reply"]["text"] == "I said that without doing it. Ask me once more?"
+    assert body["action"] == "none" and body["reply"]["text"] == "That didn't go through. Ask me once more?"
     assert kind_of(server, run_id) == "stopped" and len(hermes.calls) == 1
 
 
@@ -269,7 +270,7 @@ def test_a_tool_note_in_the_second_answer_only_is_not_done_and_starts_no_job(ser
     run_id = failed_job(server, service, hermes)
     coordinator(service, "On it.", "Trying the photo move again.\n(retry_job called: job j1)")
     body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
-    assert body["action"] == "none" and body["reply"]["text"] == "I said that without doing it. Ask me once more?"
+    assert body["action"] == "none" and body["reply"]["text"] == "That didn't go through. Ask me once more?"
     assert kind_of(server, run_id) == "stopped" and len(hermes.calls) == 1
     assert "Trying the photo move again." not in said(server)
 
@@ -287,7 +288,7 @@ def test_a_start_job_now_note_without_the_call_is_never_posted_as_done(
     monkeypatch.setattr(service, "start_now", lambda rid: started.append(rid))
     coordinator(service, *answers)
     body = post(server, {"text": "just start it", "client_id": "c_now"})[1]
-    assert body["action"] == "none" and body["reply"]["text"] == "I said that without doing it. Ask me once more?"
+    assert body["action"] == "none" and body["reply"]["text"] == "That didn't go through. Ask me once more?"
     assert started == [] and len(hermes.calls) == 1 and kind_of(server, second["run_id"]) == "waiting"
     assert not [line for line in said(server) if "Starting" in line]
 
@@ -382,7 +383,7 @@ def test_retrying_a_card_that_stands_for_several_stopped_jobs_points_at_the_card
     coordinator(service, tool("retry_job", job="j1", reply="Trying those again."))
     body = post(server, {"text": "try those again", "client_id": "c_those"})[1]
     assert body["action"] == "none"
-    assert body["reply"]["text"] == "A few jobs stopped together. Open that card to retry one."
+    assert body["reply"]["text"] == "Those jobs stopped together. Open that card to retry one."
     assert sent == []
 
 
@@ -402,22 +403,26 @@ def test_two_jobs_stopped_on_one_cause_fold_into_one_card_and_retry_points_at_it
     coordinator(service, tool("retry_job", job="j1", reply="Trying those again."))
     body = post(server, {"text": "try those again", "client_id": "c_foldretry"})[1]
     assert body["action"] == "none"
-    assert body["reply"]["text"] == "A few jobs stopped together. Open that card to retry one."
+    assert body["reply"]["text"] == "Those jobs stopped together. Open that card to retry one."
     assert sent == []
 
 
-def test_start_job_now_on_a_job_that_cannot_start_early_says_so(server, service, hermes, monkeypatch):
-    run_id, _ = start_held(server, service, hermes)
-    name = name_of(server, run_id)
+@pytest.mark.parametrize("card,line", [
     # Queued in its own chat: now.py's waiting card without "can_start_now".
-    card_shows(monkeypatch, service, run_id, kind="waiting")
+    ({"kind": "waiting"}, "I can't start the A quiet cafe near the river early. It goes when the one ahead finishes."),
+    ({"kind": "waiting", "dismissed_question": True}, "The A quiet cafe near the river is waiting on your answer."),
+    ({"kind": "question"}, "The A quiet cafe near the river is waiting on your answer."),
+])
+def test_start_job_now_on_a_waiting_job_that_cannot_start_early_says_why(
+        server, service, hermes, monkeypatch, card, line):
+    run_id, _ = start_held(server, service, hermes)
+    card_shows(monkeypatch, service, run_id, **card)
     started: list[str] = []
     monkeypatch.setattr(service, "start_now", lambda rid: started.append(rid))
-    seen = coordinator(service, tool("start_job_now", job="j1", reply="Starting it now."))
+    coordinator(service, tool("start_job_now", job="j1", reply="Starting it now."))
     body = post(server, {"text": "just start it", "client_id": "c_now"})[1]
-    assert "(waiting on another job, started" in seen[0][0]["content"]
     assert body["action"] == "none" and started == []
-    assert body["reply"]["text"] == f"I can only start a job early while it waits on another, and {name} isn't waiting."
+    assert body["reply"]["text"] == line
 
 
 def test_a_picture_with_a_retry_starts_a_job_and_never_says_it_retried(
