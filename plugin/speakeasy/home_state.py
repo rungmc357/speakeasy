@@ -32,6 +32,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from .confirms import pending
+
 logger = logging.getLogger(__name__)
 
 RESET_AFTER_S = 20 * 60          # Home resets to clean after this long without a message (North Star: "about 20 minutes")
@@ -73,6 +75,24 @@ def _subject_key(subject: Any) -> str:
 def _clip(text: Any, limit: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
+
+
+def approval_state(result_json: str | None) -> str | None:
+    """A job's approval card from its saved result: "pending:<ref>" until Post or Cancel (``ref`` is
+    the start of the card's digest, as in its stack id); after that "cancelled" when every approval
+    card it holds was cancelled, else "settled"; None when it has none."""
+    try:
+        result = json.loads(result_json) if result_json else {}
+    except ValueError:
+        return None
+    card = pending(result)
+    if card is not None:
+        return "pending:" + str(card.get("sha256") or "")[:12]
+    views = result.get("views") if isinstance(result, dict) else None
+    states = [v.get("state") for v in views or [] if isinstance(v, dict) and v.get("kind") == "confirm"]
+    if not states:
+        return None
+    return "cancelled" if all(s == "cancelled" for s in states) else "settled"
 
 
 # -- 1 + 2: the current exchange and the reset -----------------------------------------------------
@@ -158,6 +178,10 @@ def candidates(items: list[dict[str, Any]], eligible: Callable[[str], bool] | No
             asked = int(float(((item.get("question") or {}).get("asked_at")) or item.get("updated_at") or 0))
             ref = f"{run}:{asked}" if run else str(item["id"])
             out.append(_cand(item, DECISION, ref, run))
+        elif kind == "new_answer" and item.get("needs_you") and run:
+            # An approval card (Post / Cancel) nobody has tapped: a decision, drawn as its answer. One
+            # per card: a card asked again with new terms (same job) is a new decision.
+            out.append(_cand(item, DECISION, f"{run}:{item.get('_approval') or ''}", run))
         elif kind == "stopped":
             members = item.get("group") or [{"run_id": run, "session_id": item.get("session_id"),
                                               "title": item.get("title")}]
@@ -332,11 +356,12 @@ class HomeState:
 
     def _run_state(self, run_id: str) -> dict[str, Any]:
         with self.store._lock:
-            row = self.store._db.execute(
-                "SELECT idem_key, status, answered, question_closed FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            row = self.store._db.execute("SELECT idem_key, status, answered, question_closed, result_json,"
+                                         " coalesce(dismissed, 0) FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if not row:
             return {}
-        return {"key": row[0], "status": str(row[1] or ""), "answered": row[2], "question_closed": row[3]}
+        return {"key": row[0], "status": str(row[1] or ""), "answered": row[2], "question_closed": row[3],
+                "approval": approval_state(row[4]), "dismissed": bool(row[5])}
 
     def _eligible(self, run_id: str) -> bool:
         """F1: the finished job brought back something to see or act on (``substantive``). A
@@ -374,6 +399,25 @@ class HomeState:
             return float(self.store.get_meta(f"now_opened:{key}") or 0)
         except ValueError:
             return 0.0
+
+    def _cancelled(self, run_id: str | None) -> bool:
+        """SPK-357 (Nir, Dec 8: "after cancel job leaves home"): every approval card this job holds was
+        cancelled, so the job is not a result on the stack, on the live call it belongs to either."""
+        return bool(run_id) and self._run_state(run_id).get("approval") == "cancelled"
+
+    def _under_cancelled(self, items: list[dict[str, Any]], call_since: float | None) -> list[dict[str, Any]]:
+        """SPK-357: Home shows one card per conversation, the newest job's, with the older answers
+        folded into it (``_under``, newest first). A cancelled job is not a result here, so without
+        this an answer under its card has no row unless Home was read before the Cancel. The newest
+        answer under it is judged as its own card would be (this call's answer heard or not, SPK-376),
+        and its row points at the conversation's card."""
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if item.get("_under") and self._cancelled(item.get("run_id")):
+                under = next((u for u in item["_under"] if not self._cancelled(u.get("run_id"))), None)
+                if under is not None:
+                    out += candidates([{**under, "id": item["id"]}], self._eligible, call_since)
+        return out
 
     def _looked(self, now: float) -> None:
         """F1 ordering: a real read of Home this long after the previous one is a new look; what was
@@ -413,6 +457,7 @@ class HomeState:
             lines = {str(e.get("run_id")): e["id"] for e in entries
                      if e.get("kind") == "message" and e.get("answer") and e.get("run_id")}
             cands = candidates(items, self._eligible, call_since)
+            cands += self._under_cancelled(items, call_since)
             self._looked(now)
             seen = {c["id"] for c in cands}
             known = {r["id"]: r for r in self._rows()}
@@ -421,6 +466,11 @@ class HomeState:
                 if row["state"] == OPEN and row["kind"] == RESULT and row["run_id"] \
                         and self._opened_at(row["run_id"]) >= float(row["at"] or row["added_at"] or 0) - 1:
                     self._set(row["id"], state=DONE, state_at=now)   # F1: opened in full, so it leaves
+                    row["state"] = DONE
+                    continue
+                if row["state"] == OPEN and row["kind"] == RESULT and self._cancelled(row["run_id"]):
+                    # Post put its result here, the service asked again, and that card was cancelled.
+                    self._set(row["id"], state=DONE, state_at=now)
                     row["state"] = DONE
                     continue
                 if row["state"] != OPEN or row["id"] in seen:
@@ -433,9 +483,18 @@ class HomeState:
                     continue   # put off with Later: still waiting on you
                 run = self._run_state(row["run_id"]) if row["run_id"] else {}
                 if row["kind"] == DECISION:
+                    if run and row["run_id"] and not run["dismissed"] \
+                            and run["approval"] == f"pending:{row['id'].rsplit(':', 1)[-1]}":
+                        # This card, off Home's cards (cut by its caps) but still waiting: kept, up to a
+                        # result's span.
+                        if now - float(row["added_at"]) >= RESULT_KEPT_S:
+                            self._set(row["id"], state=EXPIRED, state_at=now)
+                        continue
                     if run and row["run_id"] and self._still_open(run, now):
                         continue
-                    self._set(row["id"], state=DONE if (not run or run.get("answered")) else SKIPPED, state_at=now)
+                    # Tapped (or replaced by a card asked again): done, never a "skipped question".
+                    done = not run or run.get("answered") or run["approval"] is not None
+                    self._set(row["id"], state=DONE if done else SKIPPED, state_at=now)
                 else:   # stopped: retried, followed up or cleared elsewhere
                     if run and run["status"] in {"failed", "interrupted", "canceled", "cancelled"} \
                             and not self._superseded(row["run_id"], items):
@@ -449,6 +508,10 @@ class HomeState:
                     if c["kind"] == RESULT and c["run_id"] and c["at"] \
                             and self._opened_at(c["run_id"]) >= float(c["at"]) - 1:
                         continue   # F1: already opened in full after it finished: nothing new to show
+                    if c["kind"] == RESULT and self._cancelled(c["run_id"]):
+                        # Still one of Home's cards (this call's answer, heard or not; a job in Home's
+                        # thread), but its approval was cancelled: it doesn't come back as a result.
+                        continue
                     follows = self._follows(c, known)
                     with self.store._lock, self.store._db:
                         self.store._db.execute(

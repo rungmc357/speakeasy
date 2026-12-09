@@ -25,6 +25,7 @@ def service(tmp_path, monkeypatch, *, output="", status="completed", fail_start=
     s.key_for_run = lambda run: "key" if run == "run_card" else None
     s.session_for = lambda key: "session_example"
     s.drafts_for = lambda key: []
+    s.mark_seen = lambda key: None   # a cancelled card's job counts as read (SPK-357)
     s.run_result = lambda run: ("key", json.loads(store_sql(s, "SELECT result_json FROM runs").fetchone()[0]))
     starts = []
     def start(*args):
