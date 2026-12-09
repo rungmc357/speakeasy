@@ -718,7 +718,7 @@ _TOOL_ACTION = {"start_job": "start", "message_job": "follow_up", "cancel_job": 
 _HISTORY_TOOL = {"start": "start_job called: job", "follow_up": "message_job called: job",
                  "cancel": "cancel_job called: job", "retry": "retry_job called: job",
                  "start_now": "start_job_now called: job"}
-_TOOL_NOTE = r"\s*\(((?:start|message|cancel|retry)_job(?:_now)?) called[^)]*\)"
+_TOOL_NOTE = r"\s*\((start_job_now|(?:start|message|cancel|retry)_job) called[^)]*\)"
 
 
 def _plain(reply: str) -> dict[str, Any]:
@@ -2561,7 +2561,7 @@ class HomeChat:
                 # An earlier "Looking up X." came with a tool call. Shown as bare prose, the model
                 # learns that saying it is how work starts and answers the next ask with a line and
                 # no job (seen live): mark which call went with it.
-                alias = by_run.get(row.get("run_id") or "")
+                alias = by_run.get(row["run_id"])
                 content += f"\n({_HISTORY_TOOL[row['action']]}{' ' + alias if alias else ''})"
             content = self._with_quote(content, row.get("quote"))
             messages.append({"role": "user" if row["role"] == "user" else "assistant", "content": content})
