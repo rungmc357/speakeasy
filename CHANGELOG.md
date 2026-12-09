@@ -4,6 +4,29 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 112 · instant music control, a Mac listening pill, and cleaner iPhone cards and dock
+iPhone build 112, Mac app 0.3.34 and plugin 0.3.72. The iPhone internal build uploads first; the public plugin and Mac release follow with builds 111 and 112 together.
+
+### You'll notice
+- **Music asks go straight to the speaker without starting a job.** Asking to play a song, artist or genre in a room, or to pause, stop, skip or change the volume, runs on the instant lane from typed Home, voice messages and calls with a one-line reply.
+- **On the Mac, holding your voice-message shortcut shows a floating listening pill.** Live level bars move with your voice (or hold still under Reduce Motion), a quiet mic says Can't hear you, and each hold ends with Sent to Home or why it didn't send, announced to VoiceOver without stealing keyboard focus.
+- **The iPhone dock has Chats, Home and Work titles under its icons,** hidden at the biggest accessibility text sizes where a long press shows them large, and Home's pull bar now reads History.
+- **One iPhone choice card replaces three.** Tap an option to select it, then tap the labelled Choose button to answer (with Undo), with each option's price, one fact and a Recommended badge; when room is tight, priced answers sit two to a row.
+- **Small iPhone controls are easier to hit.** Open in full, Retry, suggestion chips, notice close buttons and question actions take a full touch target, and the Job page's big numbers and attachment labels grow with your text size.
+
+### Fixed
+- **Home no longer posts a stock "On it." or "One sec." reply.** It waits briefly for the model's own line, or shows Thinking until the answer arrives.
+- **On the iPhone Work page, decisions keep their question above the answer buttons,** the button strip fades at the edge instead of clipping mid-word, stopped jobs show their fix such as Add credits, and swiping an item off Work gives you five seconds to Undo.
+- **iPhone Settings now says Not reachable instead of Connected above a connection warning,** with Try again on a failed change; offline Home dims Call and the box until Hermes is reachable again.
+- **In answer carousels on iPhone, iPad and Mac, tiles with and without a picture share one top edge and height.**
+- **Opening a chat whose latest reply begins with a folded progress note now lands on the reply** instead of the top of the thread, and work-row titles wrap by word at the largest text sizes.
+
+### Under the hood
+- Fixed two iPad interface test assumptions for stopped-reason height and the model-picker sheet so the full release matrix runs clean.
+
+### Removed
+- Nothing this build.
+
 ## Build 111 · a call that waits quietly, plain words in Settings, and an audio route button on the iPhone
 iPhone build 111, Mac app 0.3.34 and plugin 0.3.72. The Mac app and plugin go out first; the iPhone build follows with the same shared code.
 
