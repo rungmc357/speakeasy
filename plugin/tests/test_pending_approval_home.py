@@ -10,6 +10,8 @@ import asyncio
 import time
 import types
 
+import pytest
+
 from fakes import http
 from speakeasy import confirm_actions as A
 from speakeasy import confirm_voice as V
@@ -163,6 +165,117 @@ def test_cancel_during_a_call_leaves_the_calls_other_answers_on_the_stack(server
         assert _card(body, "run_k_tide")["kind"] == "seen_answer"   # heard, and still listed (SPK-376)
         assert [(s["kind"], s["needs_you"], s["run_id"]) for s in body["stack"]["items"]] == \
             [("result", False, "run_k_tide")]
+
+
+def _heard_then_offered_in_one_conversation(service, *, heard_at=200, heard_from="vi_call"):
+    """A live call and one conversation on it: the voice read out an answer (``heard_at`` seconds ago),
+    then a newer job of the same conversation ended with an approval card the voice offered. Home shows
+    one card per conversation, the newest job's, so the heard answer has no card of its own."""
+    store, now = service.store, time.time()
+    call = live_call(service, started=now - 600)
+    task(store, "k_tide", "completed", session="s_cove", request="When is low tide at the cove",
+         interaction=heard_from, settled=now - heard_at, created=now - heard_at - 60,
+         result={"spoken": "Low tide is at 4:10.", "headline": "Low tide 4:10 PM at the cove."})
+    on_call(call, "d_k_tide", "k_tide")
+    with call.lock:
+        call.spoken_tasks["d_k_tide"] = now - 90
+    store.mark_seen("k_tide")
+    view = _filed(store, "k_post", "Post the tide times to the club", settled=now - 80, session="s_cove")
+    on_call(call, "d_k_post", "k_post")
+    _voice_offers(call, store, "d_k_post")
+    return call, view
+
+
+def _cancel(server, run_id, view):
+    status, reply = post(server, f"/voice/work/{run_id}/card-action",
+                         {"view": 0, "action": "cancel", "value": view["sha256"]})
+    assert status == 200 and reply["message"] == "Cancelled."
+
+
+@pytest.mark.parametrize("home_read_before_cancel", [False, True])
+def test_cancel_leaves_the_same_conversations_heard_answer_on_the_stack(server, service, state,
+                                                                        home_read_before_cancel):
+    """Review round 6, finding 1. With no Home read between the heard answer and the Cancel (a spoken no,
+    no app showing Home), the answer never got a stack row of its own: it sat under the newer job's card,
+    the cancelled job is not a result, and nothing stood for the answer. SPK-376 keeps it in the stack,
+    the same row a Home read before the Cancel leaves there."""
+    _, view = _heard_then_offered_in_one_conversation(service)
+    if home_read_before_cancel:
+        assert sorted(_on_the_stack(_home(service))) == ["run_k_post", "run_k_tide"]
+    _cancel(server, "run_k_post", view)
+    for body in (_home(service), _home(service)):
+        # The call's card list is as it was: one card for the conversation, the cancelled job's.
+        [card] = [i for i in body["items"] if i.get("session_id") == "s_cove"]
+        assert (card["run_id"], card["kind"], card["line"], card["folded"]) == \
+            ("run_k_post", "seen_answer", "Cancelled.", 1)
+        assert not [k for k in card if k.startswith("_")]
+        assert [(s["kind"], s["needs_you"], s["run_id"], s["item_id"], s["card_id"], s["line"])
+                for s in body["stack"]["items"]] == \
+            [("result", False, "run_k_tide", card["id"], "c:run_k_tide", "Low tide 4:10 PM at the cove.")]
+        assert body["stack"]["count"] == 1 and body["counts"]["needs_you"] == 0
+
+
+def test_a_spoken_no_with_no_app_on_home_leaves_the_heard_answer_on_the_stack(service, state):
+    call, view = _heard_then_offered_in_one_conversation(service)
+    with call.lock:
+        call.runs["d_k_post"].run_id, call.status = "run_k_post", "listening"
+    reply = A.decide(service, "run_k_post", 0, view["sha256"], "cancel", source="voice", interaction=call)
+    assert reply["message"] == "Cancelled."
+    assert _on_the_stack(_home(service)) == ["run_k_tide"]
+    call.status, call.call_closed = "closed", True               # and it is still there after hang-up
+    with service.lock:
+        service.interactions.pop("vi_call", None)
+    assert _on_the_stack(_home(service)) == ["run_k_tide"]
+
+
+def test_two_cancelled_jobs_above_a_heard_answer_leave_the_answer_on_the_stack(server, service, state):
+    call, view = _heard_then_offered_in_one_conversation(service)
+    _cancel(server, "run_k_post", view)
+    again = _filed(service.store, "k_post2", "Post the tide times to the club", settled=time.time() - 20,
+                   session="s_cove")
+    on_call(call, "d_k_post2", "k_post2")
+    _voice_offers(call, service.store, "d_k_post2")
+    _cancel(server, "run_k_post2", again)
+    assert _on_the_stack(_home(service)) == ["run_k_tide"]
+
+
+def test_cancel_brings_no_answer_onto_the_stack_that_had_no_place_there(server, service, state):
+    """The answer under the cancelled job's card is judged as its own card would be: one the call brought
+    in from before it started doesn't come back (SPK-376)."""
+    _, view = _heard_then_offered_in_one_conversation(service, heard_at=900, heard_from="vi_before")
+    _cancel(server, "run_k_post", view)
+    assert _on_the_stack(_home(service)) == []
+
+
+def test_cancel_does_not_bring_back_a_heard_answer_cleared_from_work(server, service, state):
+    _, view = _heard_then_offered_in_one_conversation(service)
+    tide = next(s for s in _home(service)["stack"]["items"] if s["run_id"] == "run_k_tide")
+    service.home_state.dismiss(tide["id"], "work")
+    _cancel(server, "run_k_post", view)
+    assert _on_the_stack(_home(service)) == []
+
+
+@pytest.mark.parametrize("conversation", ["s_cove", None])
+def test_off_a_call_cancel_leaves_an_unread_answer_under_the_jobs_card_on_the_stack(server, service, state,
+                                                                                   monkeypatch, conversation):
+    """Off a call the same holds for a job a Home message started, whose card stays in Home's thread: an
+    older answer nobody opened, folded into that card, keeps its place on the stack. Jobs with no
+    conversation of their own (None) fold by the call they came from; the rule is the same."""
+    store, now = service.store, time.time()
+    task(store, "k_tide", "completed", session=conversation, request="When is low tide at the cove",
+         interaction="vi_earlier", settled=now - 200, created=now - 260,
+         result={"spoken": "Low tide is at 4:10.", "headline": "Low tide 4:10 PM at the cove."})
+    view = _approval("Post the tide times to the club")
+    task(store, "k_chat", "completed", session=conversation, request="Post the tide times to the club",
+         interaction="vi_earlier", settled=now - 80, created=now - 140,
+         result={"spoken": "Ready to post.", "headline": "Ready to post.", "views": [view]})
+    monkeypatch.setattr(service.home_chat, "started_runs", lambda: {"run_k_chat"})
+    _cancel(server, "run_k_chat", view)
+    body = _home(service)
+    card = _card(body, "run_k_chat")
+    assert (card["line"], card["folded"]) == ("Cancelled.", 1)
+    assert [(s["kind"], s["run_id"], s["item_id"]) for s in body["stack"]["items"]] == \
+        [("result", "run_k_tide", card["id"])]
 
 
 def test_a_spoken_no_during_its_own_call_takes_the_job_off_homes_stack(service, state):

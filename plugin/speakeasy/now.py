@@ -791,6 +791,7 @@ class NowModel:
                     items.append(item)
                 elif item["kind"] in ANSWERS and held["kind"] in ANSWERS:
                     held["folded"] = int(held.get("folded") or 0) + 1
+                    held.setdefault("_under", []).append(item)   # newest first; the stack's only
                 continue
             if item["kind"] in ANSWERS and row.get("interaction_id") != live_interaction:
                 # Repeated answers in one conversation (a call's follow-ups, a retry's chain) fold into
@@ -798,6 +799,7 @@ class NowModel:
                 newer = by_thread.get(item["_thread"])
                 if newer is not None:
                     newer["folded"] = int(newer.get("folded") or 0) + 1
+                    newer.setdefault("_under", []).append(item)
                     continue
                 by_thread[item["_thread"]] = item
             by_place[place] = item
@@ -879,6 +881,8 @@ class NowModel:
         home_state = self._home_state(items, stream, now, peek)
         for i in items:
             i.pop("_approval", None)   # the stack's only
+        for i in everything:
+            i.pop("_under", None)      # the answers folded into this card: the stack's only, never sent
         counts = {"needs_you": sum(waits_on_you(i) for i in items),
                   "stopped": sum(i["kind"] == STOPPED for i in items),
                   "working": sum(i["kind"] == WORKING for i in items),

@@ -405,6 +405,20 @@ class HomeState:
         cancelled, so the job is not a result on the stack, on the live call it belongs to either."""
         return bool(run_id) and self._run_state(run_id).get("approval") == "cancelled"
 
+    def _under_cancelled(self, items: list[dict[str, Any]], call_since: float | None) -> list[dict[str, Any]]:
+        """SPK-357: Home shows one card per conversation, the newest job's, with the older answers
+        folded into it (``_under``, newest first). A cancelled job is not a result here, so without
+        this an answer under its card has no row unless Home was read before the Cancel. The newest
+        answer under it is judged as its own card would be (this call's answer heard or not, SPK-376),
+        and its row points at the conversation's card."""
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if item.get("_under") and self._cancelled(item.get("run_id")):
+                under = next((u for u in item["_under"] if not self._cancelled(u.get("run_id"))), None)
+                if under is not None:
+                    out += candidates([{**under, "id": item["id"]}], self._eligible, call_since)
+        return out
+
     def _looked(self, now: float) -> None:
         """F1 ordering: a real read of Home this long after the previous one is a new look; what was
         added since the last look ended is new. Kept in memory, written at most once a minute."""
@@ -443,6 +457,7 @@ class HomeState:
             lines = {str(e.get("run_id")): e["id"] for e in entries
                      if e.get("kind") == "message" and e.get("answer") and e.get("run_id")}
             cands = candidates(items, self._eligible, call_since)
+            cands += self._under_cancelled(items, call_since)
             self._looked(now)
             seen = {c["id"] for c in cands}
             known = {r["id"]: r for r in self._rows()}

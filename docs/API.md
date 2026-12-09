@@ -1255,7 +1255,9 @@ Rec = {"id": "rec:…", "text", "prompt", "generic": false, "why",
   `result` with `follows`; after Cancel (tapped or spoken) the job leaves the stack and doesn't come
   back as a `result`: not during the live call it belongs to, whose other finished answers stay in
   the stack heard or not (SPK-376), and not when a Home message started it. A job counts as cancelled
-  when every approval card in its result is `cancelled`. `result_id` is
+  when every approval card in its result is `cancelled`. An older answer of the same conversation,
+  folded into the cancelled job's card (`folded`), is on the stack as it would be with a card of its
+  own: the newest one, as a `result` whose `item_id` is that card. `result_id` is
   the job's posted email result, else its SPK-314 answer line, else null (the card itself is the result).
   `in_current`: the current exchange already shows this job in place. `follows`: the stack item this
   result came from (the question answered, the result replied to).
