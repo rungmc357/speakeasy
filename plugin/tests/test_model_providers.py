@@ -196,6 +196,19 @@ def test_picking_the_venice_model_for_fast_replies_routes_home_to_it_and_auto_co
     assert service.home_chat.route() == {"provider": "anthropic", "model": "claude-sonnet-5-5", "source": "auto"}
 
 
+def test_auto_never_takes_a_pay_per_use_endpoint_that_carries_a_subscriptions_slug():
+    # A user-defined provider named exactly ``anthropic`` on a public gateway, and no built-in row.
+    payload = {"provider": "anthropic", "model": "claude-sonnet-5-5", "base_url": "", "providers": [
+        {"slug": "anthropic", "name": "Claude gateway", "is_current": True, "is_user_defined": True,
+         "api_url": "https://llm.example.com/v1", "authenticated": True,
+         "models": ["claude-sonnet-5-5", "claude-haiku-5-5"], "capabilities": {}}]}
+    entries = MD.Catalog(lambda: payload, lambda: None).entries()
+    assert {(e["provider_label"], e["metered"]) for e in entries.values()} == {("Claude gateway \u2014 pay per use", True)}
+    assert HC.approved(entries) == [] and HC.pick_auto(entries) is None
+    assert HC.pick_auto(entries, prefer="anthropic") is None
+    assert MD.own_key_models(entries) == ["anthropic/claude-haiku-5-5", "anthropic/claude-sonnet-5-5"]
+
+
 def test_choosing_the_openrouter_copy_reads_back_as_openrouter(server, service, real_catalog):
     status, body = http(server.base_url, "POST", "/voice/home/model",
                         {"work_model": "openrouter/anthropic/claude-sonnet-5-5"}, server.token)

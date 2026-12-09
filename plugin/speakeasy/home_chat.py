@@ -122,7 +122,9 @@ COORDINATOR_MODELS: list[tuple[str | None, str]] = [
     ("anthropic", r"(^|/)claude-haiku-\d"),              # direct Claude: quick, dependable tool calls
     ("openai-codex", r"(^|/)gpt-\d+(\.\d+)*-mini$"),    # ChatGPT sign-in without Terra
 ]
-FAST_FAMILIES = 3             # "Fast replies" offers only these leading families (Sonnet, Terra, Haiku)
+# "Fast replies" offers these leading families (Sonnet, Terra, Haiku), then up to PAID_OPTIONS rows
+# from the user's own keyed endpoints, which are there for an explicit pick only.
+FAST_FAMILIES = 3
 FAST_OPTIONS = 3              # "Fast replies" rows besides Auto (one per connected family of those)
 PAID_OPTIONS = 3              # "Fast replies" rows after those, from the user's own keyed endpoints (Venice); never Auto, never an aggregator
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -556,12 +558,13 @@ def approved(entries: dict[str, dict[str, Any]],
              families: list[tuple[str | None, str]] | None = None) -> list[str]:
     """The user's connected models that are approved coordinators, best first: COORDINATOR_MODELS
     order, each family only from its own provider, and per family only its newest version (an older
-    one never appears while a newer one is connected). Pure: reads only *entries*."""
+    one never appears while a newer one is connected). Never a metered entry: a user-defined provider
+    may carry a family's own slug (``anthropic`` on a public gateway). Pure: reads only *entries*."""
     out: list[str] = []
     for provider, pattern in (COORDINATOR_MODELS if families is None else families):
         rx = re.compile(pattern, re.I)
         hits = [e for e in entries.values() if rx.search(str(e.get("model") or ""))
-                and (provider is None or e.get("provider") == provider)]
+                and (provider is None or e.get("provider") == provider) and not e.get("metered")]
         if not hits:
             continue
         top = max(_version(str(e["model"]))[:3] for e in hits)
