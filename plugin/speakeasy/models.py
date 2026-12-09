@@ -220,13 +220,13 @@ def _row_info(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def own_key_models(entries: dict[str, dict[str, Any]]) -> list[str]:
-    """Models on the user's own keyed endpoints (a ``providers:`` entry on the public internet, such
-    as Venice), for an explicit pick only: quick models (Flash, Mini...) first, otherwise Hermes'
-    order. Never an aggregator or a portal: those stay out of "Fast replies" (Geo, 11-12). Pure."""
+    """Models on the user's own keyed endpoints (a ``providers:`` or legacy ``custom_providers:``
+    entry on the public internet, such as Venice), for an explicit pick only: quick models (Flash,
+    Mini...) first, otherwise Hermes' order. Never an aggregator or a portal: those stay out of
+    "Fast replies" (Geo, 11-12). Pure."""
     def own(e: dict[str, Any]) -> bool:
-        slug = str(e.get("provider") or "").lower()
-        return (e.get("provider_kind") == "metered" and slug not in METERED_PROVIDERS
-                and not slug.startswith("custom:"))
+        return (e.get("provider_kind") == "metered"
+                and str(e.get("provider") or "").lower() not in METERED_PROVIDERS)
     hits = sorted((e for e in entries.values() if own(e)),
                   key=lambda e: not FAST_HINT.search(str(e.get("model") or "")))
     return [e["id"] for e in hits]

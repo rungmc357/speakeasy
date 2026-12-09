@@ -29,6 +29,13 @@ def _payload() -> dict:
             {"slug": "studio-qwen", "name": "Studio Qwen", "is_user_defined": True, "source": "user-config",
              "api_url": "http://127.0.0.1:8080/v1", "authenticated": True,
              "models": ["qwen3.8-coder"], "capabilities": {}},
+            # Legacy ``custom_providers:`` entries: Hermes gives them the slug ``custom:<name>``.
+            {"slug": "custom:venice", "name": "Venice legacy", "is_user_defined": True, "source": "user-config",
+             "api_url": "https://api.venice.ai/api/v1", "authenticated": True,
+             "models": ["llama-4-70b-fast"], "capabilities": {}},
+            {"slug": "custom:studio", "name": "Studio", "is_user_defined": True, "source": "user-config",
+             "api_url": "http://localhost:1234/v1", "authenticated": True,
+             "models": ["gemma-4-fast"], "capabilities": {}},
         ]}
 
 
@@ -151,11 +158,26 @@ def test_fast_replies_offer_the_users_pay_per_use_keys_after_the_families_and_au
     # The user's own keyed endpoint after the families; never an aggregator, never the local server.
     assert [o["id"] for o in c["options"]] == [
         "openai-codex/gpt-6.1-terra", "anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5",
-        "venice/deepseek-v4-1-flash-1017"]
+        "venice/deepseek-v4-1-flash-1017", "custom:venice/llama-4-70b-fast"]
     assert c["options"][3] == {
         "id": "venice/deepseek-v4-1-flash-1017", "name": "DeepSeek V4.1 Flash", "provider": "venice",
         "provider_name": "Venice AI", "provider_label": "Venice AI — pay per use", "metered": True}
-    assert [o["metered"] for o in c["options"]] == [False, False, False, True]
+    assert [o["metered"] for o in c["options"]] == [False, False, False, True, True]
+
+
+def test_a_legacy_custom_provider_is_offered_and_labelled_on_a_public_host_and_neither_on_this_machine(
+        server, service, real_catalog):
+    entries = real_catalog.entries()
+    assert {k: entries["custom:venice/llama-4-70b-fast"][k] for k in ("provider_label", "metered", "provider_kind")} == {
+        "provider_label": "Venice legacy \u2014 pay per use", "metered": True, "provider_kind": "metered"}
+    assert {k: entries["custom:studio/gemma-4-fast"][k] for k in ("provider_label", "metered", "provider_kind")} == {
+        "provider_label": "Studio", "metered": False, "provider_kind": "local"}
+    assert MD.own_key_models(entries) == ["venice/deepseek-v4-1-flash-1017", "venice/deepseek-v4-1-flash",
+                                          "custom:venice/llama-4-70b-fast"]
+    options = http(server.base_url, "GET", "/voice/home/model", None, server.token)[1]["coordinator"]["options"]
+    offered = {o["id"]: (o["provider_label"], o["metered"]) for o in options}
+    assert offered["custom:venice/llama-4-70b-fast"] == ("Venice legacy \u2014 pay per use", True)
+    assert not [mid for mid in offered if mid.startswith(("custom:studio/", "studio-qwen/"))]
 
 
 def test_picking_the_venice_model_for_fast_replies_routes_home_to_it_and_auto_comes_back(
