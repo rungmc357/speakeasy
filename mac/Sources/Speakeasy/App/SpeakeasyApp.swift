@@ -74,6 +74,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var globeRetry: Timer?
     private var voiceShortcut: KeyShortcut?
     private var voiceHold = HoldToRecord()
+    /// The floating pill that shows the shortcut is recording and how it ended (SPK-773).
+    private lazy var voicePill: VoicePillController = {
+        let c = VoicePillController()
+        c.watch(MacHomeComposerModel.shared)
+        return c
+    }()
     /// The message in flight came from the shortcut (its delivery gets a sound; the mic button's doesn't).
     private var voiceSentByShortcut = false
     /// Listening mode is a beta: hidden everywhere until it's turned on in Settings › Beta.
@@ -122,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let i = args.firstIndex(of: "--call-bar-shots"), i + 1 < args.count { CallBarShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--history-shots"), i + 1 < args.count { HistoryShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--hold-recording-smoke"), i + 1 < args.count { HoldRecordingSmoke.run(dir: args[i + 1]); return }
+        if let i = args.firstIndex(of: "--voice-pill-shots"), i + 1 < args.count { VoicePillShots.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--card-panel-smoke"), i + 1 < args.count { CardPanelSmoke.run(dir: args[i + 1]); return }
         if let i = args.firstIndex(of: "--secure-input-shots"), i + 1 < args.count { SecureInputShots.run(dir: args[i + 1]); return }
         if args.contains("--native-offer-smoke") { NativeSmoke.offer(); return }
@@ -1236,14 +1243,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch voiceHold.press(blocker: blocker) {
         case .start:
             composer.voiceNoteDelivered = { [weak self] delivered in self?.voiceShortcutDelivered(delivered) }
+            voicePill.model.pressed()
             composer.startVoiceMessage { [weak self] started in
                 guard let self else { return }
                 guard started else {
                     // No mic (permission, or it failed), or you let go before macOS answered the prompt.
-                    if self.voiceHold.recording { self.voiceHold.reset(); NSSound.beep() }
+                    if self.voiceHold.recording {
+                        self.voiceHold.reset(); NSSound.beep()
+                        self.voicePill.model.finish(.noMic)
+                    } else {
+                        self.voicePill.model.cancel()
+                    }
                     self.setBadge(self.badgeOn)
                     return
                 }
+                guard self.voiceHold.recording else { return }   // let go while the mic was coming on
+                self.voicePill.model.started()
                 NSSound(named: "Tink")?.play()
             }
             setBadge(badgeOn)
@@ -1253,7 +1268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let reason {
                 NSLog("speakeasy voice message shortcut: %@", reason.text)
                 // Globe also types fn combinations and opens emoji/dictation: a refused Globe press stays quiet.
-                if voiceShortcut?.isGlobe != true { NSSound.beep() }
+                if voiceShortcut?.isGlobe != true { NSSound.beep(); voicePill.model.finish(.blocked(reason)) }
             }
         }
     }
@@ -1271,6 +1286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard voiceHold.recording else { return }
         voiceHold.reset()
         MacHomeComposerModel.shared.cancelRecording()
+        voicePill.model.cancel()
         setBadge(badgeOn)
     }
 
@@ -1295,16 +1311,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setBadge(badgeOn)
         guard composer.recordingSince != nil else {
             composer.cancelRecording()   // still waiting on the mic prompt: nothing was recorded
+            voicePill.model.cancel()
             return
         }
         if send {
             voiceSentByShortcut = true
             composer.finishRecording()
-            if composer.sending { NSSound(named: "Pop")?.play() }   // on its way to Home
-            else { voiceSentByShortcut = false; NSSound.beep() }      // nothing heard / not sent
+            if composer.sending {   // on its way to Home
+                NSSound(named: "Pop")?.play()
+                voicePill.model.sending()
+            } else {                // nothing heard / not sent
+                voiceSentByShortcut = false; NSSound.beep()
+                voicePill.model.finish(.nothingHeard)
+            }
         } else {
             composer.cancelRecording()   // a tap, not a message
-            if voiceShortcut?.isGlobe != true { NSSound.beep() }   // a Globe tap is usually meant for macOS
+            if voiceShortcut?.isGlobe != true {   // a Globe tap is usually meant for macOS
+                NSSound.beep()
+                voicePill.model.finish(.tooShort)
+            } else {
+                voicePill.model.cancel()
+            }
         }
     }
 
@@ -1312,6 +1339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func voiceShortcutDelivered(_ delivered: Bool) {
         guard voiceSentByShortcut else { return }
         voiceSentByShortcut = false
+        voicePill.model.delivered(delivered)
         if !delivered { NSSound(named: "Basso")?.play() }
     }
 
