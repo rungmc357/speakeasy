@@ -76,7 +76,7 @@ _ASKING_LINE = "{name} is waiting on your answer."
 # "paused" (a dismissed question) and "canceled". A waiting job here is one that can't start early.
 REFUSALS = {("retry", "working"): "{name} is still running.",
             ("retry", "new_answer"): _FINISHED_LINE, ("retry", "seen_answer"): _FINISHED_LINE,
-            ("start_now", "waiting"): "I can't start {name} early. It goes when the one ahead finishes.",
+            ("start_now", "waiting"): "I can't start {name} early. Open its card to see what it's waiting on.",
             ("start_now", "question"): _ASKING_LINE, ("start_now", "paused"): _ASKING_LINE}
 WRONG_STATE = {"retry": "I can only retry a job that stopped.",   # any other kind
                "start_now": "I can only start a job early while it waits on another, and {name} isn't waiting."}
@@ -91,7 +91,7 @@ UNKEPT_NOTE = ("(Note from the app, not the user: you wrote that you're doing it
 # The same when its reply ended in a retry_job or start_job_now note with no call behind it.
 UNKEPT_STATE_NOTE = ("(Note from the app, not the user: you ended your reply with a {tool} note, but no tool "
                      "was called, so nothing happened. Call {tool} now, with the same short reply.)")
-NOT_STOPPED = "{name} is no longer stopped, so it may already be running again."
+NOT_STOPPED = "I couldn't retry {name}. Open its card to see where it stands."
 # What the Mac's Retry button sends the job; {what} is the job's request (the user's own words when
 # the store kept them, else the request it was given), else its title.
 RETRY_WORDS = "That failed. Please try again: {what}"
@@ -126,7 +126,7 @@ COORDINATOR_MODELS: list[tuple[str | None, str]] = [
 # from the user's own keyed endpoints, which are there for an explicit pick only.
 FAST_FAMILIES = 3
 FAST_OPTIONS = 3              # "Fast replies" rows besides Auto (one per connected family of those)
-PAID_OPTIONS = 3              # "Fast replies" rows after those, from the user's own keyed endpoints (Venice); never Auto, never an aggregator
+PAID_OPTIONS = 3              # "Fast replies" rows after those, from the user's own keyed endpoints (Venice); never Auto, never a built-in aggregator row
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 # Home never "thinks" in silence (Geo, 11-11: "it said thinking for like almost a minute before it
@@ -636,7 +636,8 @@ message_job, never a second start_job. If two running jobs could be meant, call 
 naming both.
 - cancel_job to stop a running job. "job" is its id.
 - retry_job to run a stopped job again ("try the photo move again"). Only for a job listed as stopped, \
-and only when the user asks for it in this message.
+and only when the user asks for it in this message (a yes to your offer counts). To run a finished job \
+again, start_job.
 - start_job_now when a job is waiting on another job and the user wants it going anyway ("just start \
 it"). Never for a job waiting on the user.
 - One message that asks for two separate things gets two start_job calls, one per job ("Book the \
@@ -934,9 +935,9 @@ def parse(raw: Any, aliases: dict[str, str], titles: dict[str, str] | None = Non
             if not isinstance(data, dict) or "action" not in data and "reply" not in data:
                 data = None
         if data is None:
-            note = re.search(_STATE_NOTE + r"\Z", text)
+            note = re.search(_STATE_NOTE + r"[\s.!]*\Z", text)
             noted = {"unkept": note.group(1)} if note else {}
-            text = re.sub(f"{_TOOL_NOTE}|{_STATE_NOTE}", "", text).strip() or text
+            text = re.sub(f"{_TOOL_NOTE}|{_STATE_NOTE}(?:[\\s.!]*\\Z)?", "", text).strip() or text
             return {"reply": us_units_first(text)[:REPLY_CHARS], "action": "none", "run_id": None, "request": None,
                     **noted}
     action = str(data.get("action") or "none").strip().lower()
@@ -948,7 +949,8 @@ def parse(raw: Any, aliases: dict[str, str], titles: dict[str, str] | None = Non
     request = data.get("request")
     request = " ".join(request.split()) if isinstance(request, str) and request.strip() else None
     if action in JOB_STATE and not run_id:
-        return _plain(WHICH_JOB, [e["request"] for e in data.get("extra") or []
+        others = data.get("extra") if isinstance(data.get("extra"), list) else []
+        return _plain(WHICH_JOB, [e["request"] for e in others
                                   if isinstance(e, dict) and isinstance(e.get("request"), str)])
     if action in {"follow_up", "cancel"} and not run_id:
         return None
@@ -2185,7 +2187,7 @@ class HomeChat:
             elif action == "retry":
                 what = (self._request(decided["run_id"]) or self._run_title(decided["run_id"])
                         or decided.get("what") or "that job")
-                msg = {"text": RETRY_WORDS.format(what=what), "source": "typed"}
+                msg = {"text": RETRY_WORDS.format(what=" ".join(what.split())[:400]), "source": "typed"}
                 if client_id:
                     msg["client_id"] = ("hr" + client_id)[:128]
                 started = self.svc.task_message(decided["run_id"], msg, device_id)

@@ -256,7 +256,7 @@ def test_start_job_now_refused_after_an_acknowledgement_ends_with_the_plain_line
     answer, held = chat._call, threading.Event()
     chat._call = lambda messages: (held.wait(30), answer(messages))[1]
     chat._ack_call = lambda messages: ("JOB: One moment on the settings refactor.", None)
-    chat.deadline_s = 0.4   # the acknowledgement goes up while the coordinator is still out
+    chat.deadline_s = 2   # the acknowledgement goes up while the coordinator is still out
     status, body = post(server, {"text": "just start it", "client_id": "c_now"})
     assert status == 200 and body["action"] == "pending", body
     assert body["reply"]["text"] == "One moment on the settings refactor."
@@ -354,7 +354,8 @@ def test_a_clear_home_call_from_old_habit_clears_nothing_and_the_users_words_run
 def test_the_prompt_names_each_new_tool_once_and_stays_near_its_size():
     for name in ("retry_job", "start_job_now"):
         assert HC._PROMPT.count(f"- {name} ") == 1
-    assert "Only for a job listed as stopped, and only when the user asks for it in this message." in HC._PROMPT
+    assert ("Only for a job listed as stopped, and only when the user asks for it in this message (a yes to your "
+            "offer counts). To run a finished job again, start_job.") in HC._PROMPT
     assert len(HC._PROMPT) <= 5814 * 1.15
 
 
@@ -408,9 +409,10 @@ def test_retry_after_the_cards_own_retry_ran_leaves_the_new_run_alone(server, se
     chat._call = while_the_card_retries
     body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
     assert body["action"] == "none" and body["run_id"] is None
-    assert body["reply"]["text"] == ("\u201cMove the photo archive\u201d is no longer stopped, so it may already "
-                                     "be running again.")
-    assert sent == [] and len(hermes.calls) == 2
+    assert body["reply"]["text"] == ("I couldn't retry \u201cMove the photo archive\u201d. "
+                                     "Open its card to see where it stands.")
+    wait_for(lambda: len(hermes.calls) == 2)
+    assert sent == []
     assert "Trying the photo move again." not in said(server)
 
 
@@ -448,7 +450,7 @@ def test_two_jobs_stopped_on_one_cause_fold_into_one_card_and_retry_points_at_it
 
 @pytest.mark.parametrize("card,line", [
     # Queued in its own chat: now.py's waiting card without "can_start_now".
-    ({"kind": "waiting"}, "I can't start the A quiet cafe near the river early. It goes when the one ahead finishes."),
+    ({"kind": "waiting"}, "I can't start the A quiet cafe near the river early. Open its card to see what it's waiting on."),
     ({"kind": "waiting", "dismissed_question": True}, "The A quiet cafe near the river is waiting on your answer."),
     ({"kind": "question"}, "The A quiet cafe near the river is waiting on your answer."),
 ])
@@ -507,3 +509,24 @@ def test_a_picture_with_a_start_job_now_starts_a_job_and_never_says_it_started(
     assert "settings page" not in str(call["input"])
     assert started == [] and kind_of(server, second["run_id"]) == "waiting"
     assert not [line for line in said(server) if "Starting" in line]
+
+
+def test_a_retry_sends_a_long_request_as_one_line_cut_to_what_a_message_holds(server, service, hermes, monkeypatch):
+    run_id = failed_job(server, service, hermes)
+    monkeypatch.setattr(service.home_chat, "_request", lambda rid: "move the photo\narchive " + "x" * 5000)
+    sent: list[str] = []
+    real = service.task_message
+    monkeypatch.setattr(service, "task_message",
+                        lambda rid, msg, *a, **k: sent.append(msg["text"]) or real(rid, msg, *a, **k))
+    coordinator(service, tool("retry_job", job="j1", reply="Trying the photo move again."))
+    body = post(server, {"text": "try that again", "client_id": "c_long"})[1]
+    assert body["action"] == "retry"
+    assert sent == ["That failed. Please try again: move the photo archive " + "x" * 377]
+
+
+def test_a_state_note_before_a_full_stop_still_counts_and_a_numeric_extra_is_ignored():
+    noted = HC.parse("Trying it again.\n(retry_job called: job j1).", {"j1": "run_1"})
+    assert noted["unkept"] == "retry_job" and noted["reply"] == "Trying it again."
+    assert HC.parse('{"action": "retry", "job": "j9", "reply": "Again.", "extra": 3}', {"j1": "run_1"}) == {
+        "reply": "I couldn't tell which job you mean. Which one?", "action": "none", "run_id": None,
+        "request": None, "extra": []}
