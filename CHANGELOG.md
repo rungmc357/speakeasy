@@ -4,6 +4,27 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 111 · a call that waits quietly, plain words in Settings, and an audio route button on the iPhone
+iPhone build 111, Mac app 0.3.34 and plugin 0.3.72. The Mac app and plugin go out first; the iPhone build follows with the same shared code.
+
+### You'll notice
+- **On API-key calls, a quiet call goes on Standby and speaks up by itself.** After about 30 quiet seconds the voice rests to save cost, and the moment a result or question is ready it comes back and says it first. Calls signed in with ChatGPT work as before.
+- **On a Mac call, the floating bar shows what the call is doing.** The live orb and a word (Listening, Thinking…, Speaking, Muted, Paused) sit on the bar and in the menu bar's call row. Pause stays on the floating bar, End sits clear of the other buttons, and Esc in the call window clears your typing before it collapses anything.
+- **Mac Settings speaks plain words.** The Home Assistant tab is now Smart Home, and setup commands and file names sit under Technical details.
+- **An iPhone call has a speaker / iPhone / AirPods button in the dock,** and your pick holds for the call, through locking the phone and interruptions. The dock says Listening, Speaking, Thinking or Muted, shows no clock while the call connects, and the clock grows with your text size.
+- **The iPhone's Profile and Settings use plain words.** Agent model, Hermes' own model and Model for calls show readable model names, the technical ids live under Advanced models, and Settings starts with Voice and Calls.
+
+### Fixed
+- **On a call, asking about a second version of something (4.3 after 4.2) starts its own task** instead of joining the first or repeating its answer.
+- **Asking about the markets on a call or on Home no longer gets an unrelated old ticket read back.** Questions about the world go to your agent, and a work-status lookup only answers with tickets that name what you asked about.
+
+### Under the hood
+- The nightly call grader no longer counts times, minutes and prices as build numbers, and recognizes dotted versions.
+- A call that comes back from Standby is handed its first line as it reopens, so it never comes back silent.
+
+### Removed
+- Nothing this build.
+
 ## Build 110 · hold Globe to send a voice message, and approvals that reach you
 iPhone build 110, Mac app 0.3.33 and plugin 0.3.71. The Mac app and plugin went out first; the iPhone build follows with the same shared code.
 
