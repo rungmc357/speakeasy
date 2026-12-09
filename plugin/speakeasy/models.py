@@ -191,7 +191,8 @@ def provider_kind(slug: str, user_defined: bool = False, api_url: str = "") -> P
     """What a provider row is. ``subscription``: a flat plan. ``metered``: every request is billed
     (an aggregator, a portal, or the user's own endpoint on the public internet, which is a keyed
     paid API). ``local``: the user's own endpoint on this machine or network, or one Hermes gives no
-    address for. Else ``other``."""
+    address for. Else ``other``. The address cannot show whether an endpoint is billed: a self-hosted
+    server on a public host name reads as metered, a local proxy to a billed API as local."""
     slug = (slug or "").strip().lower()
     if user_defined:
         return "metered" if _is_remote(api_url) else "local"

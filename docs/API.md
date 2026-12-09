@@ -1539,9 +1539,16 @@ list couldn't be read): hide the chip.
 
 Every provider row and every model (here, in `/voice/home/model`'s rows and in a task's `model`) says
 what the provider is (SPK-508): `label` on a row / `provider_label` on a model ("ChatGPT sign-in",
-"Claude subscription", "OpenRouter — pay per use", "Nous Portal — pay per use", "Venice", a local
-server's own name), `metered` (true = every request is billed: an aggregator or pay-as-you-go portal)
-and `kind` / `provider_kind` (`subscription`, `metered`, `local`, `other`). Pickers group models by
+"Claude subscription", "OpenRouter — pay per use", "Nous Portal — pay per use", "Venice AI — pay per
+use", a local server's own name), `metered` (true = every request is billed: an aggregator, a
+pay-as-you-go portal, or a provider the user added to Hermes with their own key on a public host)
+and `kind` / `provider_kind` (`subscription`, `metered`, `local`, `other`). A user-defined provider is
+`local` only when its address is this machine or the user's own network (loopback, a private or
+tailnet address, a `.local` / `.lan` / `.internal` / `.ts.net` style name, or no address); on a public
+host it is `metered` and a row's `local` is false. The address cannot show whether an endpoint is
+billed: a self-hosted server on a public host name reads as pay per use, and a local proxy to a
+billed API reads as local. `/voice/home/model`'s `coordinator.options` lists the approved families,
+then up to three models from such keyed endpoints, for an explicit pick only. Pickers group models by
 provider and name the provider beside the chosen model. The same model from two providers is two
 entries (`anthropic/claude-sonnet-5-5`, `openrouter/anthropic/claude-sonnet-5-5`), never merged.
 
