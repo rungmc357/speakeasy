@@ -94,7 +94,11 @@ enum CallBarShots {
             guard let n else { return .null }
             return (n.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue ?? .null
         }
-        let value = node("mac-now-call-status")?.value(forKey: "accessibilityValue") as? String
+        let statusNode = node("mac-now-call-status")
+        let value = statusNode?.value(forKey: "accessibilityValue") as? String
+        if let n = statusNode {
+            print("status node \(type(of: n)) label=\(String(describing: n.value(forKey: "accessibilityLabel"))) value=\(String(describing: n.value(forKey: "accessibilityValue"))) role=\(String(describing: n.value(forKey: "accessibilityRole")))")
+        } else { print("no status node") }
         if value != expected[stage] { fail("\(name): stage value \(value ?? "nil"), wanted \(expected[stage] ?? "?")") }
         let ids = ["mac-now-call-expand", "mac-now-call-mic", "mac-now-call-pause", "mac-now-call-end"]
         let frames = ids.map { frame(node($0)) }

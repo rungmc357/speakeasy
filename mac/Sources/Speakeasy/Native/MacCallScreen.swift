@@ -127,8 +127,6 @@ struct MacCallScreen: View {
             return true
         }
         .onAppear { now.start() }
-        // SPK-734: Esc with nothing typed and the field left: back to the call bar (⇧⌘M also does).
-        .onExitCommand { onCollapse() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mac-call-screen")
     }
@@ -157,8 +155,8 @@ struct MacCallScreen: View {
                 .help("Collapse to the call bar (⇧⌘M)").accessibilityLabel("Collapse to call bar")
                 .accessibilityIdentifier("mac-call-collapse")
                 // SPK-734: no bare Esc shortcut here: it beat the message field, so Esc while typing
-                // collapsed the call. The field owns Esc (clear, then leave); `onExitCommand` on the
-                // view collapses once there's nothing left to clear or leave.
+                // collapsed the call. The field owns Esc (clear, then leave); Esc that reaches the
+                // window after that collapses (SpeakeasyWindow.onEscape). ⇧⌘M still collapses.
         }
         .buttonStyle(.borderless)
         // Clear of the window's close, minimise and zoom buttons (the title bar is transparent).
@@ -394,7 +392,7 @@ struct MacCallPanel: View {
                     .textFieldStyle(.plain).focused($fieldFocused)
                     .onSubmit { typing.send() }
                     // SPK-734: Esc clears what's typed, then leaves the field (then the call view's
-                    // own Esc collapses it), the way Home's composer does.
+                    // window's Esc collapses it), the way Home's composer does.
                     .onExitCommand {
                         switch MacCallBar.escStep(draft: typing.draft, fieldFocused: true) {
                         case .clearDraft: typing.draft = ""

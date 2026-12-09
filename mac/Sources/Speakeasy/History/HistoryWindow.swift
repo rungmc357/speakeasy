@@ -242,6 +242,13 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
             self.present(.bar)       // minimising mid-call leaves the bar, so the call stays in reach
             return false
         }
+        // SPK-734: Esc that nothing in the call view used (no draft to clear, no field to leave)
+        // collapses the call view to the bar. The message field owns Esc while it has the keyboard.
+        w.onEscape = { [weak self] in
+            guard let self, self.mode == .call, self.callOpen() else { return false }
+            self.collapseToBar()
+            return true
+        }
         w.onBarMoved = { [weak self] in self?.rememberBarSpot() }
         // The bar takes ⌘V (and a click makes it key for that) only while the call takes pictures and files.
         w.onBarPaste = { [weak self] in
