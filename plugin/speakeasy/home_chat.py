@@ -46,7 +46,7 @@ import re
 import secrets
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, TypedDict
 
 from . import host as host_mod
 from . import instructions as instructions_mod
@@ -498,6 +498,15 @@ you'd answer straight from what's been said (small talk, a remark, a feeling, an
 question about what you just discussed); for CHAT the line is a brief natural beat of two to eight \
 words that reacts without answering ("Ha, layovers really are the worst.", "Ooh, good question."). \
 Format: JOB: <line> or CHAT: <line>"""
+
+
+class _Job(TypedDict):
+    """One job on Home as a turn's ``jobs()`` read found it: what that turn's retry / start-now is
+    checked against."""
+    kind: str          # the Home card kind (now.py); "paused" for a dismissed question
+    title: str
+    startable: bool    # held behind another job and may start beside it
+    grouped: bool      # its card stands for several stopped jobs
 
 
 class _Turn:
@@ -953,9 +962,6 @@ class HomeChat:
         # an open "which one should I change?" ({text, request, runs, at}).
         self._running: dict[str, dict[str, str]] = {}
         self._which: dict[str, Any] | None = None
-        # The jobs as of the last jobs() read ({run_id: {kind, title, startable, grouped}}): what a
-        # retry / start-now is checked against.
-        self._jobs: dict[str, dict[str, Any]] = {}
         self._ack_call: Callable[..., Any] | None = None   # tests script the acknowledgement writer
         # SPK-644 quick lane: tests script its parts (None = the real instant answer, sources and writer).
         self._instant: Callable[[str], str | None] | None = None
@@ -1934,19 +1940,18 @@ class HomeChat:
             said = None
         return said, model, kind
 
-    def _checked(self, decided: dict[str, Any]) -> dict[str, Any]:
-        """A retry or start-now against the job as it is: in the wrong state (retrying a running job)
-        the reply says so and nothing is done."""
+    def _checked(self, decided: dict[str, Any], on_home: dict[str, _Job]) -> dict[str, Any]:
+        """A retry or start-now against the job as this turn read it: in the wrong state (retrying a
+        running job) the reply says so and nothing is done."""
         action = decided["action"]
         if action not in JOB_STATE:
             return decided
-        job = self._jobs.get(decided["run_id"]) or {}
+        job = on_home.get(decided["run_id"]) or {}
         name = job_name(job.get("title")) or "that job"
         if job.get("kind") != JOB_STATE[action] or (action == "start_now" and not job.get("startable")):
             return _plain(WRONG_STATE[action].format(name=name))
         if action == "retry" and job.get("grouped"):
             return _plain(WHICH_STOPPED)   # one card for several stopped jobs: its title names them all
-        # The title rides on the decision: another turn's jobs() read may replace self._jobs meanwhile.
         return {**decided, "what": job.get("title") or "",
                 "reply": decided["reply"] or STATE_LINE[action].format(name=name)}
 
@@ -1969,8 +1974,9 @@ class HomeChat:
 
     def _rest(self, turn: _Turn, text: str, client_id: str | None, ids: list[str], body: dict[str, Any],
               device_id: str | None, voice: dict | None, job_text: str | None, history: list[dict[str, Any]],
-              jobs_aliases: tuple[str, dict[str, str]], files: list[dict], quote: dict | None) -> dict[str, Any]:
-        jobs, aliases = jobs_aliases
+              jobs_aliases: tuple[str, dict[str, str], dict[str, _Job]], files: list[dict],
+              quote: dict | None) -> dict[str, Any]:
+        jobs, aliases, on_home = jobs_aliases
         user_id = turn.user_id
         focus = body.get("focus") if isinstance(body.get("focus"), str) else None
         if focus is None and quote and quote.get("run_id"):
@@ -2037,7 +2043,7 @@ class HomeChat:
                 if cut:
                     logger.info("speakeasy: Home's job reply guessed at the job's answer; kept the acknowledgement")
                     decided = {**decided, "reply": deferred}
-        decided = self._checked(decided)
+        decided = self._checked(decided, on_home)
         answering = None   # the idem key of the question this message answers
         if decided["action"] == "follow_up":
             answering = self._asking(decided["run_id"])
@@ -2457,8 +2463,10 @@ class HomeChat:
         return ServiceError(status, message)
 
     # -- context ---------------------------------------------------------------------------------
-    def jobs(self) -> tuple[str, dict[str, str]]:
-        """The jobs on Home as the coordinator's list (``j1`` newest), and alias -> run id."""
+    def jobs(self) -> tuple[str, dict[str, str], dict[str, _Job]]:
+        """The jobs on Home as the coordinator's list (``j1`` newest), alias -> run id, and run id ->
+        the job as this read found it. The last is the caller's own: turns run side by side, and
+        each checks its tool call against the list its own model call was shown."""
         try:
             items = self.svc.now_model.build(peek=True)["items"]
         except Exception:
@@ -2499,12 +2507,13 @@ class HomeChat:
         self._running = {i["run_id"]: {"title": str(i.get("title") or ""), "line": str(i.get("line") or "")}
                          for i in ordered[:JOBS] if i.get("kind") == "working"}
         # A dismissed question's card reads "waiting", but it waits on the user, not on another job.
-        self._jobs = {i["run_id"]: {"kind": "paused" if i.get("dismissed_question") else str(i.get("kind") or ""),
-                                    "title": str(i.get("title") or ""),
-                                    "startable": bool(i.get("can_start_now")),
-                                    "grouped": len(i.get("group") or []) > 1}
-                      for i in ordered[:JOBS]}
-        return ("\n".join(lines) or "(none)"), aliases
+        on_home: dict[str, _Job] = {
+            i["run_id"]: {"kind": "paused" if i.get("dismissed_question") else str(i.get("kind") or ""),
+                          "title": str(i.get("title") or ""),
+                          "startable": bool(i.get("can_start_now")),
+                          "grouped": len(i.get("group") or []) > 1}
+            for i in ordered[:JOBS]}
+        return ("\n".join(lines) or "(none)"), aliases, on_home
 
     def _asked(self, run_id: str) -> str:
         """The question this job's result asks the user, else ""."""

@@ -30,6 +30,24 @@ def kind_of(server, run_id):
     return next((i["kind"] for i in items(server) if i.get("run_id") == run_id), None)
 
 
+def name_of(server, run_id):
+    """The job as Home's replies name it, from its card's title."""
+    return HC.job_name(next(i["title"] for i in items(server) if i.get("run_id") == run_id))
+
+
+def card_shows(monkeypatch, service, run_id, **fields):
+    """Home's items with one job's card changed: a state the fake Hermes can't reach cheaply."""
+    build = service.now_model.build
+
+    def changed(*args, **kwargs):
+        out = build(*args, **kwargs)
+        for item in out["items"]:
+            if item.get("run_id") == run_id:
+                item.update(fields)
+        return out
+    monkeypatch.setattr(service.now_model, "build", changed)
+
+
 def failed_job(server, service, hermes):
     """A Home job that stopped at once; its card says so."""
     hermes.fail_with = "the provider refused the request"
@@ -96,10 +114,10 @@ def test_retry_sends_the_stopped_job_the_retry_buttons_words(server, service, he
 
 def test_retry_without_a_line_from_the_model_still_says_what_it_did(server, service, hermes):
     run_id = failed_job(server, service, hermes)
+    assert service.home_chat.jobs()[2] == {run_id: {"kind": "stopped", "title": "Move the photo archive",
+                                                    "startable": False, "grouped": False}}
     coordinator(service, tool("retry_job", job="j1", reply=""))
     body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
-    assert service.home_chat._jobs[run_id] == {"kind": "stopped", "title": "Move the photo archive",
-                                               "startable": False, "grouped": False}
     assert body["action"] == "retry" and body["reply"]["text"] == "Trying \u201cMove the photo archive\u201d again."
 
 
@@ -109,7 +127,7 @@ def test_retrying_a_running_job_says_so_and_does_nothing(server, service, hermes
     monkeypatch.setattr(service, "task_message", lambda *a, **k: sent.append(a[0]) or {})
     coordinator(service, tool("retry_job", job="j1", reply="Trying it again."))
     body = post(server, {"text": "retry the cafe one", "client_id": "c_r"})[1]
-    name = HC.job_name(service.home_chat._jobs[run_id]["title"])
+    name = name_of(server, run_id)
     assert body["action"] == "none" and body["run_id"] is None
     assert body["reply"]["text"] == f"I can only retry a job that stopped, and {name} hasn't."
     assert sent == [] and len(hermes.calls) == 1 and kind_of(server, run_id) == "working"
@@ -151,7 +169,7 @@ def test_start_job_now_on_a_running_job_says_so_and_does_nothing(server, service
     monkeypatch.setattr(service, "start_now", lambda run: started.append(run) or {})
     coordinator(service, tool("start_job_now", job="j1", reply="Starting it now."))
     body = post(server, {"text": "start it now", "client_id": "c_n"})[1]
-    name = HC.job_name(service.home_chat._jobs[run_id]["title"])
+    name = name_of(server, run_id)
     assert body["action"] == "none"
     assert body["reply"]["text"] == f"I can only start a job early while it waits on another, and {name} isn't waiting."
     assert started == []
@@ -201,27 +219,30 @@ def test_retry_reaches_the_stopped_job_itself(server, service, hermes, monkeypat
 
 
 def test_retry_keeps_its_job_when_another_turn_rereads_the_list(server, service, hermes, monkeypatch):
-    run_id = failed_job(server, service, hermes)
+    # Turns run side by side on one HomeChat: another turn reads a changed Home while this turn's
+    # model call is out, after this turn's own read and before its check.
+    failed_job(server, service, hermes)
     chat = service.home_chat
-    checked = chat._checked
-    monkeypatch.setattr(chat, "_checked", lambda d: (lambda out: (chat._jobs.clear(), out)[1])(checked(d)))
     coordinator(service, tool("retry_job", job="j1", reply="Trying the photo move again."))
+    answer, build = chat._call, service.now_model.build
+    reread = []
+
+    def while_another_turn_reads_an_empty_home(messages):
+        with monkeypatch.context() as m:
+            m.setattr(service.now_model, "build", lambda *a, **k: {**build(*a, **k), "items": []})
+            reread.append(chat.jobs())
+        return answer(messages)
+    chat._call = while_another_turn_reads_an_empty_home
     body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
     assert body["action"] == "retry" and body["reply"]["text"] == "Trying the photo move again."
+    assert reread == [("(none)", {}, {})]
     call = wait_for(lambda: hermes.calls[1:])[0]
     assert "That failed. Please try again: Move the photo archive" in str(call["input"])
 
 
 def test_retrying_a_card_that_stands_for_several_stopped_jobs_asks_which(server, service, hermes, monkeypatch):
     run_id = failed_job(server, service, hermes)
-    chat = service.home_chat
-    jobs = chat.jobs
-
-    def grouped():
-        out = jobs()
-        chat._jobs[run_id]["grouped"] = True
-        return out
-    monkeypatch.setattr(chat, "jobs", grouped)
+    card_shows(monkeypatch, service, run_id, group=[{"run_id": run_id}, {"run_id": "run_other"}])
     sent: list[str] = []
     monkeypatch.setattr(service, "task_message", lambda *a, **k: sent.append(a[0]) or {})
     coordinator(service, tool("retry_job", job="j1", reply="Trying those again."))
@@ -253,20 +274,16 @@ def test_two_jobs_stopped_on_one_cause_fold_into_one_card_and_retry_points_at_it
 
 def test_start_job_now_on_a_job_that_cannot_start_early_says_so(server, service, hermes, monkeypatch):
     run_id, _ = start_held(server, service, hermes)
-    chat = service.home_chat
-    jobs = chat.jobs
-
-    def waiting_in_its_own_chat():
-        out = jobs()
-        chat._jobs[run_id].update(kind="waiting", startable=False)
-        return out
-    monkeypatch.setattr(chat, "jobs", waiting_in_its_own_chat)
+    name = name_of(server, run_id)
+    # Queued in its own chat: now.py's waiting card without "can_start_now".
+    card_shows(monkeypatch, service, run_id, kind="waiting")
     started: list[str] = []
     monkeypatch.setattr(service, "start_now", lambda rid: started.append(rid))
-    coordinator(service, tool("start_job_now", job="j1", reply="Starting it now."))
+    seen = coordinator(service, tool("start_job_now", job="j1", reply="Starting it now."))
     body = post(server, {"text": "just start it", "client_id": "c_now"})[1]
+    assert "(waiting on another job, started" in seen[0][0]["content"]
     assert body["action"] == "none" and started == []
-    assert body["reply"]["text"].startswith("I can only start a job early while it waits on another, and ")
+    assert body["reply"]["text"] == f"I can only start a job early while it waits on another, and {name} isn't waiting."
 
 
 def test_a_picture_with_a_retry_starts_a_job_and_never_says_it_retried(
