@@ -1,7 +1,7 @@
-"""The coordinator's Home tools: retry a stopped job, start a held job now, clear Home and undo it.
+"""The coordinator's Home tools: retry a stopped job, start a held job now.
 
-Each goes through the path the app's own button uses (the job's message route, ``start-now``,
-``clear-seen``). A tool call is outside input: an unknown job, a job in the wrong state or a missing
+Each goes through the path the app's own button uses (the job's message route, ``start-now``).
+A tool call is outside input: an unknown job, a job in the wrong state or a missing
 argument gets a plain reply and nothing is done. Invented data only; the coordinator and Hermes are faked."""
 from __future__ import annotations
 
@@ -43,10 +43,10 @@ def failed_job(server, service, hermes):
 
 
 def test_the_action_set_is_closed_and_every_tool_maps_into_it():
-    assert HC.ACTIONS == {"none", "start", "follow_up", "cancel", "quick", "retry", "start_now", "clear", "restore"}
+    assert HC.ACTIONS == {"none", "start", "follow_up", "cancel", "quick", "retry", "start_now"}
     names = [t["function"]["name"] for t in HC.TOOLS]
-    assert names == ["start_job", "message_job", "quick_lookup", "cancel_job", "retry_job", "start_job_now", "clear_home"]
-    assert {HC._TOOL_ACTION[n] for n in names} | {"none", "restore"} == HC.ACTIONS
+    assert names == ["start_job", "message_job", "quick_lookup", "cancel_job", "retry_job", "start_job_now"]
+    assert {HC._TOOL_ACTION[n] for n in names} | {"none"} == HC.ACTIONS
     assert set(HC.JOB_STATE) == set(HC.WRONG_STATE) == set(HC.STATE_LINE) == {"retry", "start_now"}
 
 
@@ -57,25 +57,15 @@ def test_the_action_set_is_closed_and_every_tool_maps_into_it():
      {"reply": "", "action": "retry", "run_id": "run_1", "request": None, "extra": []}),
     (tool("start_job_now", job="j1", reply="Starting it now."),
      {"reply": "Starting it now.", "action": "start_now", "run_id": "run_1", "request": None, "extra": []}),
-    (tool("clear_home", undo=False, reply="Cleared."),
-     {"reply": "Cleared.", "action": "clear", "run_id": None, "request": None, "extra": []}),
-    (tool("clear_home", undo=True, reply="It's all back."),
-     {"reply": "It's all back.", "action": "restore", "run_id": None, "request": None, "extra": []}),
     (tool("retry_job", job="j7", reply="Trying it again."), WHICH),
     (tool("retry_job", reply="Trying it again."), WHICH),
     (tool("retry_job", job=7, reply="Trying it again."), WHICH),
     (tool("start_job_now", job="", reply="Starting it."), WHICH),
     ('{"reply":"Again.","action":"retry"}', WHICH),
-    (tool("clear_home", reply="Cleared."),
-     {"reply": "Do you want Home cleared, or the last clear brought back?", "action": "none", "run_id": None,
-      "request": None, "extra": []}),
-    (tool("clear_home", undo="yes", reply="Cleared."),
-     {"reply": "Do you want Home cleared, or the last clear brought back?", "action": "none", "run_id": None,
-      "request": None, "extra": []}),
     ("Trying it again. (retry_job called: job j1)",
      {"reply": "Trying it again.", "action": "none", "run_id": None, "request": None, "unkept": "retry_job"}),
-    ("Cleared.\n(clear_home called)",
-     {"reply": "Cleared.", "action": "none", "run_id": None, "request": None, "unkept": "clear_home"}),
+    ("Starting it now.\n(start_job_now called: job j1)",
+     {"reply": "Starting it now.", "action": "none", "run_id": None, "request": None, "unkept": "start_job_now"}),
     ("Cleared it for you.", {"reply": "Cleared it for you.", "action": "none", "run_id": None, "request": None}),
 ])
 def test_parse_checks_a_tool_call_before_anything_is_done(raw, want):
@@ -167,85 +157,33 @@ def test_start_job_now_on_a_running_job_says_so_and_does_nothing(server, service
     assert started == []
 
 
-def test_clear_home_moves_finished_jobs_to_earlier_and_undo_brings_them_back(server, service, hermes):
-    run_id, _ = start_held(server, service, hermes)
-    finish(service, hermes, run_id)
-    wait_for(lambda: kind_of(server, run_id) in {"new_answer", "seen_answer"})
-    coordinator(service, tool("clear_home", undo=False, reply="Cleared. Say undo if you want it back."))
-    status, body = post(server, {"text": "clear my home screen", "client_id": "c_clear"})
-    assert status == 200 and body["action"] == "clear" and body["run_id"] is None, body
-    assert kind_of(server, run_id) is None
-    assert said(server) == ["Cleared. Say undo if you want it back."]   # the older chat went with it; this line stays
-    seen = coordinator(service, tool("clear_home", undo=True, reply="It's all back."))
-    body = post(server, {"text": "undo that", "client_id": "c_undo"})[1]
-    assert body["action"] == "restore" and body["reply"]["text"] == "It's all back."
-    assert seen[0][-2]["content"] == "Cleared. Say undo if you want it back.\n(clear_home called)"
-    assert kind_of(server, run_id) in {"new_answer", "seen_answer"}
-    assert said(server)[-2:] == ["Cleared. Say undo if you want it back.", "It's all back."]
-
-
-def test_clear_home_with_nothing_finished_says_so_and_clears_nothing(server, service, hermes):
-    coordinator(service, "Hey.")
-    post(server, {"text": "hi", "client_id": "c_hi"})
-    coordinator(service, tool("clear_home", undo=False, reply="Cleared."))
-    body = post(server, {"text": "clear home", "client_id": "c_clear"})[1]
-    assert body["action"] == "none" and body["reply"]["text"] == "There's nothing finished on Home to clear."
-    assert service.store.get_meta("now_cleared_at") is None
-    assert said(server) == ["Hey.", "There's nothing finished on Home to clear."]
-
-
-def test_undo_with_no_clear_before_it_says_so(server, service, hermes):
-    coordinator(service, tool("clear_home", undo=True, reply="It's all back."))
-    body = post(server, {"text": "undo that", "client_id": "c_undo"})[1]
-    assert body["action"] == "none" and body["reply"]["text"] == "There's no clear to undo."
-    assert service.store.get_meta("now_cleared_at") is None
-
-
-def test_a_clear_that_fails_says_so_and_the_turn_still_answers(server, service, hermes, monkeypatch):
-    run_id, _ = start_held(server, service, hermes)
-    finish(service, hermes, run_id)
-    wait_for(lambda: kind_of(server, run_id) in {"new_answer", "seen_answer"})
-
-    def broken(body, undo=False):
-        raise RuntimeError("store is busy")
-    monkeypatch.setattr(service, "now_clear_seen", broken)
-    coordinator(service, tool("clear_home", undo=False, reply="Cleared."))
-    status, body = post(server, {"text": "clear home", "client_id": "c_clear"})
-    assert status == 200 and body["action"] == "none"
-    assert body["reply"]["text"] == "That didn't go through. Try again in a moment."
-
-
-def cleared_home(server, service, hermes):
-    run_id, _ = start_held(server, service, hermes)
-    finish(service, hermes, run_id)
-    wait_for(lambda: kind_of(server, run_id) in {"new_answer", "seen_answer"})
-    coordinator(service, tool("clear_home", undo=False, reply="Cleared. Say undo if you want it back."))
-    assert post(server, {"text": "clear my home screen", "client_id": "c_clear"})[1]["action"] == "clear"
-    return run_id
-
-
 def test_a_tool_note_written_as_prose_is_asked_again_and_the_call_then_counts(server, service, hermes):
-    # Seen live (grok-4-5): "undo that" answered "Brought them back.\n(clear_home called)" with no call.
-    run_id = cleared_home(server, service, hermes)
-    seen = coordinator(service, "Brought them back.\n(clear_home called)",
-                       tool("clear_home", undo=True, reply="Brought them back."))
-    body = post(server, {"text": "undo that", "client_id": "c_undo"})[1]
-    assert body["action"] == "restore" and body["reply"]["text"] == "Brought them back."
-    assert seen[1][-2:] == [{"role": "assistant", "content": "Brought them back."},
+    # Seen live (grok-4-5): a reply ending in "(<tool> called)" with no call behind it.
+    failed_job(server, service, hermes)
+    seen = coordinator(service, "Trying the photo move again.\n(retry_job called: job j1)",
+                       tool("retry_job", job="j1", reply="Trying the photo move again."))
+    body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
+    assert body["action"] == "retry" and body["reply"]["text"] == "Trying the photo move again."
+    assert seen[1][-2:] == [{"role": "assistant", "content": "Trying the photo move again."},
                             {"role": "user", "content": HC.UNKEPT_NOTE}]
-    assert kind_of(server, run_id) in {"new_answer", "seen_answer"}
+    wait_for(lambda: hermes.calls[1:])
 
 
 def test_a_tool_note_written_twice_without_the_call_is_never_posted_as_done(server, service, hermes):
-    run_id = cleared_home(server, service, hermes)
-    coordinator(service, "Brought them back.\n(clear_home called)", "Brought them back.")
-    body = post(server, {"text": "undo that", "client_id": "c_undo"})[1]
+    run_id = failed_job(server, service, hermes)
+    coordinator(service, "Trying the photo move again.\n(retry_job called: job j1)", "Trying the photo move again.")
+    body = post(server, {"text": "try that again", "client_id": "c_again"})[1]
     assert body["action"] == "none" and body["reply"]["text"] == "I said that without doing it. Ask me once more?"
-    assert kind_of(server, run_id) is None and len(hermes.calls) == 1
+    assert kind_of(server, run_id) == "stopped" and len(hermes.calls) == 1
+
+
+def test_clearing_home_is_not_a_tool():
+    assert HC.parse(tool("clear_home", undo=False, reply="Cleared."), {"j1": "run_1"}) is None
+    assert "clear_home" not in HC._PROMPT
 
 
 def test_the_prompt_names_each_new_tool_once_and_stays_near_its_size():
-    for name in ("retry_job", "start_job_now", "clear_home"):
+    for name in ("retry_job", "start_job_now"):
         assert HC._PROMPT.count(f"- {name} ") == 1
     assert len(HC._PROMPT) <= 5814 * 1.15
 
@@ -331,14 +269,16 @@ def test_start_job_now_on_a_job_that_cannot_start_early_says_so(server, service,
     assert body["reply"]["text"].startswith("I can only start a job early while it waits on another, and ")
 
 
-def test_a_picture_with_a_clear_starts_a_job_and_never_says_cleared(server, service, hermes, reads_images):
+def test_a_picture_with_a_retry_starts_a_job_and_never_says_it_retried(
+        server, service, hermes, reads_images, monkeypatch):
+    run_id = failed_job(server, service, hermes)
     a = stage(server, jpeg())[1]["id"]
-    cleared: list[int] = []
-    real = service.now_clear_seen
-    service.now_clear_seen = lambda *x, **k: cleared.append(1) or real(*x, **k)
-    coordinator(service, tool("clear_home", undo=False, reply="Cleared. Say undo if you want it back."))
-    status, body = post(server, {"text": "clear my home", "attachments": [a], "client_id": "c_pic"})
-    assert status == 200
-    assert body["action"] == "start" and cleared == []
-    wait_for(lambda: hermes.calls)
-    assert not any("Cleared" in line for line in said(server))
+    sent: list[str] = []
+    real = service.task_message
+    monkeypatch.setattr(service, "task_message", lambda rid, *x, **k: sent.append(rid) or real(rid, *x, **k))
+    coordinator(service, tool("retry_job", job="j1", reply="Trying the photo move again."))
+    status, body = post(server, {"text": "try that again", "attachments": [a], "client_id": "c_pic"})
+    assert status == 200 and body["action"] == "start"
+    wait_for(lambda: hermes.calls[1:])
+    assert sent == [] and kind_of(server, run_id) == "stopped"
+    assert "Trying the photo move again." not in said(server)
