@@ -105,6 +105,7 @@ def test_retry_sends_the_stopped_job_the_retry_buttons_words(server, service, he
     status, body = post(server, {"text": "try that again", "client_id": "c_again"})
     assert status == 200 and body["action"] == "retry", body
     assert body["reply"]["text"] == "Trying the photo move again."
+    assert "Trying the photo move again." in said(server)
     assert "(stopped, started" in seen[0][0]["content"]
     call = wait_for(lambda: hermes.calls[1:])[0]
     assert f"That failed. Please try again: {title}" in str(call["input"])
@@ -334,9 +335,9 @@ def test_two_jobs_stopped_on_one_cause_fold_into_one_card_and_retry_points_at_it
         body = post(server, {"text": what.lower(), "client_id": f"c_fold{n}"})[1]
         wait_for(lambda: not service.home_chat.pending(body["message"]["id"]), timeout=60)
         runs.append(service.home_chat._rows("WHERE id=?", (body["message"]["id"][2:],), limit=1)[0]["run_id"])
-    hermes.fail_with = None
     card = wait_for(lambda: [i for i in items(server) if i.get("stopped_count") == 2])[0]
     assert sorted(g["run_id"] for g in card["group"]) == sorted(runs)
+    hermes.fail_with = None   # only once both read as stopped, as failed_job does
     sent: list[str] = []
     monkeypatch.setattr(service, "task_message", lambda *a, **k: sent.append(a[0]) or {})
     coordinator(service, tool("retry_job", job="j1", reply="Trying those again."))
@@ -373,3 +374,20 @@ def test_a_picture_with_a_retry_starts_a_job_and_never_says_it_retried(
     wait_for(lambda: hermes.calls[1:])
     assert sent == [] and kind_of(server, run_id) == "stopped"
     assert "Trying the photo move again." not in said(server)
+
+
+def test_a_picture_with_a_start_job_now_starts_a_job_and_never_says_it_started(
+        server, service, hermes, repo, reads_images, monkeypatch):  # noqa: F811
+    _, second, _ = two(server, service, hermes, repo)
+    wait_for(lambda: kind_of(server, second["run_id"]) == "waiting")
+    a = stage(server, jpeg())[1]["id"]
+    started: list[str] = []
+    real = service.start_now
+    monkeypatch.setattr(service, "start_now", lambda rid: started.append(rid) or real(rid))
+    coordinator(service, tool("start_job_now", job="j1", reply="Starting the settings refactor now."))
+    status, body = post(server, {"text": "just start it", "attachments": [a], "client_id": "c_pic"})
+    assert status == 200 and body["action"] == "start"
+    call = wait_for(lambda: hermes.calls[1:])[0]
+    assert "settings page" not in str(call["input"])
+    assert started == [] and kind_of(server, second["run_id"]) == "waiting"
+    assert not [line for line in said(server) if "Starting" in line]
