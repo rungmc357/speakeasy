@@ -74,7 +74,7 @@ WRONG_STATE = {"retry": "I can only retry a job that stopped, and {name} hasn't.
                "start_now": "I can only start a job early while it waits on another, and {name} isn't waiting."}
 STATE_LINE = {"retry": "Trying {name} again.", "start_now": "Starting {name} now."}
 WHICH_JOB = "I couldn't tell which job you mean. Which one?"
-WHICH_STOPPED = "A few jobs stopped together. Which one should I try again?"
+WHICH_STOPPED = "A few jobs stopped together. Open that card and retry the one you want."
 STATE_TOOLS = frozenset({"retry_job", "start_job_now", "clear_home"})   # a reply about these claims a change
 NOT_DONE = "I said that without doing it. Ask me once more?"
 # What the coordinator is told when it wrote that something is done or under way with no tool call.

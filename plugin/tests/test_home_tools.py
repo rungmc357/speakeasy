@@ -289,7 +289,27 @@ def test_retrying_a_card_that_stands_for_several_stopped_jobs_asks_which(server,
     coordinator(service, tool("retry_job", job="j1", reply="Trying those again."))
     body = post(server, {"text": "try those again", "client_id": "c_those"})[1]
     assert body["action"] == "none"
-    assert body["reply"]["text"] == "A few jobs stopped together. Which one should I try again?"
+    assert body["reply"]["text"] == "A few jobs stopped together. Open that card and retry the one you want."
+    assert sent == []
+
+
+def test_two_jobs_stopped_on_one_cause_fold_into_one_card_and_retry_points_at_it(server, service, hermes, monkeypatch):
+    hermes.fail_with = "Provider authentication failed: invalid api key"
+    runs = []
+    for n, what in enumerate(("Move the photo archive", "Rename the scans")):
+        coordinator(service, tool("start_job", request=what, more_jobs=[], reply="On it."))
+        body = post(server, {"text": what.lower(), "client_id": f"c_fold{n}"})[1]
+        wait_for(lambda: not service.home_chat.pending(body["message"]["id"]), timeout=60)
+        runs.append(service.home_chat._rows("WHERE id=?", (body["message"]["id"][2:],), limit=1)[0]["run_id"])
+    hermes.fail_with = None
+    card = wait_for(lambda: [i for i in items(server) if i.get("stopped_count") == 2])[0]
+    assert sorted(g["run_id"] for g in card["group"]) == sorted(runs)
+    sent: list[str] = []
+    monkeypatch.setattr(service, "task_message", lambda *a, **k: sent.append(a[0]) or {})
+    coordinator(service, tool("retry_job", job="j1", reply="Trying those again."))
+    body = post(server, {"text": "try those again", "client_id": "c_foldretry"})[1]
+    assert body["action"] == "none"
+    assert body["reply"]["text"] == "A few jobs stopped together. Open that card and retry the one you want."
     assert sent == []
 
 
