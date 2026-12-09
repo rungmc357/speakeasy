@@ -314,6 +314,7 @@ def test_a_clear_home_call_from_old_habit_clears_nothing_and_the_users_words_run
 def test_the_prompt_names_each_new_tool_once_and_stays_near_its_size():
     for name in ("retry_job", "start_job_now"):
         assert HC._PROMPT.count(f"- {name} ") == 1
+    assert "Only for a job listed as stopped, and only when the user asks for it in this message." in HC._PROMPT
     assert len(HC._PROMPT) <= 5814 * 1.15
 
 

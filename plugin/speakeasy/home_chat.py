@@ -624,7 +624,8 @@ clarification about a job that is still running ("make it nonstop only") goes in
 message_job, never a second start_job. If two running jobs could be meant, call no tool: ask which one, \
 naming both.
 - cancel_job to stop a running job. "job" is its id.
-- retry_job to run a stopped job again ("try the photo move again"). Only for a job listed as stopped.
+- retry_job to run a stopped job again ("try the photo move again"). Only for a job listed as stopped, \
+and only when the user asks for it in this message.
 - start_job_now when a job is waiting on another job and the user wants it going anyway ("just start \
 it"). Never for a job waiting on the user.
 - One message that asks for two separate things gets two start_job calls, one per job ("Book the \
