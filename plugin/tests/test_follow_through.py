@@ -149,6 +149,50 @@ def test_late_thread_rejection_replaces_pending_receipt(server, service, monkeyp
     assert len(runner.posted) == 2
 
 
+@pytest.mark.parametrize('late', [False, True])
+def test_rejection_without_client_id_keeps_server_receipt(server, service, monkeypatch, late):
+    import threading
+    from speakeasy import messages
+    from speakeasy.calls import ServiceError
+    runner = SlowThreads(accept=False)
+    worker = run_thread_task(server, service, runner)
+    run = service.store.openable_run_id(next(iter(worker.interaction.runs.values())).idem_key)
+    body = {'text': 'Move the reservation to Tuesday'}
+    gate = threading.Event()
+    post = runner.post
+
+    def delayed(*args, **kwargs):
+        gate.wait(5)
+        return post(*args, **kwargs)
+
+    if late:
+        monkeypatch.setattr(runner, 'post', delayed)
+        monkeypatch.setattr(messages, 'START_WAIT_S', 0.05)
+        try:
+            reply = service.task_message(run, body)
+            assert reply['delivered_as'] == 'pending' and 'client_id' not in reply
+        finally:
+            gate.set()
+    else:
+        with pytest.raises(ServiceError) as error:
+            service.task_message(run, body)
+        assert error.value.status == 502
+    with service.store._lock:
+        rows = service.store._db.execute("SELECT client_id FROM message_receipts WHERE route='task'").fetchall()
+    assert len(rows) == 1
+    cid = rows[0][0]
+    assert cid.startswith('srv_')
+    if late:
+        assert service.store.receipt(cid)['receipt_id'] == reply['receipt_id']
+    wait_for(lambda: service.store.receipt(cid)['state'] == 'failed')
+    receipt = service.store.receipt(cid)
+    assert receipt['delivered_as'] == 'failed' and receipt['reply']['retry_text'] == body['text']
+    runner.accept = True
+    retry = service.task_message(run, body)
+    assert retry['delivered_as'] == 'steer' and 'client_id' not in retry
+    assert len(runner.posted) == 2
+
+
 def test_a_follow_up_that_cannot_be_delivered_is_never_claimed(server, service, hermes):
     runner = SlowThreads(accept=False)
     worker = run_thread_task(server, service, runner)

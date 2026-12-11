@@ -163,6 +163,34 @@ def test_home_messages_belong_to_the_profile_they_were_typed_on(server, service,
         S._VIEW.set(None)
 
 
+def test_earlier_today_filters_before_preview_limit(service, home, hermes):
+    from speakeasy import service as S, now
+    setup_install(home, hermes)
+    at = time.time()
+    items = []
+    limit = now.EARLIER_TODAY_ITEMS
+    for index in range(2 * limit + 1):
+        key = f'job_{index}'
+        service.store.reserve_run(key, 'shared', 'd_' + key, 0)
+        service.store.update_run(key, 'run_' + key, 'completed')
+        if index >= limit:
+            service.store.set_agent('key:' + key, 'garden')
+        items.append(dict(id=key, kind=now.NEW_ANSWER, run_id='run_' + key,
+                          finished_at=at - 18000 - index, unread=index in (0, limit, 2 * limit)))
+    for size in (1, limit + 1):
+        kept, old = now.fold_earlier(items[:limit + size], at)
+        body = dict(items=kept, earlier=dict(today=old, today_more=limit + size))
+        token = S._VIEW.set(('garden',))
+        try:
+            earlier = service._filter_now(body)['earlier']
+            assert earlier['today_more'] == earlier['today']['count'] == size
+            assert earlier['today']['unread'] == (1 if size == 1 else 2)
+            assert [i['id'] for i in earlier['today']['items']] == [
+                i['id'] for i in items[limit:limit + min(limit, size)]]
+        finally:
+            S._VIEW.reset(token)
+
+
 def test_wire_messages_cards_and_coordinator_are_scoped(service, home, hermes, monkeypatch):
     import datetime
     from speakeasy import service as S, stream
