@@ -142,16 +142,19 @@ final class OneWindowSmoke {
         let modes: [MacOneWindow.Mode] = [.app, .call, .bar]
         for origin in modes {
             controller.present(origin, animated: false)
+            await settle(0.6)
             guard let window = controller.window, let host = window.contentView else {
                 check(false, "missing original window host"); continue
             }
-            let minimum = window.contentMinSize, style = window.styleMask, level = window.level
+            let minimum = MacOneWindow.minimum(origin), style = window.styleMask, level = window.level
+            check(window.contentMinSize == minimum, "settled minimum for \(origin)")
             for target in modes where target != origin {
                 for delay in [0.03, 0.10, 0.22] {
                     controller.present(target)
                     await settle(delay)
                     controller.present(origin)
-                    await settle(0.4)
+                    await settle(0.6)
+                    print("state: \(origin) host=\(window.contentView === host) mode=\(String(describing: controller.mode))/\(window.mode) style=\(window.styleMask.rawValue)/\(style.rawValue) level=\(window.level.rawValue)/\(level.rawValue) minimum=\(window.contentMinSize)/\(minimum) running=\(controller.morph.running) active=\(controller.appSessionActive)")
                     check(window.windowNumber == number && window.contentView === host &&
                           controller.mode == origin && window.mode == origin && window.styleMask == style &&
                           window.level == level && window.contentMinSize == minimum && !controller.morph.running &&
@@ -161,6 +164,7 @@ final class OneWindowSmoke {
             }
         }
         controller.present(.app, animated: false)
+        await settle(0.8)
 
         // 4. View › Collapse to Call Bar: back to the bar's own spot.
         film?.caption = "View › Collapse to Call Bar"

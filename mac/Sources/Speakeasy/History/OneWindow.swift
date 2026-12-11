@@ -89,10 +89,25 @@ final class SpeakeasyWindow: NSPanel {
         invalidateShadow()
     }
 
+    // A hosting view can propose a zero minimum after the window has settled.
+    // Keep the mode's floor on actual AppKit writes, not on the value tests read.
+    private var settledFloor: NSSize?
+    override var contentMinSize: NSSize {
+        get { super.contentMinSize }
+        set {
+            guard let floor = settledFloor else { super.contentMinSize = newValue; return }
+            super.contentMinSize = NSSize(width: max(newValue.width, floor.width),
+                                          height: max(newValue.height, floor.height))
+        }
+    }
+
+    func releaseLimits() { settledFloor = nil }
+
     /// After a morph lands: the mode's own minimum size.
     func settleLimits() {
         let min = MacOneWindow.minimum(mode)
-        contentMinSize = mode == .bar ? NSSize(width: 1, height: 1) : NSSize(width: min.width, height: min.height)
+        settledFloor = min
+        if contentMinSize != min { contentMinSize = min }
     }
 
     override func performClose(_ sender: Any?) {

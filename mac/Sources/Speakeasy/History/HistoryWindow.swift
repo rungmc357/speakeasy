@@ -31,6 +31,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     private(set) var mode: Mode?
     let morph = WindowMorph()
     private var transitionGeneration = 0
+
     private(set) var appSessionActive = false
     private lazy var appHost: NSView = makeAppHost()
     private var barHost: NSView?
@@ -75,6 +76,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         if from == .app { rememberAppFrame() }
         if from == .call { rememberCallSize() }
         morph.cancel()
+        w.releaseLimits()
         if target == .app { appSessionActive = true; store.start() }
         let start: NSRect? = from == nil ? nil : w.frame
         let end = frame(for: target, from: start, screen: w.screen)
@@ -317,6 +319,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         onModeChanged(nil)
         onFrontmostChanged(false)
     }
+
 
     func windowDidResize(_ notification: Notification) {
         if morph.running { return }
