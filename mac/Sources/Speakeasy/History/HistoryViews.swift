@@ -164,6 +164,9 @@ struct HistoryRootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                AwayNotePill(store: store, awayFromHome: detailOpen || earlierOpen, closeList: { earlierOpen = false })
+            }
             .overlay(alignment: .topTrailing) {
                 if store.nowSupported {
                     WorkPanelToggle(open: panel) { workPanel.toggle() }
@@ -1220,7 +1223,10 @@ struct HistoryMessageView: View {
                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Live.red)
                 Text(why).foregroundStyle(Live.red).lineLimit(1)
                 if let id = message.clientID {
-                    Button("Retry") { store.retry(clientID: id) }
+                    if why == HistoryStore.heldVoiceText {
+                        Button("Discard") { store.discardHeldNote(id) }.buttonStyle(.plain)
+                    }
+                    Button(why == HistoryStore.heldVoiceText ? "Send" : "Retry") { store.retry(clientID: id) }
                         .buttonStyle(.plain).foregroundStyle(Live.brassText).fontWeight(.semibold)
                 }
             default:
@@ -1777,7 +1783,7 @@ struct HistoryComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            switch store.voice.flow.phase {
+            switch store.noteAway ? VoiceMessageFlow.Phase.idle : store.voice.flow.phase {
             case .asking, .recording, .transcribing: recording
             default: typing
             }
@@ -1856,7 +1862,7 @@ struct HistoryComposer: View {
                     .overlay(RoundedRectangle(cornerRadius: 20, style: .circular)
                         .strokeBorder(reviewing ? Live.brass.opacity(0.5) : focused ? Live.brass.opacity(0.5) : Live.hairline,
                                       lineWidth: focused || reviewing ? 1 : 0.5))
-                if store.voice.micVisible && (empty || reviewing) {
+                if !store.noteAway && store.voice.micVisible && (empty || reviewing) {
                     circle(reviewing ? "arrow.counterclockwise" : "mic.fill",
                            help: reviewing ? "Record again" : "Record a voice message",
                            fill: Color.primary.opacity(0.08), ink: .primary) {
@@ -1933,7 +1939,7 @@ struct HistoryComposer: View {
                     .buttonStyle(.plain).foregroundStyle(Live.brassText).fontWeight(.semibold)
                 }
             } else {
-                switch store.voice.flow.phase {
+                switch store.noteAway ? VoiceMessageFlow.Phase.idle : store.voice.flow.phase {
                 case .recording, .asking, .transcribing: Text("Transcribed on this Mac. Nothing is sent until you press Send.")
                 case .reviewing: Text("↩ send as a voice message · esc discard · replies show here only")
                 default:
@@ -2096,5 +2102,43 @@ struct MacVoiceNoteBubble<S: Shape>: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(message.text.isEmpty ? "You, voice message" : "You, voice message: \(message.text)")
         .accessibilityIdentifier("history-voice-note")
+    }
+}
+
+private struct AwayNotePill: View {
+    @ObservedObject var store: HistoryStore
+    @ObservedObject private var home = MacHomeComposerModel.shared
+    let awayFromHome: Bool
+    let closeList: () -> Void
+    var body: some View {
+        if let session = store.noteSession, store.noteAway, case .recording(let start) = store.voice.flow.phase {
+            pill(start, jump: { closeList(); store.open(session) }, stop: { store.holdVoice() },
+                 send: { store.tapMic() }, cancel: { store.cancelVoice() })
+        } else if awayFromHome, let start = home.recordingSince {
+            pill(start, jump: { closeList(); store.goHome() }, stop: home.holdRecording,
+                 send: home.finishRecording, cancel: home.cancelRecording)
+        }
+    }
+    private func pill(_ start: Date, jump: @escaping () -> Void, stop: @escaping () -> Void,
+                      send: @escaping () -> Void, cancel: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button(action: jump) {
+                TimelineView(.periodic(from: start, by: 1)) { ctx in
+                    Label(VoiceMessageFlow.clock(ctx.date.timeIntervalSince(start)), systemImage: "waveform")
+                        .monospacedDigit().foregroundStyle(Live.brassText)
+                }
+            }.help("Return to recording")
+            control("stop.fill", "Stop and keep", stop)
+            control("arrow.up.circle.fill", "Send voice message", send).foregroundStyle(Live.brassText)
+            control("xmark", "Cancel recording", cancel)
+        }.buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 4)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Live.brass.opacity(0.45)))
+            .accessibilityIdentifier("away-note")
+            .padding(.bottom, 8)
+    }
+    private func control(_ icon: String, _ name: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).frame(width: 28, height: 28).contentShape(Rectangle()) }
+            .accessibilityLabel(Text(name)).help(name)
     }
 }

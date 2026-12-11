@@ -238,12 +238,16 @@ final class MacHomeComposerModel: ObservableObject {
 
     /// The mic button and the hold-to-record shortcut (SPK-764): ask for the mic once, then record.
     /// `started` says whether the mic really came on (false: no permission, or it failed to start).
+    private let deadline = NoteDeadline()
+    static weak var chatOwner: HistoryStore?
+
     func startVoiceMessage(_ started: @escaping @MainActor (Bool) -> Void = { _ in }) {
-        guard voiceNotesSupported, !recording, !sending else { started(false); return }
+        guard Self.chatOwner == nil, voiceNotesSupported, !recording, !sending, !clipHeld else { started(false); return }
         if !clipHeld { notice = nil }   // SPK-670: a kept voice message stays offered
         asking = true
+        let generation = deadline.reset()
         recorder.authorizeMic { [weak self] granted in
-            guard let self, self.asking else { started(false); return }   // let go before the prompt was answered
+            guard let self, self.deadline.generation == generation, self.asking else { started(false); return }   // let go before the prompt was answered
             self.asking = false
             guard granted else {
                 self.notice = "Speakeasy can't use the microphone. Turn it on in System Settings › Privacy & Security › Microphone."
@@ -256,6 +260,7 @@ final class MacHomeComposerModel: ObservableObject {
                 return
             }
             self.recordingSince = Date()
+            self.deadline.arm { [weak self] in self?.holdRecording() }
             started(true)
         }
     }
@@ -263,6 +268,7 @@ final class MacHomeComposerModel: ObservableObject {
     func cancelRecording() {
         asking = false
         guard recordingSince != nil else { return }
+        deadline.reset()
         recordingSince = nil
         level = 0
         recorder.cancel()
@@ -272,6 +278,7 @@ final class MacHomeComposerModel: ObservableObject {
     /// it down and the task works from its words.
     func finishRecording() {
         guard recordingSince != nil else { return }
+        deadline.reset()
         recordingSince = nil
         level = 0
         guard let clip = recorder.finishClip(), clip.duration >= 0.4 else {
@@ -323,13 +330,14 @@ final class MacHomeComposerModel: ObservableObject {
 
     func retryVoiceNote() { if let clip = failedClip { sendVoiceNote(clip) } }
     func clearNotice() {
+        if clipHeld, let id = failedClip?.id { VoiceClipStore.discardDraft(id) }
         notice = nil; failedClip = nil
         if clipHeld { clipHeld = false; if keeps { Kept.saveClip(nil) } }
     }
 
     // MARK: Keeping what you haven't sent (SPK-670)
 
-    static let heldText = "Your voice message wasn't sent: the window closed while you were recording."
+    static let heldText = "Voice message saved. Not sent."
 
     /// The window closed (⌘W, the red button) or the app quit while recording: stop the mic and keep
     /// the clip, unsent, with Play, Send and ✕. Nothing is thrown away and nothing goes out unasked
@@ -337,6 +345,7 @@ final class MacHomeComposerModel: ObservableObject {
     func holdRecording() {
         asking = false
         guard recordingSince != nil else { return }
+        deadline.reset()
         recordingSince = nil
         level = 0
         guard let clip = recorder.finishClip(), clip.duration >= 0.4 else { return }
@@ -417,7 +426,7 @@ private struct MacHomeBottomBarLive: View {
             MacCallDock(voice: voice, typing: MacCallTyping.shared, canType: presentation.canType)
         } else {
             MacHomeComposerBar(model: composer, onCall: voice.onStart)
-                .onChange(of: voice.state.connection.isOpen) { _, open in if open { composer.cancelRecording() } }
+                .onChange(of: voice.state.connection.isOpen) { _, open in if open { composer.holdRecording() } }
         }
     }
 }
@@ -535,7 +544,7 @@ struct MacHomeComposerBar: View {
                              onFiles: { model.addFiles($0) }, onFocus: { focused = $0 })
                 .padding(.vertical, 13)
                 .frame(minHeight: 44)
-            if model.voiceNotesSupported && !composing {
+            if model.voiceNotesSupported && !composing && !model.clipHeld && MacHomeComposerModel.chatOwner == nil {
                 inner("mic", help: "Record a voice message") { model.tapMic() }
                     .accessibilityIdentifier("mac-home-mic")
             }
@@ -698,5 +707,25 @@ private struct MacHeldClipPlay: View {
         .help(playing ? "Stop" : "Play")
         .accessibilityLabel(playing ? "Stop" : "Play the voice message")
         .accessibilityIdentifier("mac-home-held-play")
+    }
+}
+
+/// A canceled sleeper must not stop a later recording, even after a quick restart.
+@MainActor final class NoteDeadline {
+    private(set) var generation = UUID()
+    private var timer: Task<Void, Never>?
+    @discardableResult func reset() -> UUID {
+        timer?.cancel()
+        timer = nil
+        generation = UUID()
+        return generation
+    }
+    func arm(seconds: TimeInterval = VoiceMessageFlow.voiceNoteLimit, hold: @escaping @MainActor () -> Void) {
+        let id = reset()
+        timer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard !Task.isCancelled, self?.generation == id else { return }
+            hold()
+        }
     }
 }

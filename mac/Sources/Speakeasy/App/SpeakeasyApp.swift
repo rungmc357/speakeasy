@@ -1057,6 +1057,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func beginCall(room text: String?, takeoffAt: Date?) {
+        MacHomeComposerModel.shared.holdRecording()
+        if history.store.noteSession != nil { history.store.holdVoice() }
         if native.isPaused, let text, let takeoffAt {
             // Listening mode was turned on mid-conversation: back to that conversation, with what was heard.
             native.start(room: text, takeoffAt: takeoffAt)

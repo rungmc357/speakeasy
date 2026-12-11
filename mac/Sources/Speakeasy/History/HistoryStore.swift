@@ -244,7 +244,28 @@ final class HistoryStore: ObservableObject {
         holdVoice()
     }
 
-    static let heldVoiceText = "Not sent: window closed"
+    static let heldVoiceText = "Voice message not sent"
+    private let noteDeadline = NoteDeadline()
+    private(set) var noteSession: String?
+    private var noteReply: HistoryWaiting?
+    var noteAway: Bool {
+        guard let noteSession else { return false }
+        return target?.sessionID != noteSession || showingSchedules || showingBoard || showingFiles
+    }
+    private func leaveComposer() {
+        if noteSession == nil { cancelVoice() }
+    }
+    private func releaseNote() {
+        noteDeadline.reset()
+        noteSession = nil
+        noteReply = nil
+        if MacHomeComposerModel.chatOwner === self { MacHomeComposerModel.chatOwner = nil }
+    }
+    func discardHeldNote(_ id: String) {
+        guard let item = outbox.item(id), item.voiceNote != nil, item.phase == .failed(Self.heldVoiceText) else { return }
+        outbox.remove(id)
+        VoiceClipStore.discardDraft(id)
+    }
 
     /// The window is closing (SPK-670): a voice message being recorded is kept, never thrown away and
     /// never sent unasked. A voice note stays on the page as an unsent bubble with Retry (play it
@@ -252,7 +273,7 @@ final class HistoryStore: ObservableObject {
     func holdVoice() {
         guard voice.flow.isRecording else { cancelVoice(); return }
         if voice.sendsOnStop {
-            _ = voice.handle(.micTapped(now: Date()))   // back to idle; the clip is kept, not sent
+            _ = voice.handle(.holdNote)
             sendVoiceNote(hold: true)
         } else {
             tapMic()   // stop: the recognizer's words go into the draft, as when you press Stop
@@ -392,7 +413,7 @@ final class HistoryStore: ObservableObject {
         showingFiles = false
         guard target != .session(sessionID) else { return }
         MacSessionLanding.shared.opened(sessionID)
-        cancelVoice()
+        leaveComposer()
         target = .session(sessionID)
         newChatError = nil; answerError = nil
         load(sessionID)
@@ -403,7 +424,7 @@ final class HistoryStore: ObservableObject {
         showingSchedules = false
         showingBoard = false
         showingFiles = false
-        cancelVoice()
+        leaveComposer()
         target = .newChat
         newChatError = nil
         newChatModel = nil
@@ -415,7 +436,7 @@ final class HistoryStore: ObservableObject {
     /// View › Home (⌘1, SPK-667): back to Home with nothing open beside it, like the iPhone's
     /// middle page.
     func goHome() {
-        cancelVoice()
+        leaveComposer()
         showingSchedules = false
         showingBoard = false
         showingFiles = false
@@ -439,7 +460,7 @@ final class HistoryStore: ObservableObject {
     /// The Scheduled pane (the list, or one schedule by id).
     func openSchedules(_ id: String? = nil) {
         guard schedulesSupported else { return }
-        cancelVoice()
+        leaveComposer()
         showingFiles = false
         showingSchedules = true
         schedules.selected = id
@@ -449,7 +470,7 @@ final class HistoryStore: ObservableObject {
     /// The Board pane: the picked (or suggested) Kanban board, refreshed while it's open.
     func openBoard() {
         guard boardsSupported else { return }
-        cancelVoice()
+        leaveComposer()
         showingSchedules = false
         showingBoard = true
         board.startRefreshing()
@@ -458,7 +479,7 @@ final class HistoryStore: ObservableObject {
     /// The Files pane: every file the agent handed over in a reply, across all chats.
     func openFiles() {
         guard filesSupported else { return }
-        cancelVoice()
+        leaveComposer()
         showingSchedules = false
         showingFiles = true
         Task { await files.reload() }
@@ -647,7 +668,7 @@ final class HistoryStore: ObservableObject {
         drafts[draftKey] = nil
         attachments.clear()
         replyingTo = nil
-        voice.handle(.sent)
+        if noteSession == nil { voice.handle(.sent) }
     }
 
     /// Send by id (a session) or start one (New chat). False when there was nothing to send.
@@ -992,12 +1013,22 @@ final class HistoryStore: ObservableObject {
     // MARK: Voice messages
 
     func setCallLive(_ live: Bool) {
+        if live {
+            MacHomeComposerModel.shared.holdRecording()
+            if noteSession != nil { holdVoice() }
+        }
         if voice.setCallLive(live) == .cancelRecording { recorder.cancel(); level = 0 }
     }
 
     /// The mic button (and Stop: the same tap ends a recording).
     func tapMic() {
         if !voice.flow.isBusy {
+            guard !MacHomeComposerModel.shared.recording, voice.micVisible else { return }
+            if voiceNotesSupported, let id = target?.sessionID {
+                noteSession = id
+                noteReply = replyingTo
+                MacHomeComposerModel.chatOwner = self
+            }
             voice.setVoiceNotes(voiceNotesSupported && target?.sessionID != nil, wholeClip: false)
         }
         apply(voice.handle(.micTapped(now: Date()), draft: draft))
@@ -1006,13 +1037,14 @@ final class HistoryStore: ObservableObject {
     /// Stop = sent: the whole recording goes to the session as a voice note. The bubble shows at
     /// once (play, waveform, length); Hermes writes it down on arrival and the words appear under it.
     private func sendVoiceNote(hold: Bool = false) {
+        defer { releaseNote() }
         level = 0
         guard let clip = recorder.finishClip(), clip.duration >= 0.4 else {
             if !hold { apply(voice.handle(.failed(VoiceMessageFlow.nothingHeardText))) }
             return
         }
-        guard let session = target?.sessionID, let backend else { return }
-        let answers = replyingTo.flatMap { r in conversations[session].map { thread($0) }?
+        guard let session = noteSession, let backend else { return }
+        let answers = noteReply.flatMap { r in conversations[session].map { thread($0) }?
             .waiting.contains(where: { $0.id == r.id }) == true ? r.questionRunID : nil }
         let note = VoiceNoteRequest(target: .session(session), audio: clip.audio, mimeType: VoiceMemoAudio.mimeType,
                                     duration: clip.duration,
@@ -1020,7 +1052,7 @@ final class HistoryStore: ObservableObject {
                                     answers: answers)
         VoiceClipStore.save(note.clientID, audio: clip.audio,
                             meta: .init(duration: clip.duration, levels: VoiceClipStore.bars(clip.levels)))
-        replyingTo = nil
+        if target?.sessionID == session, replyingTo?.id == noteReply?.id { replyingTo = nil }
         outbox.add(voiceNote: note, session: session, at: Date())
         if hold { outbox.mark(note.clientID, .failed(Self.heldVoiceText)); return }
         transmit(voiceNote: note, session: session, backend)
@@ -1045,6 +1077,7 @@ final class HistoryStore: ObservableObject {
     }
 
     func cancelVoice() {
+        releaseNote()
         apply(voice.handle(.cancel))
     }
 
@@ -1052,8 +1085,10 @@ final class HistoryStore: ObservableObject {
         switch effect {
         case .none: break
         case .askPermissions where voice.sendsOnStop:
+            let id = noteDeadline.reset()
             recorder.authorizeMic { [weak self] granted in
-                guard let self else { return }
+                guard let self, self.noteDeadline.generation == id else { return }
+                if !granted { self.releaseNote() }
                 self.apply(self.voice.handle(.permissions(granted: granted, onDevice: true)))
             }
         case .askPermissions:
@@ -1062,6 +1097,7 @@ final class HistoryStore: ObservableObject {
                 self.apply(self.voice.handle(.permissions(granted: granted, onDevice: onDevice)))
             }
         case .startRecording where voice.sendsOnStop:
+            noteDeadline.arm { [weak self] in self?.holdVoice() }
             if !recorder.startClip(level: { [weak self] l in self?.level = l }) {
                 apply(voice.handle(.failed("Couldn't open the microphone.")))
             }
@@ -1085,13 +1121,14 @@ final class HistoryStore: ObservableObject {
         case .stopRecording:
             recorder.stop()
         case .cancelRecording:
+            releaseNote()
             recorder.cancel(); level = 0
         }
     }
 
     private func tick() {
         now = Date()
-        if voice.flow.shouldAutoStop(now: now) { tapMic() }
+        if !voice.sendsOnStop, voice.flow.shouldAutoStop(now: now) { apply(voice.handle(.dictationLimit)) }
     }
 
     // MARK: Screenshots

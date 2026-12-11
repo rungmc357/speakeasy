@@ -33,6 +33,12 @@ public enum VoiceClipStore {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// Remove only a local, explicitly discarded draft, never a sent bubble.
+    public static func discardDraft(_ id: String) {
+        guard valid(id) else { return }
+        for ext in [".m4a", ".json"] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(id + ext)) }
+    }
+
     public static func save(_ id: String, audio: Data, meta: Meta) {
         guard valid(id) else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
