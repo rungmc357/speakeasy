@@ -8,7 +8,7 @@ import json
 import sqlite3
 import time
 
-from fakes import SDP, http, wait_for
+from fakes import SDP, http, locked_db, wait_for
 from speakeasy import channels, router, threads
 from speakeasy.calls import whole_request
 from speakeasy.prompt import builder as P
@@ -177,8 +177,8 @@ def test_rejection_without_client_id_keeps_server_receipt(server, service, monke
         with pytest.raises(ServiceError) as error:
             service.task_message(run, body)
         assert error.value.status == 502
-    with service.store._lock:
-        rows = service.store._db.execute("SELECT client_id FROM message_receipts WHERE route='task'").fetchall()
+    with locked_db(service.store) as db:
+        rows = db.execute("SELECT client_id FROM message_receipts WHERE route='task'").fetchall()
     assert len(rows) == 1
     cid = rows[0][0]
     assert cid.startswith('srv_')
