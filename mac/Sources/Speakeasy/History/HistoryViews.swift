@@ -164,9 +164,8 @@ struct HistoryRootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .top) {
-                AwayNotePill(store: store, awayFromHome: detailOpen || earlierOpen)
-                    .padding(.top, 44)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                AwayNotePill(store: store, awayFromHome: detailOpen || earlierOpen, closeList: { earlierOpen = false })
             }
             .overlay(alignment: .topTrailing) {
                 if store.nowSupported {
@@ -2110,12 +2109,13 @@ private struct AwayNotePill: View {
     @ObservedObject var store: HistoryStore
     @ObservedObject private var home = MacHomeComposerModel.shared
     let awayFromHome: Bool
+    let closeList: () -> Void
     var body: some View {
         if let session = store.noteSession, store.noteAway, case .recording(let start) = store.voice.flow.phase {
-            pill(start, jump: { store.open(session) }, stop: { store.holdVoice() },
+            pill(start, jump: { closeList(); store.open(session) }, stop: { store.holdVoice() },
                  send: { store.tapMic() }, cancel: { store.cancelVoice() })
         } else if awayFromHome, let start = home.recordingSince {
-            pill(start, jump: { store.goHome() }, stop: home.holdRecording,
+            pill(start, jump: { closeList(); store.goHome() }, stop: home.holdRecording,
                  send: home.finishRecording, cancel: home.cancelRecording)
         }
     }
@@ -2135,6 +2135,7 @@ private struct AwayNotePill: View {
             .background(.regularMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(Live.brass.opacity(0.45)))
             .accessibilityIdentifier("away-note")
+            .padding(.bottom, 8)
     }
     private func control(_ icon: String, _ name: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).frame(width: 28, height: 28).contentShape(Rectangle()) }
