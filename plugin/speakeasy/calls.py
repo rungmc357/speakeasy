@@ -6255,7 +6255,8 @@ class SidebandWorker:
             waited += 1.0
         platform, thread_id = (placed or {}).get("platform"), (placed or {}).get("thread_id")
         runner = self.rt.threads
-        if not platform or not thread_id:
+        # Older runners queue a continuation once the thread settles. No post was tried.
+        if not platform or not thread_id or runner is None or not hasattr(runner, "post"):
             return "not_applicable"
         earlier = notice_text(self.store.request_text(key), 200) or "the task"
         # In a call that can share, "look at my screen" is about theirs, never a request for the task's
@@ -6263,7 +6264,7 @@ class SidebandWorker:
         wants_picture = router.wants_to_see(request) and not (
             self.interaction.attachments.declared and router.refers_to_screen(request))
         message = P.thread_follow_up(self.names, request, show=wants_picture)
-        delivered = runner is not None and hasattr(runner, "post") and await asyncio.to_thread(
+        delivered = await asyncio.to_thread(
             runner.post, platform, str(thread_id), message=message,
             delivery_id=f"{key[:40]}-{secrets.token_hex(4)}")
         self.handoff_at.pop(delegation_id, None)
