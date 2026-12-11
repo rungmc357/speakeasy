@@ -26,7 +26,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from . import channels, continuity, failures, liveness, readback, recap, router, threads
 from . import runstate as RS
@@ -5934,9 +5934,11 @@ class SidebandWorker:
             self.handoff_at.pop(delegation_id, None)
             await self.append("session.thinking.append", delegation_id, P.held_follow_up_note(earlier))
             return
-        if status in ACTIVE_RUN_STATES and not run_id and await self.message_thread_task(delegation_id, target, part.request):
-            self.note_outcome(delegation_id, "steer")
-            return
+        if status in ACTIVE_RUN_STATES and not run_id:
+            posted = await self.message_thread_task(delegation_id, target, part.request)
+            if posted != "not_applicable":
+                self.note_outcome(delegation_id, "steer" if posted == "accepted" else "failed")
+                return
         opening_thread = placed is None and not run_id and status in ACTIVE_RUN_STATES and target.deliver_to
         waited = 0.0
         while opening_thread and placed is None and waited < THREAD_OPEN_WAIT_S:
@@ -6236,11 +6238,12 @@ class SidebandWorker:
         self.publish()
         return unread
 
-    async def message_thread_task(self, delegation_id: str, target: BackendRun, request: str) -> bool:
+    async def message_thread_task(self, delegation_id: str, target: BackendRun,
+                                  request: str) -> Literal["not_applicable", "accepted", "failed"]:
         """A task running in a chat thread: put what was just said into that thread, exactly as if it
         were typed there, so the running turn takes it now (Hermes steers it in, or queues it right
         after). The voice is told it was added only once Hermes accepted the message; when it could
-        not be delivered it is told that plainly. False: not a thread task (the caller carries on)."""
+        not be delivered it is told that plainly. Only not_applicable permits fallback."""
         key = target.idem_key
         placed = None
         waited = 0.0
@@ -6252,21 +6255,22 @@ class SidebandWorker:
             waited += 1.0
         platform, thread_id = (placed or {}).get("platform"), (placed or {}).get("thread_id")
         runner = self.rt.threads
-        if not platform or not thread_id or runner is None or not hasattr(runner, "post"):
-            return False
+        if not platform or not thread_id:
+            return "not_applicable"
         earlier = notice_text(self.store.request_text(key), 200) or "the task"
         # In a call that can share, "look at my screen" is about theirs, never a request for the task's
         # picture; elsewhere (an iPhone, an older Mac) the words ask for the picture as before.
         wants_picture = router.wants_to_see(request) and not (
             self.interaction.attachments.declared and router.refers_to_screen(request))
         message = P.thread_follow_up(self.names, request, show=wants_picture)
-        delivered = await asyncio.to_thread(runner.post, platform, str(thread_id), message=message,
-                                            delivery_id=f"{key[:40]}-{secrets.token_hex(4)}")
+        delivered = runner is not None and hasattr(runner, "post") and await asyncio.to_thread(
+            runner.post, platform, str(thread_id), message=message,
+            delivery_id=f"{key[:40]}-{secrets.token_hex(4)}")
         self.handoff_at.pop(delegation_id, None)
         if not delivered:
             logger.info("speakeasy: could not deliver a follow-up into a running task's thread")
             await self.append("session.commentary.append", delegation_id, P.not_delivered_note(earlier))
-            return True
+            return "failed"
         if wants_picture:
             with self.interaction.lock:
                 self.show_pending.add(key)
@@ -6276,7 +6280,7 @@ class SidebandWorker:
         self.publish()
         logger.info("speakeasy: follow-up delivered into a running task's thread")
         await self.append("session.thinking.append", delegation_id, P.added_to_task_note(earlier))
-        return True
+        return "accepted"
 
     def move(self, backend: BackendRun, to: str, *, run_id: str | None = None,
              expect: set[str] | None = None) -> bool:

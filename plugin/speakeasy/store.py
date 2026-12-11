@@ -1398,7 +1398,7 @@ class StateStore:
 
     def _close_locked(self, key: str, reason: str, now: float) -> list[str]:
         row = self._db.execute("SELECT result_json, question_state, answered, set_aside, question_closed, "
-                               "session_id, interaction_id FROM runs WHERE idem_key=?", (key,)).fetchone()
+                               "session_id FROM runs WHERE idem_key=?", (key,)).fetchone()
         asked = _question_text(row[0]) if row else None
         if not asked:
             return []
@@ -1408,11 +1408,17 @@ class StateStore:
         self._write_close(key, reason, now)
         closed = [key]
         if reason in _TWIN_CLOSES:
+            # A worker is not a conversation. Walk explicit job links in both directions;
+            # UNION terminates even on self-links. Only legacy unlinked twins use a session.
             for other, result, o_state, o_answered, o_aside, o_closed in self._db.execute(
+                    "WITH RECURSIVE family(k) AS (VALUES (?) "
+                    "UNION SELECT job_id FROM job_links JOIN family ON idem_key=k "
+                    "UNION SELECT idem_key FROM job_links JOIN family ON job_id=k) "
                     "SELECT idem_key, result_json, question_state, answered, set_aside, question_closed FROM runs "
-                    "WHERE idem_key != ? AND result_json IS NOT NULL AND "
-                    "((? IS NOT NULL AND session_id = ?) OR interaction_id = ?)",
-                    (key, row[5], row[5], row[6])).fetchall():
+                    "WHERE idem_key != ? AND result_json IS NOT NULL AND (idem_key IN family OR "
+                    "(session_id = ? AND session_id != '' AND NOT EXISTS "
+                    "(SELECT 1 FROM job_links WHERE idem_key IN (?, runs.idem_key))))",
+                    (key, key, row[5], key)).fetchall():
                 if _question_text(result) != asked:
                     continue
                 if self._may_close(_question_state(o_state, result, o_answered, o_aside, o_closed), reason):
@@ -1855,9 +1861,10 @@ class StateStore:
                 (client_id, "rcpt_" + secrets.token_hex(8), route, page_session, said, state, self.boot,
                  now, now)).rowcount == 1
             if not mine and state == "sending":
-                mine = self._db.execute("UPDATE message_receipts SET state='sending', boot=?, updated=? "
-                                        "WHERE client_id=? AND state='queued'",
-                                        (self.boot, now, client_id)).rowcount == 1
+                mine = self._db.execute("UPDATE message_receipts SET state='sending', boot=?, updated=?, "
+                                        "delivered_as=NULL, reply_json=NULL WHERE client_id=? AND "
+                                        "(state='queued' OR (state='failed' AND route=? AND said IS ?))",
+                                        (self.boot, now, client_id, route, said)).rowcount == 1
             row = self._db.execute(f"SELECT {self._RECEIPT_COLS} FROM message_receipts WHERE client_id=?",
                                    (client_id,)).fetchone()
         return self._receipt_dict(row), mine
@@ -1867,6 +1874,16 @@ class StateStore:
             self._db.execute("UPDATE message_receipts SET state='done', delivered_as=?, reply_json=?, "
                              "page_session=COALESCE(?,page_session), updated=? WHERE client_id=?",
                              (reply.get("delivered_as"), json.dumps(reply), page_session, time.time(), client_id))
+
+    def fail_thread_receipt(self, client_id: str, text: str, *, pending: bool = False) -> bool:
+        """Only an explicit rejection is safe to retry; never reclaim an unknown send."""
+        with self._lock, self._db:
+            condition = "state='done' AND delivered_as='pending'" if pending else "state='sending'"
+            return self._db.execute(
+                "UPDATE message_receipts SET state='failed', delivered_as='failed', reply_json=?, updated=? "
+                "WHERE client_id=? AND " + condition,
+                (json.dumps({'ok': False, 'delivered_as': 'failed', 'retry_text': text}),
+                 time.time(), client_id)).rowcount == 1
 
     def resolve_receipt(self, client_id: str, delivered_as: str) -> bool:
         """A send answered as pending learned where it went (steer / follow_up / new_run)."""
@@ -1892,7 +1909,7 @@ class StateStore:
                 self._db.execute("UPDATE message_receipts SET state=?, updated=? WHERE client_id=? AND state!='done'",
                                  (back_to, time.time(), client_id))
             else:
-                self._db.execute("DELETE FROM message_receipts WHERE client_id=? AND state!='done'", (client_id,))
+                self._db.execute("DELETE FROM message_receipts WHERE client_id=? AND state NOT IN ('done','failed')", (client_id,))
 
     def set_failure(self, key: str, kind: str | None, hint: str | None = None) -> None:
         """Why the run failed, as a ``failures`` kind (the app and voice get Speakeasy's own words),

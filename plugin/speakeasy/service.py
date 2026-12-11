@@ -1057,7 +1057,7 @@ class VoiceService(SecureInputMixin):
         """Whether something belongs to the profile this request looks at."""
         want = self.view() or self._own_agent()
         if message_id:
-            tagged = self.store.agent("msg:" + message_id)
+            tagged = self.store.agent("msg:" + message_id.removeprefix("m:"))
             if tagged or not run_id:
                 return (tagged or self._own_agent()) == want
         if run_id:
@@ -1074,6 +1074,13 @@ class VoiceService(SecureInputMixin):
         out = dict(body)
         keep = lambda i: self._in_view(run_id=i.get("run_id"), session_id=i.get("session_id"))  # noqa: E731
         out["items"] = [i for i in body.get("items") or [] if keep(i)]
+        visible = {i["id"] for i in out["items"]}
+        if isinstance(body.get("earlier"), dict):
+            today = body["earlier"].get("today") or {}
+            old = [i for i in today.get("items", []) if keep(i)]
+            out["earlier"] = {"today_more": len(old), "today": {
+                "items": old, "count": len(old), "label": f"Earlier today · {len(old)}",
+                "unread": sum(bool(i.get("unread")) for i in old)} if old else None}
         stack = body.get("stack")
         if isinstance(stack, dict):
             items = [i for i in stack.get("items") or [] if self._in_view(run_id=i.get("run_id"))]
@@ -1081,11 +1088,27 @@ class VoiceService(SecureInputMixin):
                             "on_work": [i for i in stack.get("on_work") or [] if self._in_view(run_id=i.get("run_id"))]}
         stream = body.get("stream")
         if isinstance(stream, dict):
-            entries = [e for e in stream.get("entries") or []
-                       if self._in_view(run_id=e.get("run_id"),
-                                        message_id=e.get("id") if e.get("kind") == "message" else None)]
+            entries = []
+            for e in stream.get("entries") or []:
+                if e.get("kind") == "group":
+                    ids = [k for k in e["item_ids"] if k in visible]
+                    if ids:
+                        entries.append({**e, "item_ids": ids, "done": len(ids),
+                                        "line": f"{e['label']} · {len(ids)} done"})
+                    continue
+                if e.get("item_id") and e["item_id"] not in visible:
+                    continue
+                if e.get("kind") == "message":
+                    if not self._in_view(run_id=e.get("run_id"), message_id=e.get("id")):
+                        continue
+                elif not e.get("item_id") and not keep(e):
+                    continue
+                entries.append(e)
             out["stream"] = {**stream, "entries": entries}
+            for name in ("needs_you", "folded"):
+                out["stream"][name] = [k for k in stream.get(name, []) if k in visible]
             if "current" in stream:
+                out["stream"].pop("current", None)
                 # The current exchange is this profile's newest one, not another profile's.
                 from .home_state import current_exchange
                 users = [e for e in entries if e.get("kind") == "message" and e.get("role") == "user"]
@@ -1107,6 +1130,22 @@ class VoiceService(SecureInputMixin):
             out["background"] = {"running": 0, "items": []}
             if isinstance(body.get("recommendations"), dict):
                 out["recommendations"] = {**body["recommendations"], "items": []}
+        if "counts" in body:
+            from .now import sentence, pill_text
+            from collections import Counter
+            items = out["items"]
+            kinds = Counter(i["kind"] for i in items)
+            bg = (out.get("background") or {}).get("running", 0)
+            counts = {"needs_you": kinds["question"], "working": kinds["working"],
+                      "waiting": kinds["waiting"], "stopped": kinds["stopped"],
+                      "finished_unread": kinds["new_answer"], "on_its_own_running": bg}
+            if "drafts_waiting" in body["counts"]:
+                counts["drafts_waiting"] = sum(self._agent_of_key(k) == out["profile"]
+                                               for k in self.store.keys_needing_drafts(body.get("as_of")))
+            first = next((i["title"] for i in items if i["kind"] == "question"), None)
+            out.update(counts=counts, tiers=dict(Counter(str(i["tier"]) for i in items)),
+                       sentence=sentence(items), pill=pill_text(counts["needs_you"], counts["working"] + bg,
+                                                               one_title=first))
         return out
 
     # -- push notifications (push.py) ----------------------------------------------------------
@@ -3299,14 +3338,15 @@ class VoiceService(SecureInputMixin):
         reply["replayed"] = True
         return reply
 
-    def _resolver(self, client_id: str | None) -> Any:
+    def _resolver(self, client_id: str | None, text: str = "") -> Any:
         """For messages.deliver: a pending receipt learns where its message went."""
         if not client_id:
             return None
 
         def resolved(delivered_as: str) -> None:
             for _ in range(50):  # the reply may still be being written
-                if self.store.resolve_receipt(client_id, delivered_as):
+                if (self.store.fail_thread_receipt(client_id, text, pending=True) if delivered_as == "failed"
+                        else self.store.resolve_receipt(client_id, delivered_as)):
                     break
                 receipt = self.store.receipt(client_id)
                 if receipt is None or (receipt["state"] == "done" and receipt["delivered_as"] != "pending"):
@@ -3458,6 +3498,9 @@ class VoiceService(SecureInputMixin):
                 if reply is not None and now - at > self.MESSAGE_REPLAY_S:
                     del self._message_replies[cid]
             found = self._message_replies.get(client_id)
+            if found and found[2] and found[2].get("delivered_as") == "pending":
+                # Re-read the durable outcome, which can change after the HTTP response.
+                found = None
             if found is not None:
                 return False, found[1]
             event = threading.Event()
@@ -3538,7 +3581,7 @@ class VoiceService(SecureInputMixin):
         if task_id is None or worker is self._text_worker:
             task_id = M.adopt_row(worker, row)
         future = asyncio.run_coroutine_threadsafe(
-            M.deliver(worker, task_id, text, staged=staged or None, resolved=self._resolver(client_id)), worker.loop)
+            M.deliver(worker, task_id, text, staged=staged or None, resolved=self._resolver(client_id, text)), worker.loop)
         try:
             got = future.result(M.START_WAIT_S + 10)
         except LookupError:
@@ -3549,6 +3592,10 @@ class VoiceService(SecureInputMixin):
         except Exception as exc:
             logger.warning("speakeasy: a message to a task could not be delivered (%s)", type(exc).__name__)
             raise ServiceError(502, "I couldn't get that to the task. Try again.") from None
+        if got["delivered_as"] == "failed":
+            if client_id:
+                self.store.fail_thread_receipt(client_id, text)
+            raise ServiceError(502, "I couldn't get that to the task. Try again.", reason="thread_rejected")
         with worker.interaction.lock:
             run = worker.interaction.runs.get(got["task_id"])
             new_key, new_run = (run.idem_key, run.run_id) if run else (key, row["run_id"])

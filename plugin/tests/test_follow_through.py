@@ -102,6 +102,53 @@ def test_an_answer_to_a_thread_tasks_question_reaches_its_thread(server, service
     runner.release = True
 
 
+def test_rejected_typed_thread_message_is_retryable(server, service, hermes):
+    from speakeasy.calls import ServiceError
+    runner = SlowThreads(accept=False)
+    worker = run_thread_task(server, service, runner)
+    key = next(iter(worker.interaction.runs.values())).idem_key
+    run = service.store.openable_run_id(key)
+    body = {'text': 'Prefer a morning slot', 'client_id': 'retry_slot_001'}
+    with pytest.raises(ServiceError) as error:
+        service.task_message(run, body)
+    assert error.value.status == 502 and len(runner.posted) == 1
+    failed = service.store.receipt(body['client_id'])
+    assert failed['delivered_as'] == 'failed' and not failed['reply']['ok']
+    assert failed['reply']['retry_text'] == body['text']
+    runner.accept = True
+    assert service.task_message(run, body)['delivered_as'] == 'steer'
+    assert service.task_message(run, body)['delivered_as'] == 'steer'
+    assert len(runner.posted) == 2 and not hermes.calls
+
+
+def test_late_thread_rejection_replaces_pending_receipt(server, service, monkeypatch):
+    import threading
+    from speakeasy import messages
+    gate = threading.Event()
+    runner = SlowThreads(accept=False)
+    worker = run_thread_task(server, service, runner)
+    run = service.store.openable_run_id(next(iter(worker.interaction.runs.values())).idem_key)
+    post = runner.post
+
+    def delayed(*args, **kwargs):
+        gate.wait(5)
+        return post(*args, **kwargs)
+
+    body = {'text': 'Try the other weekday', 'client_id': 'retry_later_001'}
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, 'post', delayed)
+        patch.setattr(messages, 'START_WAIT_S', 0.05)
+        try:
+            assert service.task_message(run, body)['delivered_as'] == 'pending'
+        finally:
+            gate.set()
+    wait_for(lambda: service.store.receipt(body['client_id'])['state'] == 'failed')
+    assert service.store.receipt(body['client_id'])['reply']['retry_text'] == body['text']
+    runner.accept = True
+    assert service.task_message(run, body)['delivered_as'] == 'steer'
+    assert len(runner.posted) == 2
+
+
 def test_a_follow_up_that_cannot_be_delivered_is_never_claimed(server, service, hermes):
     runner = SlowThreads(accept=False)
     worker = run_thread_task(server, service, runner)
