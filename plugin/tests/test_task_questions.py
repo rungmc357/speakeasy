@@ -125,7 +125,7 @@ def test_a_question_the_steps_cant_answer_asks_the_task_once_and_speaks_its_repl
         assert len(steers.sent) == 1
         run_id, text = steers.sent[0]
         assert run_id == backend.run_id and "why is it running the checks again" in text and "STATUS/DETAIL" in text
-        assert "ask it" in spoken(worker)[-1]
+        assert "check where that landed" in spoken(worker)[-1]
         # A line already on its way the instant the question went out isn't its answer.
         question, handoff, _ = backend.asked or ("", "", 0.0)
         backend.asked = (question, handoff, time.monotonic() - 2)
@@ -149,7 +149,7 @@ def test_no_steps_at_all_asks_the_task(service, monkeypatch):
     steers = Steers()
     monkeypatch.setattr(worker.hermes, "steer", steers)
     asyncio.run(worker.answer_task_question("call_4", backend.delegation_id, "which page is it on?"))
-    assert len(steers.sent) == 1 and "ask it" in spoken(worker)[-1]
+    assert len(steers.sent) == 1 and "check where that landed" in spoken(worker)[-1]
 
 
 def test_no_side_model_lets_the_voice_answer_the_exact_question_from_the_steps(service, monkeypatch):
@@ -174,7 +174,7 @@ def test_a_task_that_wont_take_the_question_falls_back_to_its_steps(service, mon
     asyncio.run(worker.answer_task_question("call_6", backend.delegation_id, "what is it checking for"))
     assert len(steers.sent) == calls.STEER_RETRIES + 1
     assert backend.asked is None
-    assert "what is it checking for" in spoken(worker)[-1] and "ask it" not in spoken(worker)[-1]
+    assert "what is it checking for" in spoken(worker)[-1] and "check where that landed" not in spoken(worker)[-1]
 
 
 def test_no_answer_yet_is_said_once_then_forgotten(service, monkeypatch):

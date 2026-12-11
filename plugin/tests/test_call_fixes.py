@@ -143,9 +143,9 @@ def test_a_thought_that_trails_off_is_asked_about_not_sent(server, service, herm
     hermes.hold = True
     _, worker = start_call(server, service, "req_cf_3")
     say(worker, "call_1", "I want a way to browse old sessions in the app, my sister said she never uses chats because she", 10)
-    wait_for(lambda: any("Want me to send that" in n for n in notes(worker)))
+    wait_for(lambda: any("You were saying" in n for n in notes(worker)))
     assert not [t for t in tasks(server) if t.get("run_id")]
-    voice(worker, "Want me to send that?", 20)
+    voice(worker, "You were saying?", 20)
     say(worker, "call_2", "Yes, send it", 30)
     wait_for(lambda: [t for t in tasks(server) if t.get("run_id")])
     asked = [service.store.request_text(r.idem_key) or "" for r in worker.interaction.runs.values()]

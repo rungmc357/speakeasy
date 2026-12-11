@@ -185,14 +185,8 @@ def claims_work(reply: str | None) -> bool:
     return bool(_CLAIMS_WORK.search(reply or ""))
 
 
-# R2: the line said when a job starts is a warm, natural acknowledgement ("Let me take a look at where the
-# release is at."), never the whole ask read back ("On it — finding a rain jacket under $100 in
-# waterproof..."). A sentence that repeats the job's request is replaced with one of these lines
-# (varied by ask, never the same twice in a row); any other sentence (an answer to another part) stays.
-# Geo: Home should feel chatty, not a stream of "Checking." / "On it.".
-ACKS = ("Let me take a look.", "Sure, I'll look into that.", "Give me a minute on this one.",
-        "Let me dig into that.", "Okay, taking a look now.", "On it, back shortly with what I find.")
-ACK = ACKS[0]
+# Last resort for a confirmed start with no usable line. The pre-decision deadline stays separate.
+ACK = "Let me take a look."
 # Replies that are only a clipped stock acknowledgement: Home never posts one of these alone.
 _CLIPPED = re.compile(r"(?i)^\W*(?:on it|checking(?: now| on it)?|looking(?: now| into it)?|got it|ok(?:ay)?"
                       r"|will do|sure|starting(?: task| now)?)\W*$")
@@ -215,16 +209,6 @@ def held_line(after: Any) -> str:
     return f"I'll start that as soon as the {name} wraps up."
 
 
-def pick_ack(asked: str = "", avoid: str | None = None) -> str:
-    """A natural acknowledgement chosen by the ask (stable for one ask), never *avoid* (the last line)."""
-    i = sum(map(ord, asked or "")) % len(ACKS)
-    for k in range(len(ACKS)):
-        line = ACKS[(i + k) % len(ACKS)]
-        if line != avoid:
-            return line
-    return ACKS[0]
-
-
 def clipped(reply: str | None) -> bool:
     """True for a reply that is only a stock word or two ("On it.", "Checking.")."""
     return bool(_CLIPPED.match(reply or ""))
@@ -241,14 +225,12 @@ def _ack_words(text: str) -> set[str]:
 
 
 def parrots(sentence: str, asked: str) -> bool:
-    """True when *sentence* reads the ask back: five words or more sharing three of the ask's words and
-    three quarters of them. Naming the topic ("pulling up dinner spots near you") is warm, not a
-    read-back; repeating every detail of the ask is."""
-    if len(sentence.split()) < 5:
+    """Filter detailed read-backs, not short commitments that share the user's nouns."""
+    if len(sentence.split()) < 7:
         return False
     ask = _ack_words(asked)
     shared = len(_ack_words(sentence) & ask)
-    return shared >= 3 and shared * 4 >= len(ask) * 3
+    return shared >= 4 and shared * 4 >= len(ask) * 3
 
 
 # The app's own mechanics are never said to the user: the coordinator is told it can't see an
@@ -256,7 +238,7 @@ def parrots(sentence: str, asked: str) -> bool:
 # or file you attached. Start a job so one can look at it"). The job is already starting.
 _MECHANICS = re.compile(r"(?i)\b(?:can'?t|cannot|can not|unable to|don'?t)\s+(?:see|view|open|watch)\b.*"
                         r"\b(?:picture|photo|image|file|video|clip|attach)"
-                        r"|\bstart(?:ing)? (?:a|the) job\b|\b(?:start_job|follow_up|a job (?:can|will) look)\b")
+                        r"|\bstart(?:ing)? (?:a|the) job\b|\b(?:start_job|message_job|follow_up|a job (?:can|will) look)\b")
 
 
 def acknowledgement(reply: str, asked: str, start: bool = True) -> str:
@@ -265,13 +247,13 @@ def acknowledgement(reply: str, asked: str, start: bool = True) -> str:
     sentences = [s for s in re.split(r"(?<=[.!?])\s+", (reply or "").strip()) if s]
     if not sentences:
         return reply
-    kept = [s for s in sentences if not parrots(s, asked) and not _MECHANICS.search(s)]
+    kept = [s for s in sentences if not parrots(s, asked) and not _unsafe_ack(s)]
     if start and kept and kept[0] == sentences[0] and clipped(kept[0]):
-        kept[0] = pick_ack(asked)
+        kept[0] = ACK
     elif len(kept) == len(sentences):
         return reply
     elif not kept or kept[0] != sentences[0]:
-        kept.insert(0, pick_ack(asked))
+        kept.insert(0, ACK)
     return " ".join(kept)
 
 
@@ -292,7 +274,7 @@ def _subject_words(text: str) -> set[str]:
 
 
 # A sentence states a fact only with a verb of being, having or ability (or an "only"/"no" verdict);
-# "Looking for a dentist.", "Hunting for a rain jacket in budget." and "Also on it: a bike shop." name
+# "Looking for a dentist." and "Hunting for a rain jacket in budget." name
 # the work and state nothing.
 _STATES = re.compile(
     r"(?i)\b(?:is|are|was|were|isn'?t|aren'?t|wasn'?t|weren'?t|it'?s|that'?s|there'?s|they'?re|has|have|hasn'?t|"
@@ -304,8 +286,13 @@ _WORK_LEAD = re.compile(r"(?i)^\W*(?:(?:also|and|ok(?:ay)?|sure|so|now)\W+)*[a-z
 def guesses_about(sentence: str, request: str) -> bool:
     """*sentence* states something about the job's own subject (shares its words) instead of only
     saying the work is happening or asking something back."""
+    if _unsafe_ack(sentence):
+        return True
     if (not sentence or sentence.rstrip().endswith("?") or _ackish(sentence) or _PROMISE.match(sentence)
             or _WORK_LEAD.match(sentence) or not _STATES.search(sentence)):
+        return False
+    # “Window seats only” repeats a constraint, not a verdict about availability.
+    if re.fullmatch(r"(?i)(?:[a-z-]+ ){1,3}only[.!]?", sentence) and sentence.lower().rstrip(".!") in request.lower():
         return False
     topic = _subject_words(request)
     said = _subject_words(sentence)
@@ -315,7 +302,7 @@ def guesses_about(sentence: str, request: str) -> bool:
     return len(shared) >= 2 or (len(shared) == 1 and (len(topic) <= 2 or len(said) <= 3))
 
 
-def defer_to_job(reply: str, request: str, avoid: str | None = None) -> tuple[str, bool]:
+def defer_to_job(reply: str, request: str) -> tuple[str, bool]:
     """A job's reply with every guess about the job's own subject taken out (SPK-563). Returns the
     reply and whether anything went; a reply left with nothing is a natural acknowledgement."""
     sentences = _sentences(reply)
@@ -323,7 +310,7 @@ def defer_to_job(reply: str, request: str, avoid: str | None = None) -> tuple[st
     if len(kept) == len(sentences):
         return reply, False
     if not any(_ackish(x) or _PROMISE.match(x) for x in kept):
-        kept.insert(0, pick_ack(request, avoid=avoid))
+        kept.insert(0, ACK)
     return " ".join(kept), True
 
 
@@ -417,19 +404,42 @@ def ack_tag(raw: Any) -> tuple[str | None, str]:
     return (m.group(1).upper(), text[m.end():]) if m else (None, text)
 
 
+_PREMATURE = re.compile(
+    r"(?i)\b(?:i(?:['’]ve| have)?|we(?:['’]ve| have)?)\s+(?:just\s+)?(?:found|sent|booked|submitted|paid|ordered|confirmed|finished|cancelled|canceled)\b"
+    r"|^\W*(?:done|sent|booked|submitted|paid|ordered|confirmed|submitting|sending|booking|paying|placing the order)\b"
+    r"|\b(?:is|was|has been|it['’]s)\s+(?:sent|booked|submitted|paid|confirmed|done)\b")
+
+
+def _unsafe_ack(text: str) -> bool:
+    return bool(_MECHANICS.search(text) or _PREMATURE.search(text) or
+                re.match(r"(?i)^ooh,? good (?:one|question)\b", text))
+
+
+def change_ack(text: str) -> str:
+    """Reuse the card's constraint, but don't echo arbitrary input into an assistant message."""
+    from .steer_match import change_words
+    change = change_words(text)
+    if re.fullmatch(r"(?i)(?:mon|tues|wednes|thurs|fri|satur|sun)day", change):
+        return change.capitalize() + " instead."
+    if not _unsafe_ack(change) and re.fullmatch(
+            r"(?i)(?:(?:[a-z-]+ ){1,3}(?:only|instead)|(?:under|over|below|above) \$?\d+(?:\.\d+)?|cheaper|shorter|longer|earlier|later)", change):
+        return change[0].upper() + change[1:] + "."
+    return "I'll factor that in."
+
+
 def clean_ack(raw: Any, asked: str) -> str | None:
     """A model-written acknowledgement, checked: one short sentence, no read-back, no SKIP, no kind
     tag. None when it isn't usable (the fallback is used)."""
     if not isinstance(raw, str):
         return None
-    kind, text = ack_tag(raw)
+    _, text = ack_tag(raw)
     text = text.strip(" \"'\u201c\u201d")
     if not text or text.upper().startswith("SKIP") or stock_only(text):
         return None
     text = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
-    if len(text) > 140 or len(text.split()) < 2 or parrots(text, asked) or _MECHANICS.search(text):
+    if len(text) > 140 or len(text.split()) < 2 or parrots(text, asked):
         return None
-    if kind != "CHAT" and guesses_about(text, asked):
+    if guesses_about(text, asked):
         return None  # the first line on a lookup is never its answer (SPK-563)
     if not re.search(r"[.!?]$", text):
         text += "."
@@ -442,7 +452,7 @@ def _sentences(text: str) -> list[str]:
 
 def _ackish(sentence: str) -> bool:
     """A sentence that only says work is about to happen ("Let me check.", "Pulling it up now.")."""
-    return clipped(sentence) or sentence in ACKS or (claims_work(sentence) and len(sentence.split()) <= 16)
+    return clipped(sentence) or sentence == ACK or (claims_work(sentence) and len(sentence.split()) <= 16)
 
 
 def after_ack(reply: str, action: str, ack: str) -> str:
@@ -472,19 +482,11 @@ def after_ack(reply: str, action: str, ack: str) -> str:
 # conversation) get no line in front of an answer that comes within CHAT_SHARE of the deadline.
 ACK_HISTORY = 6
 ACK_LINE_CHARS = 220
-_ACK_PROMPT = """You are {name}, the user's assistant on the Home screen of the Speakeasy app. A slower \
-step is writing the real answer to the user's newest message; you write the ONE short line that shows \
-up first, so they know you heard them. Respond to what they just said in the context of the \
-conversation (and the card they're replying to, if any), the way a person would: after a packing list, \
-"a checked bag works" -> "Good, a checked bag means the boots can come."; "send it" on an opt-out card \
--> "Submitting the opt-out now."; "find a rain jacket under $100" -> "Looking for a rain jacket in \
-budget." At most 14 words. Don't answer the question, don't promise results or a time, don't read \
-their message back, no emoji, no "Great question", never "let me look into that". Start your reply \
-with JOB if the message asks you to look something up or do something, or CHAT if it's conversation \
-you'd answer straight from what's been said (small talk, a remark, a feeling, an opinion, a quick \
-question about what you just discussed); for CHAT the line is a brief natural beat of two to eight \
-words that reacts without answering ("Ha, layovers really are the worst.", "Ooh, good question."). \
-Format: JOB: <line> or CHAT: <line>"""
+_ACK_PROMPT = """You are {name}, the user's assistant. Write one short first line for their newest message in context.
+JOB: name the work or the changed constraint, not the whole request. Examples: “I'll compare the airports.” “Friday instead.”
+CHAT: for conversation or a question answerable here, respond only if you have something useful to add; otherwise CHAT: SKIP.
+Don't answer the question, invent a result, imply an action went through, promise a time, or use filler or stock praise.
+At most 14 words. Format: JOB: <line> or CHAT: <line>"""
 
 
 class _Turn:
@@ -585,12 +587,8 @@ you mentioned" from the conversation). Keep the names the user used for apps, pr
 nicknames included ("a.k.a. Lantern Home"), and never add a product or project name they didn't say and \
 the conversation doesn't establish: when you can't tell which one they mean ("the iOS app we made"), keep \
 their words and let the job find out. "reply" is one short, natural sentence that shows you heard \
-what they asked, the way a person would say it: "Let me take a look at where the release is at.", "Ooh, \
-good one. Pulling up dinner spots near you.", "Hm, I'll dig into why that test keeps failing." Vary \
-it; never a bare "On it." or "Checking.", never the same line as your last reply, and don't open every \
-reply the same way ("Sure, ..." every time reads canned). Name the topic in \
-a few words but never read the whole ask back with all its details ("Finding a waterproof rain jacket \
-under $100 in your size" is wrong: the user just said that). Never "Starting task".
+what they asked. Name the topic ("I'll compare the airports."), never a bare "On it." or "Checking." \
+Don't repeat every detail or claim a result before it arrives. Never "Starting task".
 - message_job when the message changes, corrects, answers or adds to an existing job, or asks it to do \
 more with its result ("make it shorter", "actually Friday", "also check the price"). "job" is its id. A \
 clarification about a job that is still running ("make it nonstop only") goes into that job with \
@@ -645,10 +643,8 @@ def us_units_first(text: str) -> str:
         return f"{qual}{m.group('u').strip()} ({m.group('m').strip()})"
     return _METRIC_FIRST.sub(swap, text or "")
 
-_REPLY = {"type": "string", "description": "One short, natural sentence that shows you heard them (\"Got it, "
-          "I'll make it shorter.\"), never a bare \"On it.\" and never the ask read back in full."}
-_START_REPLY = {"type": "string", "description": "One short, warm, natural sentence that names the topic (\"Let me "
-                "take a look at where the release is at.\"), never a bare \"On it.\" and never the whole ask read "
+_REPLY = {"type": "string", "description": "Acknowledge the change itself (Friday instead.), not the routing or an outcome."}
+_START_REPLY = {"type": "string", "description": "Name the work in one natural sentence, never the whole ask read "
                 "back, plus the answer to any other part of the message you can answer yourself. Never an answer "
                 "or a guess about what this job will look up: the job answers that."}
 _JOB = {"type": "string", "description": "The job's id from the list (j1, j2, ...)."}
@@ -698,15 +694,13 @@ def finish_line(status: str | None, result: Any = None, summary: Any = None, *, 
     """SPK-407: what Home's thread says when a job it started settles, from the job's own result (no
     model call). A sentence or two, never the whole card: the job's spoken line, else its summary, else
     its headline; an open question asks it; a failed or interrupted job says it stopped and why.
-    None when there is nothing to say (cancelled: you stopped it). A stopped or asking job is named,
-    like its card's own line, so the words stand alone where the card isn't shown beside them."""
+    None when there is nothing to say (cancelled: you stopped it). Ask open questions directly."""
     from .home_words import short_title
     name = " ".join(str(title or "").split())
     name = (short_title(name) or name) if name else ""
     if status == "completed":
         if isinstance(asking, str) and asking.strip():
-            lead = f"{name} has a question before it goes on" if name else "One question before it goes on"
-            return _clip(f"{lead}: {' '.join(asking.split())}", DONE_CHARS)
+            return _clip(" ".join(asking.split()), DONE_CHARS)
         result = result if isinstance(result, dict) else {}
         if not has_card(result):
             # SPK-648: no card, no panel: the whole answer on Home, never a two-sentence clip. The
@@ -893,7 +887,7 @@ def parse(raw: Any, aliases: dict[str, str], titles: dict[str, str] | None = Non
                 if asked and sum(w in said for w in asked) * 3 >= len(asked) * 2:
                     continue
                 if title and title.lower() not in said:
-                    lines.append(f"Also on it: {title[0].lower() + title[1:] if title[1:2].islower() else title}.")
+                    lines.append(f"I'll also check: {title}.")
         reply = " ".join(x for x in lines if x)
     return {"reply": us_units_first(reply)[:REPLY_CHARS], "action": action, "run_id": run_id, "request": request,
             "extra": [e["request"] for e in extra]}
@@ -1836,7 +1830,7 @@ class HomeChat:
             if pick and (decided["action"] != "start" or len(text.split()) <= 6):
                 return {**decided, "action": "follow_up", "run_id": pick, "extra": [],
                         "request": which["request"] or which["text"], "said": which["text"],
-                        "reply": f"Got it, passing that to {job_name(running[pick]['title']) or 'that job'}."}
+                        "reply": change_ack(which["text"])}
         if decided["action"] == "follow_up":
             if decided["run_id"] in running:
                 decided = {**decided, "said": text}
@@ -1851,8 +1845,9 @@ class HomeChat:
         if len(hits) == 1:
             logger.info("speakeasy: a Home change went into its running job instead of a new one")
             run = hits[0]
-            reply = decided["reply"] if decided["action"] == "start" and decided["reply"] else \
-                f"Got it, passing that to {job_name(running[run]['title']) or 'the running job'}."
+            reply = decided["reply"]
+            if not reply or reply == ACK or stock_only(reply) or _unsafe_ack(reply):
+                reply = change_ack(text)
             return {**decided, "action": "follow_up", "run_id": run, "said": text,
                     "request": decided.get("request") or text, "reply": reply}
         if len(hits) > 1:
@@ -2000,8 +1995,7 @@ class HomeChat:
         deeper = self._deeper(body.get("deeper"))
         if deeper is not None:
             # SPK-644 Go deeper on a quick answer: the full job for the same question, no coordinator turn.
-            last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
-            decided = {"action": "start", "run_id": None, "reply": pick_ack(deeper["question"], avoid=last),
+            decided = {"action": "start", "run_id": None, "reply": ACK,
                        "request": P_DEEPER.format(question=deeper["question"], answer=deeper["answer"])}
             model = None
         else:
@@ -2036,15 +2030,13 @@ class HomeChat:
         if decided["action"] == "quick":
             decided = self._lanes(turn, decided)
         if decided["action"] == "start" and decided["reply"]:
-            # Never the same canned line twice in a row, and never a bare "On it." (Geo: chattier Home).
-            last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
             said = decided["reply"]
-            if clipped(said) or stock_only(said) or (said == last and said in ACKS):
-                decided = {**decided, "reply": pick_ack(decided.get("request") or text, avoid=last)}
+            if clipped(said) or stock_only(said):
+                decided = {**decided, "reply": ACK}
             else:
                 # SPK-563: no guess about what the job is about to look up; it answers that.
                 topic = " ".join([decided.get("request") or text or "", *(decided.get("extra") or [])])
-                deferred, cut = defer_to_job(said, topic, avoid=last)
+                deferred, cut = defer_to_job(said, topic)
                 if cut:
                     logger.info("speakeasy: Home's job reply guessed at the job's answer; kept the acknowledgement")
                     decided = {**decided, "reply": deferred}
@@ -2283,7 +2275,7 @@ class HomeChat:
         paint search wraps up." (alone for a bare acknowledgement, else after what it said)."""
         line = held_line(after)
         said = (said or "").strip()
-        text = line if not said or said in ACKS or len(said.split()) <= 3 else f"{said} {line}"
+        text = line if not said or said == ACK or len(said.split()) <= 3 else f"{said} {line}"
         if reply_row:
             with self.store._lock, self.store._db:
                 self.store._db.execute("UPDATE home_messages SET text=? WHERE id=?", (text, reply_row))

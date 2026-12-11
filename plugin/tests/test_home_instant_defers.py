@@ -23,7 +23,7 @@ def test_the_reply_to_a_lookup_never_states_its_answer(server, service, hermes):
     assert body["action"] == "start" and body["run_id"]
     said = body["reply"]["text"]
     assert "API" not in said and "no local" not in said, said
-    assert said in HC.ACKS                                         # it acknowledges and defers
+    assert said == HC.ACK                                         # it acknowledges and defers
     call = wait_for(lambda: hermes.calls)[0]
     assert "Before this job started" not in json.dumps(call["input"])   # nothing was claimed to check
 
@@ -41,7 +41,7 @@ def test_what_else_home_said_goes_to_the_job_to_check(server, service, hermes):
 
 def test_guess_detection():
     req = "Can I run Foobar-3 locally?"
-    assert HC.defer_to_job("Unfortunately Foobar-3 is API-only.", req)[0] in HC.ACKS
+    assert HC.defer_to_job("Unfortunately Foobar-3 is API-only.", req)[0] == HC.ACK
     assert HC.defer_to_job("Foobar-3 is hosted only. Let me double-check.", req) == ("Let me double-check.", True)
     kept = "Let me check what Foobar-3 needs and what's on your machines."
     assert HC.defer_to_job(kept, req) == (kept, False)              # promising the work is fine

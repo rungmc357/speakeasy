@@ -85,8 +85,8 @@ def test_project_keys(repo):
 def test_a_second_edit_to_the_same_repo_waits_and_starts_when_the_first_finishes(server, service, hermes, repo):
     worker, first, held = _two(server, service, hermes, repo)
     wait_for(lambda: held.status == "waiting_on_task")
-    line = wait_for(lambda: [c for c in spoken(worker) if "already working on" in c])[0]
-    assert "shopfront" in line and "stop that one" in line and "anyway" in line
+    line = wait_for(lambda: [c for c in spoken(worker) if "when I finish" in c])[0]
+    assert "on shopfront." in line and "Would you rather I stop the first one or run both now?" in line
     card = wait_for(lambda: next((t for t in tasks(server) if t.get("waiting")), None))
     assert card["status"] == "waiting_on_task" and card["short_status"] == "Waiting for another task"
     assert card["waiting"]["project"] == "shopfront"

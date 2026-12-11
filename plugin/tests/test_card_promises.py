@@ -51,7 +51,7 @@ def test_a_wait_has_a_reason_and_an_estimate():
     note = P.follow_up_queued_note("the garden plan", "Measuring the beds", 70)
     assert note.startswith("Lined up, not read yet:")
     assert "in the middle of a step (measuring the beds)" in note and "likely in about a minute" in note
-    assert "Never answer with a one-word status" in note and "Queued" not in note
+    assert "pending, not applied" in note and "Queued" not in note
     unknown = P.follow_up_queued_note("the garden plan")
     assert "isn't known yet, so don't guess a time" in unknown
     assert [P.wait_estimate(s) for s in (5, 30, 70, 150, 300, 2000)] == [
@@ -71,7 +71,7 @@ def test_a_status_answer_carries_the_card_and_the_wait():
 
 def test_show_me_with_no_picture_yet_says_what_it_is_on_and_when():
     line = P.show_me_requested("Drawing the garden plan", 40)
-    assert line.startswith("There's no picture yet; it's still drawing the garden plan.")
+    assert line.startswith("Drawing the garden plan. I've asked for a screenshot.")
     assert line.endswith("likely in about 30 seconds.") and "here it is" not in line.lower()
     assert P.show_me_requested() == P.SHOW_ME_REQUESTED
 
@@ -126,11 +126,11 @@ def test_a_task_lined_up_behind_another_says_who_what_and_when(service, clock):
     clock.t += 20
     why = worker.waiting_text("idem_q2", "Garden plan")
     assert why and "Queued" not in why, why
-    assert why.lower().startswith("it's lined up behind the garden plan work, which is measuring the beds")
-    assert "should start in about" in why
+    assert why.lower().startswith("i'll do that when the garden plan finishes") and "measuring the beds" in why
+    assert "likely in about" in why
     text = P.status_answer("Herb bed", "waiting_on_task", [], 30, None, queued_behind="Garden plan",
                            card_up=False, waiting=why)
-    assert "why it's waiting: it's lined up behind the garden plan work" in text.lower()
+    assert "why it's waiting: i'll do that when the garden plan finishes" in text.lower()
     assert worker.waiting_text("idem_q1", None) is None  # running, nothing of theirs unread: no wait to explain
 
 
@@ -184,5 +184,5 @@ def test_a_lined_up_follow_up_gives_a_reason_not_a_bare_queued(server, service, 
     worker.delegate("call_beds_more", "make the beds wider", task_id="call_beds")
     note = wait_for(lambda: [n for n in _notes(worker) if n.startswith("Lined up, not read yet:")])[0]
     assert "in the middle of a step (measuring the beds)" in note
-    assert "Never answer with a one-word status" in note
+    assert "pending, not applied" in note
     hermes.runs[run.run_id]["done"].set()

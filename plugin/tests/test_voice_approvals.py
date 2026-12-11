@@ -60,8 +60,8 @@ def test_the_client_never_sends_always_and_session_only_when_offered():
 
 def test_approved_is_confirmed_by_the_server_before_it_is_said(server, service, hermes):
     _, worker = _waiting(server, service, hermes)
-    question = wait_for(lambda: [c for c in spoken(worker) if "needs your OK first" in c])[0]
-    assert "Delete an old file" in question and question.endswith("Approve it?") and "once" not in question
+    question = wait_for(lambda: [c for c in spoken(worker) if "I need your OK first" in c])[0]
+    assert "Delete an old file" in question and question.endswith("Go ahead?") and "once" not in question
     assert "always" not in question.lower() and "permanent" not in question.lower()
     say(worker, "call_ok", "approved")
     wait_for(lambda: hermes.approvals)
@@ -94,8 +94,8 @@ def test_session_only_when_hermes_offered_it(server, service, hermes):
 def test_session_when_offered(server, service, hermes):
     hermes.approval_choices = ("once", "session", "always", "deny")
     session, worker = _waiting(server, service, hermes)
-    question = wait_for(lambda: [c for c in spoken(worker) if "needs your OK first" in c])[0]
-    assert question.endswith("Approve it?") and "once" not in question and "always" not in question.lower()
+    question = wait_for(lambda: [c for c in spoken(worker) if "I need your OK first" in c])[0]
+    assert question.endswith("Go ahead?") and "once" not in question and "always" not in question.lower()
     snap = http(server.base_url, "GET", f"/voice/interactions/{session['interaction_id']}", token=server.token)[1]
     assert snap["approval"]["choices"] == ["once", "session", "deny"]          # never "always", even offered
     say(worker, "call_sess", "yes for the rest of this task")

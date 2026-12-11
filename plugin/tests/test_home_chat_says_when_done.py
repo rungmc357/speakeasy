@@ -33,7 +33,7 @@ def assistant_rows(service, run_id):
 
 def finish_lines(service, run_id):
     return [r for r in assistant_rows(service, run_id) if "Riverside Beans" in r["text"] or "stopped" in r["text"]
-            or "question" in r["text"].lower()]
+            or r["text"].endswith("?")]
 
 
 def start_held(server, service, hermes, client_id="c_cafe"):
@@ -259,7 +259,7 @@ def test_a_job_that_asks_says_its_question(server, service, hermes):
         "spoken": "Two cafes fit.", "question": {"question": "Do you want outdoor seating?",
                                                  "options": [{"text": "Yes"}, {"text": "No"}]}})
     lines = wait_for(lambda: finish_lines(service, run_id))
-    assert len(lines) == 1 and lines[0]["text"].endswith("has a question before it goes on: Do you want outdoor seating?")
+    assert len(lines) == 1 and lines[0]["text"] == "Do you want outdoor seating?"
 
 
 def test_a_call_continuing_a_home_job_posts_nothing_on_home(server, service, hermes):
@@ -309,9 +309,9 @@ def test_finish_line_words():
     assert HC.finish_line("completed", {"views": card}, "The summary.") == "The summary."
     assert HC.finish_line("completed", {"headline": "Three found", "views": card}) == "Three found"
     assert HC.finish_line("completed", {}, title="Cafe search") == "Cafe search is done."
-    assert HC.finish_line("completed", {"spoken": "x"}, asking="Which day?") == "One question before it goes on: Which day?"
+    assert HC.finish_line("completed", {"spoken": "x"}, asking="Which day?") == "Which day?"
     assert (HC.finish_line("completed", {}, title="Cafe search", asking="Which day?")
-            == "Cafe search has a question before it goes on: Which day?")
+            == "Which day?")
     assert HC.finish_line("failed", {}, reason="The disk was full.") == "It stopped before finishing. The disk was full."
     assert (HC.finish_line("interrupted", {}, title="Cafe search", reason="Speakeasy restarted.")
             == "Cafe search stopped before finishing. Speakeasy restarted.")
