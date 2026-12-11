@@ -1736,7 +1736,7 @@ class HomeChat:
         music = self._music_turn(text, client_id, ids, voice, quote)
         if music is not None:
             return music
-        last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
+        last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant" and m.get("part") != PART_DONE), None)
         # ack-context: the job a follow-up is about (a quoted card, else the job the user has selected;
         # that title is read on the acknowledgement's thread, off the clock).
         focus = body.get("focus") if isinstance(body.get("focus"), str) else None
@@ -2007,7 +2007,7 @@ class HomeChat:
         deeper = self._deeper(body.get("deeper"))
         if deeper is not None:
             # SPK-644 Go deeper on a quick answer: the full job for the same question, no coordinator turn.
-            last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
+            last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant" and m.get("part") != PART_DONE), None)
             decided = {"action": "start", "run_id": None, "reply": pick_ack(deeper["question"], avoid=last),
                        "request": P_DEEPER.format(question=deeper["question"], answer=deeper["answer"])}
             model = None
@@ -2044,7 +2044,7 @@ class HomeChat:
             decided = self._lanes(turn, decided)
         if decided["action"] == "start" and decided["reply"]:
             # Never the same canned line twice in a row, and never a bare "On it." (Geo: chattier Home).
-            last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
+            last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant" and m.get("part") != PART_DONE), None)
             said = decided["reply"]
             if clipped(said) or stock_only(said) or (said == last and said in ACKS):
                 decided = {**decided, "reply": pick_ack(decided.get("request") or text, avoid=last)}

@@ -17,7 +17,9 @@ import threading
 from test_history import state  # noqa: F401
 from test_home_stream import NOON
 from test_now import NY, task
-from fakes import locked_db
+from unittest.mock import patch
+from speakeasy import store as store_mod
+from fakes import ModuleClock
 
 
 class Clock:
@@ -36,6 +38,7 @@ def rig(service, clock):
     """One clock for Home's chat and Home's cards; jobs are run rows created on that clock."""
     service.now_model.clock = clock
     service.home_chat.clock = clock
+
     service.store.set_meta("now_baseline_at", repr(clock() - 30 * 86400))   # not a first use
     jobs: list[str] = []
 
@@ -72,9 +75,9 @@ def script(service, *answers, gate=None):
 
 def finish(service, clock, key, headline):
     clock.tick(30)
-    service.store.transition(key, "completed", result={"spoken": headline, "headline": headline})
-    with locked_db(service.store) as db:
-        db.execute("UPDATE runs SET settled_at=? WHERE idem_key=?", (clock(), key))
+    # The listener now writes the answer during transition, not on the next read.
+    with patch.object(store_mod, "time", ModuleClock(store_mod.time.monotonic, wall=clock)):
+        assert service.store.transition(key, "completed", result={"spoken": headline, "headline": headline})
     return clock()
 
 
@@ -199,18 +202,19 @@ def test_h3_two_messages_in_flight(service):
 
 # -- no extra line when nothing came after the job -------------------------------------------------
 
-def test_a_job_that_finishes_with_nothing_newer_adds_no_line(service):
+def test_a_job_that_finishes_with_nothing_newer_posts_one_answer(service):
     clock = Clock(NOON)
     jobs, _ = rig(service, clock)
     script(service, {"reply": "Looking for a quiet cafe.", "action": "start", "request": "Find a quiet cafe"})
     first = service.home_chat.message({"text": "find me a quiet cafe near the river", "client_id": "c_a"})
     finish(service, clock, jobs[0], "Riverside Roasters opens at 7.")
     ent = entries(service)
-    assert not [e for e in ent if e["id"].startswith("d:")]
-    assert ent[-1]["id"] == f"c:{first['run_id']}"          # its card is already the newest thing
+    assert [e["id"] for e in ent if e.get("answer")] == [f"d:{first['run_id']}"]
+    assert ent[-2]["id"] == f"c:{first['run_id']}"
+    assert ent[-1]["text"] == "Riverside Roasters opens at 7."
 
 
-def test_a_message_sent_after_the_job_finished_adds_no_line(service):
+def test_a_message_sent_after_the_job_finished_does_not_repeat_the_answer(service):
     clock = Clock(NOON)
     jobs, _ = rig(service, clock)
     script(service, {"reply": "Looking for a quiet cafe.", "action": "start", "request": "Find a quiet cafe"},
@@ -220,7 +224,8 @@ def test_a_message_sent_after_the_job_finished_adds_no_line(service):
     clock.tick(5)
     service.home_chat.message({"text": "nice", "client_id": "c_b"})
     ent = entries(service)
-    assert not [e for e in ent if e["id"].startswith("d:")]   # you saw the answer before you wrote
+    assert [e["text"] for e in ent if e.get("answer")] == ["Riverside Roasters opens at 7."]
+    assert [e.get("text") for e in ent[-3:]] == ["Riverside Roasters opens at 7.", "nice", "Thanks!"]
 
 
 def test_a_running_job_gets_no_line_and_its_card_never_moves(service):
