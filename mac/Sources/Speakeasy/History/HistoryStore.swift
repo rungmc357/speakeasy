@@ -227,6 +227,11 @@ final class HistoryStore: ObservableObject {
         if feed == nil, let live = backend as? LiveHistoryBackend {
             let api = live.api
             feed = HistoryLiveFeed(api: { api }) { [weak self] event, sid in self?.liveChange(event, sessionID: sid) }
+            feed?.onEvent = { name, payload in
+                if name == "now" || name == "reset" {
+                    MacNowModel.shared.changed(revision: payload["rev"] as? Int)
+                }
+            }
         }
         feed?.start()
         if clockTimer == nil {

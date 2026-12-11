@@ -185,8 +185,9 @@ final class MacHomeComposerModel: ObservableObject {
         let clientID = (lastSentText == clean ? sendID : nil) ?? UUID().uuidString
         sendID = clientID; lastSentText = clean
         let attachments = picks.compactMap(\.serverID)
-        let title = String((clean.isEmpty ? "Review attached media" : clean).prefix(80))
+        let title = clean.isEmpty ? "Review attached media" : String(clean.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(80))
         if !clipHeld { notice = nil }   // SPK-670: a kept voice message stays offered
+        if homeChat && !demo { now.echo.begin(id: clientID, text: clean.isEmpty ? title : clean) }
         draft = ""
         sentCount += 1
         if homeChat && !demo {
@@ -215,19 +216,23 @@ final class MacHomeComposerModel: ObservableObject {
 
     // MARK: Voice message (stop = sent)
 
-    /// Home's chat: the words show at once as your bubble; the coordinator's reply (and the card of
-    /// any job it started) arrives with the next Home refresh.
+    /// Admission returns the first words. The next snapshot reconciles them and adds job cards.
     private func sendToChat(_ clean: String, attachments: [String], clientID: String) {
         sending = true
+        let target = api()
         Task { [weak self] in
             guard let self else { return }
             defer { self.sending = false }
             do {
-                guard let api = self.api() else { throw URLError(.notConnectedToInternet) }
-                _ = try await api.homeMessage(text: clean, attachments: attachments, clientID: clientID)
+                guard let api = target else { throw URLError(.notConnectedToInternet) }
+                let response = try await api.homeMessage(text: clean, attachments: attachments, clientID: clientID)
+                guard self.api() === api else { self.now.echo.remove(id: clientID); return }
+                self.now.echo.admit(id: clientID, response: response, snapshot: self.now.home?.stream)
                 self.picks.removeAll(); self.sendID = nil
-                await self.now.refresh()
+                self.now.changed(revision: nil)
             } catch {
+                self.now.echo.remove(id: clientID)
+                guard self.api() === target else { return }
                 if self.draft.isEmpty { self.draft = clean }
                 self.notice = HistoryStore.message(error)
             }

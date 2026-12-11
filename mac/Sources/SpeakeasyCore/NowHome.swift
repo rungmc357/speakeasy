@@ -744,7 +744,7 @@ public struct NowStream: Equatable, Sendable {
 /// `POST /voice/home/message`'s reply: your message, the coordinator's reply (none when it only
 /// started a job and had nothing to add), what it did and the job it started or followed up.
 public struct HomeChatReply: Equatable, Sendable {
-    public enum Action: String, Sendable { case none, start, followUp = "follow_up", cancel, failed }
+    public enum Action: String, Sendable { case none, pending, start, followUp = "follow_up", cancel, failed }
     public var message: NowStream.Entry?
     public var reply: NowStream.Entry?
     public var action: Action

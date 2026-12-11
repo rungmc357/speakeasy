@@ -21,6 +21,25 @@ final class MacNowModel: ObservableObject {
     /// The menu bar's dot: a question is waiting.
     var onQuestions: (Int) -> Void = { _ in }
     private var loop: Task<Void, Never>?
+    @Published var echo = HomeEcho()
+    var displayedStream: NowStream? { echo.display(over: home?.stream) }
+    private var eventRefresh: Task<Void, Never>?
+    private var refreshAgain = false
+    private var generation = 0
+
+    func changed(revision: Int?) {
+        guard demo == nil, revision == nil || revision != home?.rev else { return }
+        if eventRefresh != nil { refreshAgain = true; return }
+        eventRefresh = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.refreshAgain = false
+                await self.refresh()
+                guard !Task.isCancelled else { return }
+            } while self.refreshAgain
+            self.eventRefresh = nil
+        }
+    }
 
     var visible: [NowItem] { pendingItems + (home?.items ?? []).filter { !hidden.contains($0.id) } }
 
@@ -84,18 +103,27 @@ final class MacNowModel: ObservableObject {
         }
     }
 
-    func stop() { loop?.cancel(); loop = nil }
+    func stop() {
+        loop?.cancel(); loop = nil
+        eventRefresh?.cancel(); eventRefresh = nil
+        generation += 1
+        echo = HomeEcho()
+    }
 
     func refresh() async {
         if let demo { home = demo; return }
         guard let api = api() else { return }
+        generation += 1
+        let request = generation
         do {
             let fresh = try await api.now()
+            guard !Task.isCancelled, request == generation, self.api() === api else { return }
+            echo.reconcile(fresh.stream)
             home = fresh; failed = false; hidden = []
             prunePending()
             onQuestions(fresh.counts.needsYou)
         } catch {
-            failed = true
+            if request == generation && !Task.isCancelled { failed = true }
         }
     }
 
@@ -255,7 +283,9 @@ struct MacNowColumn: View {
                 VStack(alignment: .leading, spacing: 10) {
                     // No counting header (build 69): only "can't reach", or (SPK-198) a small, quiet
                     // "All caught up." with a few things to try that fill the composer.
-                    if now.failed && now.home == nil {
+                    if now.displayedStream?.hasMessages == true {
+                        EmptyView()
+                    } else if now.failed && now.home == nil {
                         Text("Can't reach Hermes right now.").font(.title3.weight(.semibold)).padding(.bottom, 4)
                     } else if now.home == nil && now.pending.isEmpty {
                         // SPK-654: nothing heard yet: the iPhone's quiet line, never "All caught up".
@@ -266,7 +296,7 @@ struct MacNowColumn: View {
                     if let summary = now.home?.callSummary {
                         callSummary(summary)
                     }
-                    if let stream = now.home?.stream {
+                    if let stream = now.displayedStream {
                         let stack = now.stackItems
                         MacNowThread(stream: stream, now: now, store: store,
                                      onJump: { id in scroll(proxy, to: id, anchor: .center) },
@@ -303,7 +333,7 @@ struct MacNowColumn: View {
             .background(GeometryReader { g in
                 Color.clear.preference(key: NowViewportHeightKey.self, value: g.size.height)
             })
-            .defaultScrollAnchor(now.home?.stream != nil ? .bottom : .top)
+            .defaultScrollAnchor(now.displayedStream != nil ? .bottom : .top)
             .onChange(of: focusID) { _, id in
                 if let id { scroll(proxy, to: id, anchor: .center) }
             }
@@ -316,7 +346,7 @@ struct MacNowColumn: View {
             }
             .onChange(of: composer.sentCount) { _, _ in
                 // A send always brings the newest message (and then its reply) into view.
-                guard now.home?.stream != nil, follow.sent() == .scrollToEnd else { return }
+                guard now.displayedStream != nil, follow.sent() == .scrollToEnd else { return }
                 scroll(proxy, to: Self.endID, anchor: .bottom)
             }
             }

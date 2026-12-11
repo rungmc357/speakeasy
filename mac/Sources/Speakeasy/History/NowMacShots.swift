@@ -113,6 +113,16 @@ enum NowMacShots {
                     await now.refresh()
                     try await shot(HistoryRootView(store: store, voice: idleVoice),
                                    size: NSSize(width: 1400, height: 700), path: "\(dir)/home-empty-\(appearance).png")
+                    let words = "Compare these samples:\n    Indigo\n    Teal"
+                    now.echo.begin(id: "sample", text: words)
+                    try await shot(MacNowColumn(now: now, store: homeOnly, voice: idleVoice),
+                                   size: NSSize(width: 520, height: 560), path: "\(dir)/home-local-\(appearance).png")
+                    now.echo.admit(id: "sample", response: HomeChatReply(
+                        message: .init(id: "m:sample", kind: .message, at: Date(), text: words, role: .user, clientID: "sample"),
+                        reply: .init(id: "m:answer", kind: .message, at: Date(), text: "Indigo is blue-violet. Teal is blue-green.", role: .assistant)), snapshot: nil)
+                    try await shot(MacNowColumn(now: now, store: homeOnly, voice: idleVoice),
+                                   size: NSSize(width: 520, height: 560), path: "\(dir)/home-admitted-\(appearance).png")
+                    now.echo = HomeEcho()
                     composer.fill(HomeSuggestions.today()[0])
                     try await shot(HistoryRootView(store: store, voice: idleVoice),
                                    size: NSSize(width: 760, height: 640), path: "\(dir)/home-typing-\(appearance).png")
