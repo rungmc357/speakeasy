@@ -1821,7 +1821,6 @@ class VoiceService(SecureInputMixin):
         with source.lock:
             if source.successor is not None:
                 raise ServiceError(409, "call was already resumed")
-            source.successor = interaction
             source.paused = False
             source.pause_reason = None
             # A held drop (call_drop) resumed by the app: the same call goes on in a new voice session.
@@ -1829,13 +1828,16 @@ class VoiceService(SecureInputMixin):
             # A Standby wake (SPK-729) reconnects through the same hold but isn't a drop: it never
             # uses up one of the call's automatic reconnects.
             woke, source.wake_held = source.wake_held, False
-            wake_say = list(source.wake_lines) if woke else []
+            interaction.wake_say = source.wake_say
+            interaction.wake_say.extend(source.wake_lines)
+            source.wake_lines.clear()
             dropped_at, drop_count = source.dropped_at, source.drop_count
-            runs = dict(source.runs)
+            interaction.runs.update(source.runs)
+            interaction.latest_delegation_id = source.latest_delegation_id
+            source.successor = interaction
             # Listening mode's room text moves to the resumed call; the paused one no longer holds it.
             room, source.room = source.room, ""
             room_nudged = source.room_nudged
-        interaction.runs.update(runs)
         with source.lock:
             interaction.carried_keys |= source.carried_keys
         interaction.room = room
@@ -1843,9 +1845,7 @@ class VoiceService(SecureInputMixin):
         interaction.history = history
         interaction.resumed_from = source.interaction_id
         interaction.revision = source.revision
-        interaction.latest_delegation_id = source.latest_delegation_id
         interaction.drop_count = drop_count + (1 if drop_held and not woke else 0)
-        interaction.wake_say = wake_say  # said as soon as the new voice session starts (SPK-729)
         if drop_held and woke:
             logger.info("speakeasy: call.standby_wake id=%s resumed=true gap_ms=%d as=%s", source.interaction_id,
                         int((time.time() - (dropped_at or time.time())) * 1000), interaction.interaction_id)

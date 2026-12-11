@@ -242,8 +242,8 @@ def wake_block(lines: list[str], names: Names) -> str:
     said = "\n".join(f"- {notice_text(line, 600)}" for line in lines[-4:] if notice_text(line, 600))
     return ("# Back from standby\n"
             f"The call went quiet, so the voice was put on standby. You were reopened only because there is "
-            f"something {names.user} should hear now. Speak first, right away, without greeting them or "
-            "saying you were away. Say this, briefly and in your own words:\n" + said)
+            f"something {names.user} should hear. Context only; do not speak from this note. "
+            "Wait for the incoming commentary and say it once, without a greeting:\n" + said)
 
 
 def resume_block(tasks: list[dict[str, Any]], names: Names) -> str:
@@ -900,6 +900,14 @@ def build_task_prompt(names: Names, revision: int, context: str, focus: str | No
              if delivery_label else "your final answer is still shown in the Speakeasy app")
     heard = task_room_block(names, room) if room.strip() else ""
     so_far = call_so_far_block(others or [])
+    # Plain answers do not need the rich-card catalog. Keep it for ambiguous work and media.
+    ask = (focus or context).strip().split("\n")[-1]
+    plain = (not shared and not skill and not room and not on_screen and
+             re.fullmatch(r"(?:[\w .'-]+: )?(?:what (?:is|are|time|day)|why (?:is|does)|how (?:do|does|many|much)|"
+                          r"explain|define|translate|calculate|summarize) [^;\n]{1,240}", ask, re.I) and
+             not re.search(r"\b(?:and|show|make|draw|create|send|book|compare|list|find|status|weather|price|"
+                           r"chart|graph|map|card|image|photo|file|document|report|draft|table|itinerary|dashboard|"
+                           r"options|best|nearby|flight|hotel|restaurant|portfolio|schedule|calendar)\b", ask, re.I))
     return (
         render("You are {assistant_name}, handling one task {user_name} "
                + ("sent you as a message in the Speakeasy app, with no call. " if typed else
@@ -914,7 +922,8 @@ def build_task_prompt(names: Names, revision: int, context: str, focus: str | No
         "another board or session. "
         + truthfulness(names) + " "
         "Do not auto-approve consequential actions. Return concise verified facts and status suitable for speech. "
-        + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE + PRODUCT_CARDS_RULE + VIEWS_RULE + CARD_PICK_RULE + ARTIFACTS_RULE + CONFIRM_RULE + render(VISUAL_RESULTS_RULE, names) + render(QUESTION_RULE, names)
+        + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE + PRODUCT_CARDS_RULE + VIEWS_RULE + CARD_PICK_RULE
+        + ("" if plain else ARTIFACTS_RULE) + CONFIRM_RULE + render(VISUAL_RESULTS_RULE, names) + render(QUESTION_RULE, names)
         + render(EMAIL_DRAFT_RULE, names)
         + (render("Your task: ", names) + f"{focus} " + render(
             "Other parts of what {user_name} said run as separate tasks; do not do them, and do not "

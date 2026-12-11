@@ -164,6 +164,38 @@ _SMALL_TALK = re.compile(
     r"see you|cheers|👍|🙏)\W*$")
 
 
+def local_answer(text: str, now: float) -> str | None:
+    """Only complete, context-free questions. Never interpret arbitrary input as code."""
+    from decimal import Decimal, Inexact, localcontext
+    q = text.lower().strip().rstrip("? ").replace("’", "'")
+    if q in {"what time is it", "what's the time", "what is the time", "current time"}:
+        return time.strftime("%-I:%M %p %Z", time.localtime(now))
+    if q in {"what day is it", "what's today's date", "what is today's date", "what is the date", "today's date"}:
+        return time.strftime("%A, %B %-d, %Y", time.localtime(now))
+    number = r"(-?\d{1,14}(?:\.\d{1,10})?)"
+    match = re.fullmatch(r"(?:(?:what is|what's|calculate) )?" + number +
+                         r"\s*([+*/×÷-]|plus|minus|times|divided by)\s*" + number, q)
+    if not match:
+        return None
+    left, op, right = match.groups()
+    a, b = Decimal(left), Decimal(right)
+    with localcontext() as ctx:
+        ctx.prec = 50
+        if op in ("/", "÷", "divided by"):
+            if not b:
+                return "Division by zero is undefined."
+            value = a / b
+            if ctx.flags[Inexact]:
+                return f"≈ {value:.12g}"
+        elif op in ("*", "×", "times"):
+            value = a * b
+        elif op in ("-", "minus"):
+            value = a - b
+        else:
+            value = a + b
+        return format(value.normalize(), "f")
+
+
 def small_talk(text: str) -> bool:
     return bool(_SMALL_TALK.match(text or ""))
 
@@ -568,6 +600,8 @@ When you answer about a job's status or result, lead with the useful thing, then
 (what's next, what it means): "The release is on your phone. The design cleanup is next and should land \
 tonight."
 
+Answer ordinary explanations, definitions, translations and stable general knowledge yourself, without \
+starting a job. A question mark alone never means work. Respect the user's own instructions. \
 Use a tool instead when the message needs doing or live or personal information: searching, booking, \
 buying, files, code, email, calendar, messages, the user's machines or accounts, or anything about the \
 user you don't already know.
@@ -1735,7 +1769,9 @@ class HomeChat:
         focus = body.get("focus") if isinstance(body.get("focus"), str) else None
         ack_box: dict[str, Any] = {"job": quote.get("text") if quote and quote.get("role") == "card" else None}
         ack_ready = threading.Event()
-        if (text or ids) and self.deadline_s > 0:
+        local = (local_answer(text, self.clock()) if not (ids or quote or focus or job_text or
+                 body.get("deeper") or body.get("reply_to") or self._which) else None)
+        if local is None and (text or ids) and self.deadline_s > 0:
             # The acknowledgement is written while the coordinator decides, so it is ready by the
             # deadline when the decision isn't (one short call, no tools). It starts before anything
             # else on this turn: it is the race against the clock.
@@ -1765,9 +1801,9 @@ class HomeChat:
 
         def work() -> None:
             try:
-                jobs_aliases = self.jobs()   # F5: read on the turn's thread, not before the reply clock
+                jobs_aliases = self.jobs() if local is None else ("", {})
                 turn.result = self._rest(turn, text, client_id, ids, body, device_id, voice, job_text,
-                                         history, jobs_aliases, files, quote)
+                                         history, jobs_aliases, files, quote, local)
             except BaseException as exc:  # noqa: BLE001 - re-raised to the request when it still waits
                 turn.error = exc
                 if turn.ack is not None or turn.detached:
@@ -1989,7 +2025,8 @@ class HomeChat:
 
     def _rest(self, turn: _Turn, text: str, client_id: str | None, ids: list[str], body: dict[str, Any],
               device_id: str | None, voice: dict | None, job_text: str | None, history: list[dict[str, Any]],
-              jobs_aliases: tuple[str, dict[str, str]], files: list[dict], quote: dict | None) -> dict[str, Any]:
+              jobs_aliases: tuple[str, dict[str, str]], files: list[dict], quote: dict | None,
+              local: str | None = None) -> dict[str, Any]:
         jobs, aliases = jobs_aliases
         user_id = turn.user_id
         focus = body.get("focus") if isinstance(body.get("focus"), str) else None
@@ -2004,9 +2041,11 @@ class HomeChat:
             decided = {"action": "start", "run_id": None, "reply": pick_ack(deeper["question"], avoid=last),
                        "request": P_DEEPER.format(question=deeper["question"], answer=deeper["answer"])}
             model = None
+        elif local is not None:
+            decided, model = {"action": "none", "reply": local, "request": None, "run_id": None}, None
         else:
             decided, model = self._decide(context_text, history, (jobs, aliases), len(ids), focus=focus)
-        if decided is not None and deeper is None:
+        if decided is not None and deeper is None and local is None:
             self._noted_decide(time.monotonic() - turn.decide_started)
         if decided is not None and decided["action"] == "none" and claims_work(decided["reply"]):
             # "Looking for a rain jacket." with no tool call starts nothing (seen live on a fast model):
@@ -2031,7 +2070,7 @@ class HomeChat:
             model = None
         if ids and decided["action"] in {"none", "cancel", "quick"}:
             decided = {**decided, "action": "start", "run_id": None}  # pictures always reach a job
-        if deeper is None and not ids and not (quote and quote.get("run_id")):
+        if local is None and deeper is None and not ids and not (quote and quote.get("run_id")):
             decided = self._steer_check(text, decided, history)
         if decided["action"] == "quick":
             decided = self._lanes(turn, decided)

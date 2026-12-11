@@ -177,7 +177,11 @@ class GrokRelayWorker(SidebandWorker):
         self.handoffs: set[str] = set()
         self.last_handoff_ms = 0
         self.spoken_responses: deque[str] = deque(maxlen=32)  # replies that already said something
-        self.skip_transcripts = 0
+        self.input_item = None
+        self.retired_inputs = deque(maxlen=128)
+        self.pending_tools = {}
+        self.speaking = False
+        self.cancel_unidentified = False
         self.stats: dict[str, Any] = {"mic_chunks": 0, "audio_out_chunks": 0, "connect_ms": None,
                                       "first_audio_ms": None}
 
@@ -233,23 +237,25 @@ class GrokRelayWorker(SidebandWorker):
             item = {"type": "conversation.item.create", "item": {
                 "type": "force_message", "role": "assistant",
                 "content": [{"type": "output_text", "text": content}]}}
-            if self.response_active:
+            if self.response_active or self.speaking:
                 self.spoken_queue.append(item)
                 return
             self.response_active = True
-            await self._send_json(item)
+            if not await self._send_json(item):
+                self.response_active = False
         else:  # thinking: silent context, no reply
             await self._send_json({"type": "conversation.item.create", "item": {
                 "type": "message", "role": "system", "content": [{"type": "input_text", "text": content}]}})
 
     async def _respond(self) -> None:
         """Ask for a reply now, or right after the one in progress (xAI takes one at a time)."""
-        if self.response_active or self.spoken_queue:
+        if self.response_active or self.spoken_queue or self.speaking:
             self.respond_after = True
             return
         self.respond_after = False
         self.response_active = True  # until response.created/done says otherwise
-        await self._send_json({"type": "response.create"})
+        if not await self._send_json({"type": "response.create"}):
+            self.response_active = False
 
     # -- typed turns -------------------------------------------------------------------------------
     async def forward_typed(self, text: str) -> str:
@@ -391,6 +397,10 @@ class GrokRelayWorker(SidebandWorker):
                     if isinstance(event, dict):
                         await self.on_xai(event)
             finally:
+                pending = list(self.pending_tools)
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
                 self.ws = None
                 await ws.close()
         except Exception as exc:
@@ -482,35 +492,83 @@ class GrokRelayWorker(SidebandWorker):
                 await self.handle_event({"type": "session.output_transcript.delta", "delta": delta,
                                          "start_ms": now, "end_ms": now, **({"line": True} if new_line else {})})
         elif kind == "conversation.item.input_audio_transcription.completed":
+            item = event.get("item_id")
+            if item and (item in self.retired_inputs or self.input_item and item != self.input_item):
+                return
+            if item:
+                self.retired_inputs.append(item)
+            self.input_item = None
+            self.speaking = False
             await self._user_words(event.get("transcript"))
         elif kind == "input_audio_buffer.speech_started":
+            if self.input_item:
+                self.retired_inputs.append(self.input_item)
+            self.input_item = event.get("item_id")
+            self.speaking = True
+            self.respond_after = False
+            self.spoken_queue.clear()
+            for task, rid in list(self.pending_tools.items()):
+                if rid:
+                    self.dropped_responses.add(rid)
+                task.cancel()
             self.user_pending = True
-            self.user_heard.clear()
+            self.user_heard = asyncio.Event()
             self.touch()
             # Barge-in: the app drops what it hasn't played yet; the reply in progress is cancelled.
-            if self.response_active and self.response_id:
-                self.dropped_responses.add(self.response_id)
+            if self.response_active:
+                if self.response_id:
+                    self.dropped_responses.add(self.response_id)
+                else:
+                    self.cancel_unidentified = True
                 await self._send_json({"type": "response.cancel"})
             client = self.client
             if client is not None:
                 client.flush()
                 client.event({"type": "speech_started"})
         elif kind == "input_audio_buffer.speech_stopped":
+            if event.get("item_id") in self.retired_inputs:
+                return
+            self.speaking = False
+            self.input_item = event.get("item_id") or self.input_item
+            if not self.user_pending:
+                self.user_heard = asyncio.Event()
             self.user_pending = True
         elif kind == "response.created":
+            rid = (event.get("response") or {}).get("id") or event.get("response_id")
+            if self.cancel_unidentified or self.speaking:
+                self.cancel_unidentified = False
+                if rid:
+                    self.dropped_responses.add(rid)
+                self.response_active = False
+                self.response_id = None
+                return
             self.response_active = True
-            self.response_id = (event.get("response") or {}).get("id") or event.get("response_id")
+            self.response_id = rid
         elif kind == "response.done":
+            rid = (event.get("response") or {}).get("id") or event.get("response_id")
+            if rid and self.response_id and rid != self.response_id:
+                return
+            if rid in self.dropped_responses and rid != self.response_id:
+                return
+            self.cancel_unidentified = False
             self.response_active = False
             self.response_id = None
             self.to_app("event", {"type": "response_done"})
+            if self.speaking:
+                return
             if self.spoken_queue:
                 self.response_active = True
-                await self._send_json(self.spoken_queue.popleft())
+                if not await self._send_json(self.spoken_queue.popleft()):
+                    self.response_active = False
             elif self.respond_after:
                 await self._respond()
         elif kind == "response.function_call_arguments.done":
-            await self._function_call(event)
+            rid = event.get("response_id") or self.response_id
+            if self.cancel_unidentified or rid in self.dropped_responses:
+                return
+            task = asyncio.create_task(self._function_call(event))
+            self.pending_tools[task] = rid
+            task.add_done_callback(self._tool_finished)
         elif kind == "error":
             err = event.get("error") if isinstance(event.get("error"), dict) else {}
             logger.warning("speakeasy: Grok voice error %s/%s", str(err.get("type") or "")[:40],
@@ -520,12 +578,14 @@ class GrokRelayWorker(SidebandWorker):
         elif kind == "session.updated":
             logger.info("speakeasy: Grok voice session configured")
 
+    def _tool_finished(self, task):
+        self.pending_tools.pop(task, None)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("speakeasy: Grok handoff failed (%s)", type(task.exception()).__name__)
+
     async def _user_words(self, text: Any) -> None:
         self.user_pending = False
         self.user_heard.set()
-        if self.skip_transcripts:  # already stood in for by a handoff's request
-            self.skip_transcripts -= 1
-            return
         if not isinstance(text, str):
             return
         text = clean_transcript(text).strip()
@@ -567,7 +627,10 @@ class GrokRelayWorker(SidebandWorker):
                 pass
         if not self._heard_since_last_handoff():
             # No words of theirs arrived for this handoff: the voice's summary stands in for them.
-            self.skip_transcripts += 1 if self.user_pending else 0
+            if self.user_pending and self.input_item:
+                self.retired_inputs.append(self.input_item)
+                self.input_item = None
+                self.user_pending = False
             now = self.now_ms()
             await self.handle_event({"type": "session.input_transcript.delta", "delta": request,
                                      "start_ms": now, "end_ms": now})
