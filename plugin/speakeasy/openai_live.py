@@ -165,6 +165,9 @@ class OpenAISidebandWorker(SidebandWorker):
             self.publish()
 
     async def _send(self, kind: str, delegation_id: str | None, content: str) -> None:
+        if kind == "session.commentary.append":
+            from .text import speech_output
+            content = speech_output(content)
         if not self.ws or len(content) > 2000:
             return
         try:
@@ -181,6 +184,9 @@ class OpenAISidebandWorker(SidebandWorker):
         ws = self.ws
         if ws is None or len(content) > 2000:
             return False
+        if kind == "session.commentary.append":
+            from .text import speech_output
+            content = speech_output(content)
         from websockets.exceptions import ConnectionClosed  # lazy, as in run()
         try:
             await ws.send(json.dumps({"type": kind, "event_id": new_event_id(),

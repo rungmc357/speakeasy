@@ -18,7 +18,9 @@ def _update(service: Any, run_id: str, index: int, expected: str, changes: dict)
         key, encoded = row
         result = json.loads(encoded or "{}")
         views = result.get("views", [])
-        if not 0 <= index < len(views):
+        index = next((i for i, v in enumerate(views) if v.get("kind") == "confirm"
+                      and v.get("sha256") == expected and v.get("state") == "approved"), -1)
+        if index < 0:
             return
         view = views[index]
         if view.get("sha256") != expected or view.get("state") != "approved":
@@ -30,8 +32,8 @@ def _update(service: Any, run_id: str, index: int, expected: str, changes: dict)
                 claim_state = "unverified"
             else:
                 spent = store._db.execute(
-                    "SELECT state FROM confirmation_claims WHERE run_id=? AND card_index=? AND sha256=?",
-                    (run_id, index, changes["sha256"])).fetchone()
+                    "SELECT state FROM confirmation_claims WHERE run_id=? AND sha256=?",
+                    (run_id, changes["sha256"])).fetchone()
                 if spent:
                     changes = {**changes, "state": "unverified", "actions": [],
                                "error": "This preview was already used and replaced. Check the service before starting a new action."}
@@ -41,13 +43,14 @@ def _update(service: Any, run_id: str, index: int, expected: str, changes: dict)
             view.update(changes)
             claim_state = view["state"]
         store._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (C.canonical(result), key))
-        store._db.execute("UPDATE confirmation_claims SET state=? WHERE run_id=? AND card_index=? AND sha256=?",
-                          (claim_state, run_id, index, expected))
+        store._db.execute("UPDATE confirmation_claims SET state=? WHERE run_id=? AND sha256=?",
+                          (claim_state, run_id, expected))
         C.touch(store._db, key)
     service.publish_all(key)
 
 
-def decide(service: Any, run_id: str, index: int, expected: str, action: str, *, source: str = "tap", interaction: Any = None) -> dict:
+def decide(service: Any, run_id: str, index: int, expected: str, action: str, *, source: str = "tap",
+           interaction: Any = None, offer=None, reply=None) -> dict:
     if action == "edit":
         if source != "tap":
             raise C.Conflict("Edit the draft in the app.")
@@ -69,10 +72,13 @@ def decide(service: Any, run_id: str, index: int, expected: str, action: str, *,
             belongs = any(r.run_id == run_id for r in interaction.runs.values())
             if not live or not belongs:
                 raise C.Conflict("That confirmation is not on this live call.")
+            from .confirm_voice import Offer, related
+            if not (isinstance(offer, Offer) and offer.run == run_id and offer.sha == expected
+                    and getattr(interaction.runs.get(offer.task), 'run_id', None) == run_id
+                    and reply and related(interaction, offer, reply)):
+                raise C.Conflict("Review the preview and tap the button in the app.")
             key, view, dispatch = C.claim(service.store, run_id, index, expected, action, source="voice", live_call=True)
     else:
-        # "walkie" (walkie.py): a spoken yes to the exact preview that route just read out to this
-        # device, checked there against the offered digest and its age before it gets here.
         key, view, dispatch = C.claim(service.store, run_id, index, expected, action, source=source)
     service.publish_all(key)
     if not dispatch:
@@ -85,7 +91,7 @@ def decide(service: Any, run_id: str, index: int, expected: str, action: str, *,
             '{"sha256":"' + expected + '","reference":"service confirmation id","summary":"what actually happened",'
             '"delivery":"if applicable","track_url":"https URL if available"}. '
             'Do not invent a confirmation. If terms changed, return a fresh speakeasy-views confirm card instead.'),
-            "speakeasy_confirm_" + run_id + "_" + str(index) + "_" + expected, session)
+            "speakeasy_confirm_" + run_id + "_" + expected, session)
     except Exception:
         # The server may have accepted the action: never reset to pending or automatically resend.
         _update(service, run_id, index, expected, {"state": "unverified", "error": "Could not confirm whether the action started. Check before trying again."})

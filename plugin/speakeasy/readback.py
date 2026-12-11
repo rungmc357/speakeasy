@@ -75,7 +75,7 @@ def ask_kind(request: str | None, reading: bool = False) -> str | None:
 def speakable(full: str | None) -> str:
     """The stored answer as something to say: markdown gone, each list item a sentence, and nothing
     that is never said aloud (commands, code, file paths, links, secret-looking lines)."""
-    from .text import HOME_PATH_RE, OPAQUE_RE, SENSITIVE_TEXT_RE, URL_RE, looks_like_command
+    from .text import OPAQUE_RE, SENSITIVE_TEXT_RE, URL_RE, looks_like_command, unsafe_speech
     text = str(full or "").replace("\r\n", "\n")
     command_note = "There's a command for you on screen, ready to copy."
     text = re.sub(r"```.*?(?:```|$)", "\n" + command_note + "\n", text, flags=re.S)
@@ -98,15 +98,14 @@ def speakable(full: str | None) -> str:
             continue
         line = re.sub(r"^#{1,6}\s*", "", line)
         line = re.sub(r"^(?:[-*+\u2022]|\d{1,2}[.)])\s+", "", line)
-        line = re.sub(r"`([^`]*)`", lambda m: "" if HOME_PATH_RE.search(m.group(1)) or "/" in m.group(1)
-                      else m.group(1), line)
+        line = re.sub(r"`([^`]*)`", "", line)
         line = re.sub(r"(\*\*|__|\*|_)(\S(?:.*?\S)?)\1", r"\2", line)
         line = URL_RE.sub("", line)
         line = re.sub(r"(?<![\w/])(?:~|/(?:Users|home|private|var|tmp|opt|etc))/\S*", "", line)
         line = OPAQUE_RE.sub("", line)
         line = re.sub(r"\(\s*\)", "", line)
         line = re.sub(r"\s{2,}", " ", line).strip(" ,;:-")
-        if len(re.findall(r"[A-Za-z]{2,}", line)) < 1:
+        if unsafe_speech(line) or len(re.findall(r"[A-Za-z]{2,}", line)) < 1:
             continue
         if line[-1] not in ".!?:":
             line += "."

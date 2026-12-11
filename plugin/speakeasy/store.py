@@ -1188,6 +1188,8 @@ class StateStore:
         """Replace a stored result's cards with the ones picked after the answer (SPK-646). A question
         card the user must answer is never dropped here; ``card_pick`` records the family and source."""
         with self._lock, self._db:
+            if not self._db.in_transaction:
+                self._db.execute("BEGIN IMMEDIATE")
             row = self._db.execute("SELECT result_json FROM runs WHERE idem_key=?", (key,)).fetchone()
             try:
                 result = json.loads(row[0]) if row and row[0] else None
@@ -1195,8 +1197,10 @@ class StateStore:
                 result = None
             if not isinstance(result, dict):
                 return False
-            asked = [v for v in result.get("views") or [] if isinstance(v, dict) and v.get("kind") == "question"]
-            views = asked + [v for v in views if v.get("kind") != "question"]
+            # The picker owns decorative cards only. Never restore its stale copy of a decision.
+            held = {"question", "confirm"}
+            asked = [v for v in result.get("views") or [] if isinstance(v, dict) and v.get("kind") in held]
+            views = asked + [v for v in views if v.get("kind") not in held]
             if views:
                 result["views"] = views
             else:
