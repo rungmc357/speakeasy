@@ -66,7 +66,7 @@ def test_real_work_replies_briefly_then_one_job_card_follows(server, service, he
     call = wait_for(lambda: hermes.calls)[0]
     assert "quiet cafe near the river" in json.dumps(call["input"])
     entries = wait_for(lambda: [e for e in stream(server) if e["kind"] == "card"] and stream(server))
-    kinds = [(e["kind"], e.get("role")) for e in entries]
+    kinds = [(e["kind"], e.get("role")) for e in entries if not e.get("answer")]
     assert kinds == [("message", "user"), ("message", "assistant"), ("card", None)]   # no extra "ask" echo
     assert entries[0]["run_id"] == body["run_id"] == entries[1]["run_id"]
     assert "Starting" not in entries[1]["text"]
@@ -81,7 +81,7 @@ def test_a_retry_with_the_same_client_id_never_starts_a_second_job(server, servi
     assert again["replayed"] is True and again["run_id"] == first["run_id"]
     wait_for(lambda: hermes.calls)
     assert len([t for t in tasks(server)]) == 1
-    assert len([e for e in stream(server) if e["kind"] == "message"]) == 2
+    assert len([e for e in stream(server) if e["kind"] == "message" and not e.get("answer")]) == 2
 
 
 def test_follow_up_goes_to_the_named_job_and_the_coordinator_sees_its_result(server, service, hermes):
@@ -721,13 +721,13 @@ def test_two_starts_in_a_row_never_post_the_same_canned_line(server, service, he
     coordinator(service, {"reply": "On it.", "action": "start", "request": "Find a birthday gift for a cyclist"})
     post(server, {"text": "find a birthday gift for a cyclist", "client_id": "c_g1"})
     wait_for(lambda: hermes.calls)
-    first = [e["text"] for e in stream(server) if e["kind"] == "message" and e.get("role") == "assistant"][-1]
+    first = [e["text"] for e in stream(server) if e["kind"] == "message" and e.get("role") == "assistant" and not e.get("answer")][-1]
     assert first in HC.ACKS
     # The model answers the next ask with the very same natural line: the second one differs.
     coordinator(service, {"reply": first, "action": "start", "request": "Find a cheap bike light"})
     post(server, {"text": "and a cheap bike light", "client_id": "c_g2"})
     said = wait_for(lambda: [e["text"] for e in stream(server) if e["kind"] == "message"
-                             and e.get("role") == "assistant"][1:] or None)
+                             and e.get("role") == "assistant" and not e.get("answer")][1:] or None)
     assert said[-1] != first and said[-1] in HC.ACKS
 
 

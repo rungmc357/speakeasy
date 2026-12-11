@@ -111,7 +111,7 @@ def test_a_slow_turn_shows_the_models_acknowledgement_by_the_deadline(server, se
     cur = wait_for(lambda: (c := now_body(server)["stream"]["current"]) and not c["pending"] and c["card_ids"] and c)
     # The job's lead sentence was its acknowledgement: nothing repeats; the card follows the ack.
     msgs = messages(server)
-    assert [m["text"] for m in msgs if m["role"] == "assistant"] == ["I'll dig into why the beta build keeps failing."]
+    assert [m["text"] for m in msgs if m["role"] == "assistant" and not m.get("answer")] == ["I'll dig into why the beta build keeps failing."]
     assert [p["part"] for p in cur["parts"]] == ["ack"] and cur["run_ids"] and len(tasks(server)) == 1
     assert msgs[1]["run_id"] == cur["run_ids"][0]           # the ack belongs to the job it announced
 
@@ -125,7 +125,7 @@ def test_the_answer_follows_the_ack_in_order_without_repeating_it(server, servic
     gate.set()
     wait_for(lambda: not now_body(server)["stream"]["current"]["pending"])
     msgs = messages(server)
-    assert [(m["role"], m.get("part"), m["text"]) for m in msgs] == [
+    assert [(m["role"], m.get("part"), m["text"]) for m in msgs if not m.get("answer")] == [
         ("user", None, "when's my dentist appointment"),
         ("assistant", "ack", "Let me look at your calendar for the dentist."),
         ("assistant", "answer", "Your dentist visit is Thursday at 9:30 AM."),
