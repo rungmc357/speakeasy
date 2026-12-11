@@ -49,13 +49,15 @@ def test_append_is_not_playback():
     assert 'tap' in worker.append.call_args.args[2].lower()
 
 
-@pytest.mark.parametrize('words', ['The PIN is 1234.', 'See https://example.invalid/item.', 'The CVV is 123.', 'Run `pwd` now.'])
+@pytest.mark.parametrize('words', ['The PIN is 1234.', 'See https://example.invalid/item.', 'The CVV is 123.',
+                                   'Run `pwd` now.', 'Your PIN for the door is 1234.', 'Visit example.biz now.'])
 def test_unsafe_terms_are_screen_only(words):
+    assert text.speech_output(words) != words
     card = C.clean({'type': 'post', 'title': 'Preview', 'details': {'account':'Sample', 'body':words}})
     assert not V.spoken_preview(card)
     assert card['details']['body'] == words
     assert not text.sayable(words)
-    assert not any(x in readback.speakable(words) for x in ('123', 'https:', 'pwd'))
+    assert not any(x in readback.speakable(words) for x in ('123', 'https:', 'pwd', 'example.biz'))
     worker, decisions = voice_worker()
     asyncio.run(V.present(worker, 'reply', 'task', 0, card))
     assert not decisions and not worker.confirmation_offers

@@ -771,8 +771,9 @@ _SPOKEN_PATH_RE = re.compile(r"(?<![\w/])~?/(?:[\w.@-]+/)+(?:[\w@-]+(?:\.[\w@-]+
 _SPOKEN_LINK = "\u2060LINK\u2060"   # a URL's place, held through the sentence split so its sentence goes
 
 
-_SPOKEN_DOMAIN = re.compile(r"(?i)\b(?:www\.|[a-z][a-z0-9+.-]*://|[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|ai|dev|app|co|invalid|test)\b)")
-_SPOKEN_CREDENTIAL = re.compile(r"(?i)\b(?:pin|otp|passcode|verification code|one.time code|cvv|cvc)\b\W*(?:is\s+)?\d")
+_SPOKEN_DOMAIN = re.compile(r"(?i)\b(?:www\.|[a-z][a-z0-9+.-]*://|[\w-]+\.(?:[a-z]{2,63}|xn--[\w-]+)\b)")
+_SPOKEN_CREDENTIAL = re.compile(
+    r"(?i)\b(?:pin|otp|passcode|verification code|one.time code|cvv|cvc)\b[^.!?\d]{0,100}\d")
 
 
 def unsafe_speech(value: str) -> bool:
