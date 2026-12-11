@@ -367,7 +367,7 @@ class HistoryEvents:
 
     def since(self, cursor: int) -> list[tuple[int, str, dict[str, Any]]] | None:
         """Events after *cursor*, or None when some were dropped (the client reloads)."""
-        if self.events and cursor < self.events[0][0] - 1:
+        if cursor > self.seq or (self.events and cursor < self.events[0][0] - 1):
             return None
         return [e for e in self.events if e[0] > cursor]
 
@@ -3343,7 +3343,7 @@ class VoiceService(SecureInputMixin):
             text = LOOK_TEXT
         if not isinstance(text, str) or not text.strip():
             raise ServiceError(400, "The job is empty.")
-        text = " ".join(text.split())
+        text = text.strip()
         if len(text) > M.MAX_TEXT:
             raise ServiceError(400, f"The job is too long (at most {M.MAX_TEXT} characters).")
         if source not in {"typed", "voice_message"}:
