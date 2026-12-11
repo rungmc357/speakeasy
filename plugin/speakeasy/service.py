@@ -1286,6 +1286,12 @@ class VoiceService(SecureInputMixin):
         voice = default_voice(s)
         transport = None
         try:
+            if source is not None:
+                with source.lock:
+                    self._check_resume(source)
+                    if source.resume_owner is not None:
+                        raise ServiceError(409, "call resume already in progress", reason="resume_pending")
+                    source.resume_owner = interaction_id
             if provider == "codex":
                 transport = self._start_codex(sdp, instructions, seed, voice, s, stages=stages, device_id=device_id)
                 live_id, answer = transport.thread_id, transport_answer(transport)
@@ -1311,14 +1317,12 @@ class VoiceService(SecureInputMixin):
                 live_id = (result.get("session") or {}).get("id")
                 answer = (result.get("transport") or {}).get("sdp")
         except ServiceError:
-            self.store.fail_session(request_id)
+            self._release_resume(source, interaction_id, request_id, transport)
             stages.note("outcome", "failed")
             stages.log()
             raise
         except Exception as exc:
-            if transport is not None and hasattr(transport, "stop"):
-                transport.stop()
-            self.store.fail_session(request_id)
+            self._release_resume(source, interaction_id, request_id, transport)
             stages.note("outcome", "failed")
             stages.log()
             from .codex_transport import CodexStartError
@@ -1328,9 +1332,7 @@ class VoiceService(SecureInputMixin):
             logger.warning("speakeasy: voice start failed (%s)", type(exc).__name__)
             raise ServiceError(502, VOICE_START_FAILED) from None
         if not isinstance(live_id, str) or not live_id or not isinstance(answer, str) or not answer:
-            if transport is not None and hasattr(transport, "stop"):
-                transport.stop()
-            self.store.fail_session(request_id)
+            self._release_resume(source, interaction_id, request_id, transport)
             raise ServiceError(502, "voice provider returned an invalid session response")
         wire: dict[str, Any] = {"type": "webrtc", "sdp": answer}
         if provider == "grok":
@@ -1348,7 +1350,11 @@ class VoiceService(SecureInputMixin):
                                   room=room if source is None else "", local=local)
         self.take_on(donors, carried, interaction)
         if source is not None:  # a resume: adopt moves the room text over from the paused call
-            self.adopt(source, interaction, history)
+            try:
+                self.adopt(source, interaction, history)
+            except ServiceError:
+                self._release_resume(source, interaction_id, request_id, transport)
+                raise
             client_result["resumed_from"] = source.interaction_id
             if heard:
                 # Listening mode was just turned off mid-conversation: a new take-off, so the voice
@@ -1543,11 +1549,20 @@ class VoiceService(SecureInputMixin):
             raise ServiceError(409, "call ended")
         return worker
 
-    def finish_transport(self, interaction_id: str) -> dict[str, Any]:
+    def finish_transport(self, interaction_id: str, *, hangup: bool = False) -> dict[str, Any]:
         """End: close the provider session once the client saw it close (Codex needs an explicit stop)."""
         interaction = self.interaction(interaction_id)
         worker = interaction.worker
         with interaction.lock:
+            # Codex also closes its transport for Pause. Only explicit End retires a paused call.
+            if hangup or not interaction.paused:
+                interaction.hangup_requested = True
+                interaction.resume_owner = None
+                if interaction.paused:
+                    interaction.paused = False
+                    interaction.pause_reason = None
+                    interaction.room = ""
+                    interaction.end_reason = "user"
             if interaction.finalization == "confirmed":
                 return {"finalization": "confirmed"}
             held = interaction.drop_held and interaction.successor is None
@@ -1588,6 +1603,8 @@ class VoiceService(SecureInputMixin):
         interaction = self.interaction(interaction_id)
         reason = "cap" if limit else "idle" if idle_minutes else "user"
         with interaction.lock:
+            if interaction.hangup_requested:
+                raise ServiceError(409, "call was ended", reason="ended")
             if interaction.successor is not None:
                 raise ServiceError(409, "call was already resumed")
             # One pause per call (a CAS from not-paused): a repeat (the app retrying, the idle check
@@ -1778,19 +1795,36 @@ class VoiceService(SecureInputMixin):
         except Exception as exc:
             logger.warning("speakeasy: pause-expiry bookkeeping failed: %s", type(exc).__name__)
 
+    def _release_resume(self, source, owner, request_id, transport):
+        ended = False
+        if source is not None:
+            with source.lock:
+                if source.resume_owner == owner:
+                    source.resume_owner = None
+                ended = source.hangup_requested
+        self.store.fail_session(request_id)
+        if transport is not None and hasattr(transport, "stop"):
+            transport.stop()
+        if ended:
+            raise ServiceError(409, "call was ended", reason="ended")
+
+    @staticmethod
+    def _check_resume(source: Interaction) -> None:
+        # Caller holds source.lock. Check both before starting a provider and at the commit point.
+        if source.hangup_requested or (not source.paused and source.end_reason == "user"):
+            raise ServiceError(409, "call was ended", reason="ended")
+        if source.successor is not None:
+            raise ServiceError(409, "call was already resumed")
+        if source.abandoned or (not source.paused and source.finalization != "open"):
+            raise ServiceError(409, "call is not paused")
+
     def resumable(self, interaction_id: str) -> Interaction:
         """The call a resume continues: a paused one, or one whose connection dropped (the app
         reconnects with resume_from; nobody pressed pause, so the same conversation must go on)."""
         source = self.interaction(interaction_id)
         live_drop = False
         with source.lock:
-            if source.successor is not None:
-                raise ServiceError(409, "call was already resumed")
-            if not source.paused and source.end_reason == "user" and source.finalization != "open":
-                # SPK-458: hung up (End here or on another device) while a reconnect was pending. A
-                # hang-up always wins: the reconnect is refused with a reason the app ends on, so it
-                # never starts a fresh call in the ended one's place.
-                raise ServiceError(409, "call was ended", reason="ended")
+            self._check_resume(source)
             if not source.paused:
                 if source.abandoned or source.carried_by is not None:
                     raise ServiceError(409, "call is not paused")
@@ -1819,8 +1853,10 @@ class VoiceService(SecureInputMixin):
 
     def adopt(self, source: Interaction, interaction: Interaction, history: list[dict[str, str]]) -> None:
         with source.lock:
-            if source.successor is not None:
-                raise ServiceError(409, "call was already resumed")
+            self._check_resume(source)
+            if source.resume_owner != interaction.interaction_id:
+                raise ServiceError(409, "stale resume", reason="ended")
+            source.resume_owner = None
             source.successor = interaction
             source.paused = False
             source.pause_reason = None

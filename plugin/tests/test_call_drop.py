@@ -132,6 +132,54 @@ def test_end_while_reconnecting_ends_it_as_the_users(server, service, codex):
     assert refused.get("reason") == "ended"
 
 
+def test_end_during_negotiation_discards_resume(server, service, codex, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    first = live_call_with_a_task(server, service, codex, status="completed")
+    codex[0].provider_reset()
+    wait_for(lambda: first.drop_held, 5)
+    entered, release = threading.Event(), threading.Event()
+    start = service._start_codex
+
+    def blocked(*args, **kwargs):
+        transport = start(*args, **kwargs)
+        entered.set()
+        assert release.wait(10)
+        return transport
+
+    monkeypatch.setattr(service, "_start_codex", blocked)
+    def resume(key):
+        return http(server.base_url, "POST", "/voice/sessions",
+                    {"sdp": SDP, "resume_from": first.interaction_id}, server.token, {"Idempotency-Key": key})
+
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(resume, "req_racing_resume")
+        try:
+            assert entered.wait(5)
+            duplicate, refusal = resume("req_second_resume")
+            assert duplicate == 409 and refusal["reason"] == "resume_pending"
+            assert len(codex) == 2
+            status, _ = http(server.base_url, "POST", f"/voice/interactions/{first.interaction_id}/end", {}, server.token)
+            assert status == 200 and first.end_reason == "user"
+        finally:
+            release.set()
+        status, body = pending.result(5)
+    assert status == 409 and body.get("reason") == "ended"
+    assert first.successor is None and codex[1].closed
+    assert resume("req_racing_resume")[1]["reason"] == "ended"
+
+
+def test_paused_transport_close_is_not_a_hangup_but_explicit_end_is(server, service):
+    first = service.interaction(open_call(server, "req_pause_end")["interaction_id"])
+    service.pause(first.interaction_id)
+    url = f"/voice/interactions/{first.interaction_id}/end"
+    assert http(server.base_url, "POST", url, {}, server.token)[0] == 200
+    assert service.resumable(first.interaction_id) is first
+    assert http(server.base_url, "POST", url, {"hangup": True}, server.token)[0] == 200
+    status, reply = http(server.base_url, "POST", "/voice/sessions", {"sdp": SDP, "resume_from": first.interaction_id},
+                         server.token, {"Idempotency-Key": "req_paused_again"})
+    assert status == 409 and reply["reason"] == "ended" and not first.paused
+
+
 def test_a_late_drop_report_after_a_hang_up_never_holds_the_call(server, service, codex, caplog):
     """SPK-458, the other arrival order: End landed first, then the provider's drop is reported.
     The hang-up wins: no hold, no reconnect_required, still ended as the user's."""

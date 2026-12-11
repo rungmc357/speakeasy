@@ -83,7 +83,7 @@ public final class EarlyCapture {
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal ?? false
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.running else { return }
                 if let text, !text.isEmpty {
                     if text != self.latest { self.lastHeardAt = Date() }
                     self.latest = text
@@ -135,9 +135,11 @@ public final class EarlyCapture {
 
     /// Throw it all away (call ended or failed before connecting).
     public func cancel() {
+        running = false
+        onPartial = nil; onSignal = nil
+        latest = ""; finalText = ""; lastHeardAt = nil
         stopAudio()
         task?.cancel(); task = nil; request = nil
-        running = false
         finished()
     }
 

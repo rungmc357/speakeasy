@@ -1103,7 +1103,7 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("abandon") is True:
                     self._reply(200, self.service.abandon(interaction_id))
                 else:
-                    self._reply(200, self.service.finish_transport(interaction_id))
+                    self._reply(200, self.service.finish_transport(interaction_id, hangup=body.get("hangup") is True))
             elif verb == "early-request":
                 self._reply(200, self.service.early_request(interaction_id, self._body()))
             elif verb == "answer":

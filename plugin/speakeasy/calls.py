@@ -917,6 +917,8 @@ class Interaction:
     # How the call ended, for agent.log and the call log: "user" (End), "provider" (the voice
     # provider dropped it and it wasn't resumed), "expired" (paused too long), "error". None = open.
     end_reason: str | None = None
+    resume_owner: str | None = None  # proposed successor id, reserved under lock during negotiation
+    hangup_requested: bool = False
     # The provider dropped the live call (call_drop): when, and whether it is held open for the app
     # to reconnect into. drop_count = automatic resumes this call (its Pause/Resume chain) has used.
     dropped_at: float | None = None
