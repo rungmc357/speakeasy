@@ -21,6 +21,8 @@ public struct VoiceMessageFlow: Equatable, Sendable {
     }
 
     public enum Event: Equatable, Sendable {
+        case dictationLimit
+        case holdNote
         case micTapped(now: Date)
         case permissions(granted: Bool, onDevice: Bool)
         case partial(String)
@@ -30,6 +32,7 @@ public struct VoiceMessageFlow: Equatable, Sendable {
         case sent
     }
 
+    public static let voiceNoteLimit: TimeInterval = 300
     public static let maxSeconds: TimeInterval = 120
     public static let deniedText = "Speakeasy needs the microphone and speech recognition for voice messages. Turn them on in Settings."
     public static let noOnDeviceText = "This device can't turn speech into text on its own for your language, so voice messages are off. You can still type."
@@ -91,7 +94,7 @@ public struct VoiceMessageFlow: Equatable, Sendable {
     }
 
     /// Recording should stop on its own (the cap).
-    public func shouldAutoStop(now: Date) -> Bool { (elapsed(now: now) ?? 0) >= Self.maxSeconds }
+    public func shouldAutoStop(now: Date) -> Bool { (elapsed(now: now) ?? 0) >= (sendsOnStop ? Self.voiceNoteLimit : Self.maxSeconds) }
 
     /// `sendClip`: stop the mic and send the whole recording as the message (voice notes).
     public enum Effect: Equatable, Sendable { case none, askPermissions, startRecording, stopRecording, cancelRecording, sendClip }
@@ -115,6 +118,14 @@ public struct VoiceMessageFlow: Equatable, Sendable {
             permitted = true
             phase = .recording(started: Date())
             return .startRecording
+        case (.recording, .dictationLimit) where !sendsOnStop:
+            phase = .transcribing
+            return .stopRecording
+        case (.recording, .holdNote) where sendsOnStop:
+            // The caller keeps the bytes locally. Never interpret a deadline as a tap.
+            phase = .idle
+            transcript = ""
+            return .none
         case (.recording, .micTapped) where sendsOnStop:
             phase = .idle
             transcript = ""

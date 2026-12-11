@@ -182,6 +182,25 @@ final class SessionHistoryTests: XCTestCase {
 }
 
 final class VoiceMessageFlowTests: XCTestCase {
+    func testDictationLimitStillTranscribes() {
+        var flow = VoiceMessageFlow(permitted: true, wholeClip: true)
+        XCTAssertEqual(flow.handle(.micTapped(now: Date())), .startRecording)
+        XCTAssertEqual(flow.handle(.dictationLimit), .stopRecording)
+        XCTAssertEqual(flow.phase, .transcribing)
+        flow.handle(.final("Sample words"))
+        XCTAssertEqual(flow.fieldText, "Sample words")
+    }
+    func testFiveMinuteLimitHoldsWithoutSending() {
+        var flow = VoiceMessageFlow(permitted: true, sendsOnStop: true)
+        let start = Date()
+        XCTAssertEqual(flow.handle(.micTapped(now: start)), .startRecording)
+        XCTAssertFalse(flow.shouldAutoStop(now: start.addingTimeInterval(299)))
+        XCTAssertTrue(flow.shouldAutoStop(now: start.addingTimeInterval(300)))
+        XCTAssertEqual(flow.handle(.dictationLimit), .none)
+        XCTAssertTrue(flow.isRecording)
+        XCTAssertEqual(flow.handle(.holdNote), .none)
+        XCTAssertFalse(flow.isBusy)
+    }
     let t0 = Date(timeIntervalSince1970: 1000)
 
     func testFirstTapAsksThenRecordsThenReviews() {
