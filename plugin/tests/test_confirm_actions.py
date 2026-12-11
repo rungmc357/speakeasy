@@ -109,7 +109,13 @@ def test_voice_on_live_call_approves_same_exact_preview(tmp_path, monkeypatch):
     svc, view, starts = service(tmp_path, monkeypatch)
     call = SimpleNamespace(lock=threading.Lock(), call_closed=False, paused=False, abandoned=False,
         successor=None, status="listening", runs={"task": SimpleNamespace(run_id="run_card")})
-    A.decide(svc, "run_card", 0, view["sha256"], "approve", source="voice", interaction=call)
+    with pytest.raises(C.Conflict):
+        A.decide(svc, "run_card", 0, view["sha256"], "approve", source="voice", interaction=call)
+    assert not starts
+    reply = ('answer', 1, 'yes')
+    call.confirmation_playback = V.Playback(1, 0, 1, reply)
+    offer = V.Offer(call, 'task', 'run_card', view['sha256'], (None, ''), V.Playback(1, 0, 0), V.time.monotonic())
+    A.decide(svc, 'run_card', 0, view['sha256'], 'approve', source='voice', interaction=call, offer=offer, reply=reply)
     assert len(starts) == 1
     row = store_sql(svc.store, "SELECT source FROM confirmation_claims").fetchone()
     assert row[0] == "voice"
@@ -125,18 +131,30 @@ def voice_worker(n=1, *, voiceless=False):
     return worker, decisions
 
 
-def test_spoken_yes_reaches_exact_card_once():
+def playback_worker():
     worker, decisions = voice_worker()
+    worker.interaction.confirmation_playback = V.Playback(1, 0, 0)
+    async def completed(delegation, words, token):
+        await worker.append('session.commentary.append', delegation, words)
+        return token
+    worker.play_confirmation_to_completion = completed
+    return worker, decisions
+
+
+def test_spoken_yes_reaches_exact_card_once():
+    worker, decisions = playback_worker()
     assert asyncio.run(V.answer(worker, "new", 1, "yes"))
     assert decisions == []  # the first yes asks against an explicitly spoken preview
+    worker.interaction.confirmation_playback = V.Playback(1, 0, 1, ('confirm', 2, 'yes'))
     assert asyncio.run(V.answer(worker, "confirm", 2, "yes"))
     assert decisions[0][0:4] == ("run_card", 0, C.clean(checkout())["sha256"], "approve")
 
 
 def test_spoken_no_cancels():
-    worker, decisions = voice_worker()
+    worker, decisions = playback_worker()
     assert asyncio.run(V.answer(worker, "new", 1, "no"))
     assert decisions == []
+    worker.interaction.confirmation_playback = V.Playback(1, 0, 1, ('confirm', 2, 'no'))
     assert asyncio.run(V.answer(worker, "confirm", 2, "no"))
     assert decisions[0][3] == "cancel"
 

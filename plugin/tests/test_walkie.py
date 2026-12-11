@@ -151,11 +151,15 @@ def _staged_checkout(server, service, hermes, heard, executed):
     return body, offered
 
 
-def test_a_risky_action_stops_for_a_spoken_yes_then_runs_once(server, service, hermes, heard, spoken):
+def test_a_poll_and_spoken_yes_are_not_playback_proof(server, service, hermes, heard, spoken):
     executed: list[str] = []
     body, offered = _staged_checkout(server, service, hermes, heard, executed)
-    assert offered["confirm"] == {"by_voice": True, "expires_in_s": 120}
-    for term in ("Buy for $43.20", "Cedar planter box", "Example Garden", "4242", "Friday", "Say yes or no"):
+    from speakeasy import confirms as C, confirm_voice as V
+    actual = service.store.run_result(body['task_id'])[1]['views'][0]
+    assert actual['sha256'] == C.digest(actual), set(actual) - set(C.clean(CHECKOUT))
+    assert V.spoken_preview(actual)
+    assert offered["confirm"] == {"by_voice": False}
+    for term in ("Buy for $43.20", "Cedar planter box", "Example Garden", "4242", "Friday", W.APPROVE_IN_APP):
         assert term in offered["say"], term
     assert "https://" not in offered["say"], "links stay on screen"
     assert not executed, "nothing runs before the yes"
@@ -163,25 +167,24 @@ def test_a_risky_action_stops_for_a_spoken_yes_then_runs_once(server, service, h
     status, yes = talk(server, Client_Id="wk-yes1")
     assert status == 200, yes
     assert yes["task_id"] == body["task_id"]
-    done = settled(server, yes["turn_id"])
-    assert done["say"].startswith("Order placed for the planter box") and len(executed) == 1
+    assert yes['status'] == 'needs_confirmation' and not executed
     # A second yes (or a retry of the same clip) never buys it twice.
     assert talk(server, Client_Id="wk-yes1")[1]["turn_id"] == yes["turn_id"]
     heard[1]["text"] = "yes"
     coordinator(service, {"reply": "Yes to what?", "action": "none"})
     talk(server, Client_Id="wk-yes2")
-    assert len(executed) == 1
-    assert poll(server, body["turn_id"])[1]["status"] == "done"
+    assert not executed
+    assert poll(server, body["turn_id"])[1]["status"] == "needs_confirmation"
 
 
-def test_a_spoken_no_cancels_and_nothing_runs(server, service, hermes, heard, spoken):
+def test_unbound_no_does_not_cancel(server, service, hermes, heard, spoken):
     executed: list[str] = []
     body, _ = _staged_checkout(server, service, hermes, heard, executed)
     heard[1]["text"] = "no, don't buy it"
     no = talk(server)[1]
-    assert no["status"] == "done" and no["say"].startswith("Cancelled") and not executed
+    assert no["status"] == "needs_confirmation" and no["say"] == W.APPROVE_IN_APP and not executed
     card = service.store.run_result(body["task_id"])[1]["views"][0]
-    assert card["state"] == "cancelled"
+    assert card["state"] == "pending"
 
 
 def test_a_vague_yes_is_asked_again_and_approves_nothing(server, service, hermes, heard, spoken):
@@ -189,7 +192,7 @@ def test_a_vague_yes_is_asked_again_and_approves_nothing(server, service, hermes
     body, _ = _staged_checkout(server, service, hermes, heard, executed)
     heard[1]["text"] = "yes, always"
     again = talk(server)[1]
-    assert again["status"] == "needs_confirmation" and again["say"] == W.SAY_YES_OR_NO and not executed
+    assert again["status"] == "needs_confirmation" and again["say"] == W.APPROVE_IN_APP and not executed
     assert service.store.run_result(body["task_id"])[1]["views"][0]["state"] == "pending"
 
 
@@ -203,12 +206,11 @@ def test_a_yes_after_the_preview_went_stale_approves_nothing(server, service, he
     stale = talk(server)[1]
     assert stale["status"] == "done" and stale["say"] == "Yes to what?" and not executed
     assert service.store.run_result(body["task_id"])[1]["views"][0]["state"] == "pending"
-    # Reading it out again (a poll) makes a fresh offer the next yes can answer.
+    # Polling again cannot rearm voice consent.
     assert poll(server, body["turn_id"])[1]["status"] == "needs_confirmation"
     heard[1]["text"] = "yes"
     approved = talk(server)[1]
-    settled(server, approved["turn_id"])
-    assert len(executed) == 1
+    assert approved['confirm'] == {'by_voice': False} and not executed
 
 
 def test_a_preview_changed_since_it_was_read_out_is_not_approved(server, service, hermes, heard, spoken):

@@ -457,8 +457,8 @@ class VoiceService(SecureInputMixin):
                           threads=thread_runner or ThreadRunner(self.home, self.host.threads_supported),
                           host=self.host)
         from .confirm_actions import decide as decide_confirmation
-        self.rt.confirm_card = lambda run, index, digest, action, call: decide_confirmation(
-            self, run, index, digest, action, source="voice", interaction=call)
+        self.rt.confirm_card = lambda run, index, digest, action, call, offer, reply: decide_confirmation(
+            self, run, index, digest, action, source="voice", interaction=call, offer=offer, reply=reply)
         from .home_control import HomeAssistantClient, HomeControl, credentials
         self.home_control = HomeControl(self.settings.get, lambda: credentials(self.home),
                                         plan_call=home_plan_call or router_home_plan_call,

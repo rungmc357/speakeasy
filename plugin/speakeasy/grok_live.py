@@ -228,6 +228,8 @@ class GrokRelayWorker(SidebandWorker):
         if self.ws is None or len(content) > 2000 or not content.strip():
             return
         if kind == "session.commentary.append":
+            from .text import speech_output
+            content = speech_output(content)
             # Spoken verbatim, like the other providers' spoken lines: xAI's force_message synthesizes
             # the text as a whole assistant turn (no response.create). One at a time, after any reply.
             item = {"type": "conversation.item.create", "item": {

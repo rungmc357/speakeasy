@@ -669,6 +669,9 @@ class CodexSidebandWorker(SidebandWorker):
         if self.transport.closed or len(content) > 2000:
             return
         method = "thread/realtime/appendSpeech" if kind == "session.commentary.append" else "thread/realtime/appendText"
+        if kind == "session.commentary.append":
+            from .text import speech_output
+            content = speech_output(content)
         params: dict[str, Any] = {"threadId": self.transport.thread_id, "text": content}
         if method.endswith("appendText"):
             params["role"] = "developer"
