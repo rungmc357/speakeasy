@@ -104,7 +104,7 @@ struct MacNowThread: View {
             Text(AgentMarkdown.attributed(text)).font(.callout).textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .padding(12)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(Rectangle())
             Spacer(minLength: 32)
         }.accessibilityIdentifier("mac-now-reply")
     }
@@ -122,7 +122,7 @@ struct MacNowThread: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(12)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Open \(item.title)")

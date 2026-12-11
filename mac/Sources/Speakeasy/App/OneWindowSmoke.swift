@@ -138,6 +138,30 @@ final class OneWindowSmoke {
         check(callOpen, "the app: the call goes on")
         snapshot("3-app-with-call")
 
+        let controller = delegate.history
+        let modes: [MacOneWindow.Mode] = [.app, .call, .bar]
+        for origin in modes {
+            controller.present(origin, animated: false)
+            guard let window = controller.window, let host = window.contentView else {
+                check(false, "missing original window host"); continue
+            }
+            let minimum = window.contentMinSize, style = window.styleMask, level = window.level
+            for target in modes where target != origin {
+                for delay in [0.03, 0.10, 0.22] {
+                    controller.present(target)
+                    await settle(delay)
+                    controller.present(origin)
+                    await settle(0.4)
+                    check(window.windowNumber == number && window.contentView === host &&
+                          controller.mode == origin && window.mode == origin && window.styleMask == style &&
+                          window.level == level && window.contentMinSize == minimum && !controller.morph.running &&
+                          controller.appSessionActive == (origin == .app),
+                          "reverse \(origin) → \(target) after \(delay)s: host, limits, style and history lifecycle")
+                }
+            }
+        }
+        controller.present(.app, animated: false)
+
         // 4. View › Collapse to Call Bar: back to the bar's own spot.
         film?.caption = "View › Collapse to Call Bar"
         performMainMenu("Collapse to Call Bar")

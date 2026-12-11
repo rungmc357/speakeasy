@@ -63,6 +63,7 @@ final class MacCallTyping: ObservableObject {
 }
 
 struct MacCallScreen: View {
+    @State private var followsTail = true
     @ObservedObject var voice: VoicePanelModel
     @ObservedObject var now: MacNowModel
     @ObservedObject var typing: MacCallTyping
@@ -102,14 +103,18 @@ struct MacCallScreen: View {
                                 .id("turn-\(turn.id)")
                         }
                         Color.clear.frame(height: 1).id("call-bottom")
+                            .onGeometryChange(for: Bool.self) { geometry in
+                                guard let bounds = geometry.bounds(of: .scrollView) else { return true }
+                                return bounds.maxY >= -28
+                            } action: { followsTail = $0 }
                     }
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .transaction { $0.animation = nil }   // words arriving: no per-word animation
                 }
                 .accessibilityIdentifier("mac-call-transcript")
                 .onAppear { proxy.scrollTo("call-bottom", anchor: .bottom) }
-                .onChange(of: turns.last?.text) { _, _ in proxy.scrollTo("call-bottom", anchor: .bottom) }
-                .onChange(of: turns.count) { _, _ in proxy.scrollTo("call-bottom", anchor: .bottom) }
+                .onChange(of: turns.last?.text) { _, _ in if followsTail { proxy.scrollTo("call-bottom", anchor: .bottom) } }
+                .onChange(of: turns.count) { _, _ in if followsTail { proxy.scrollTo("call-bottom", anchor: .bottom) } }
             }
             MacCallPanel(voice: voice, typing: typing, canType: canType)
                 .padding(.horizontal, 12).padding(.bottom, 12)
@@ -182,6 +187,7 @@ struct MacCallScreen: View {
 /// (the words being said, Share screen · Mute · Pause · Listen · Type · End, pictures waiting).
 /// Collapse to Call Bar shrinks this same window back into the bar.
 struct MacCallDock: View {
+    @State private var followsTail = true
     @ObservedObject var voice: VoicePanelModel
     @ObservedObject var typing: MacCallTyping
     var canType: Bool
@@ -228,6 +234,10 @@ struct MacCallDock: View {
                                 TranscriptBubble(turn: turn, assistantName: voice.state.assistantName).id("dock-\(turn.id)")
                             }
                             Color.clear.frame(height: 1).id("dock-bottom")
+                            .onGeometryChange(for: Bool.self) { geometry in
+                                guard let bounds = geometry.bounds(of: .scrollView) else { return true }
+                                return bounds.maxY >= -28
+                            } action: { followsTail = $0 }
                         }
                         .padding(.horizontal, 6)
                         .transaction { $0.animation = nil }
@@ -235,7 +245,7 @@ struct MacCallDock: View {
                     .frame(maxHeight: 200)
                     .accessibilityIdentifier("mac-call-dock-transcript-list")
                     .onAppear { proxy.scrollTo("dock-bottom", anchor: .bottom) }
-                    .onChange(of: turns.last?.text) { _, _ in proxy.scrollTo("dock-bottom", anchor: .bottom) }
+                    .onChange(of: turns.last?.text) { _, _ in if followsTail { proxy.scrollTo("dock-bottom", anchor: .bottom) } }
                 }
                 .transition(.opacity)
             }

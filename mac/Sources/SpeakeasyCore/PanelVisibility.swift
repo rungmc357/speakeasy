@@ -13,7 +13,8 @@ public enum HotkeyAction: Equatable, Sendable {
     case showPanel
 }
 
-public func hotkeyAction(connection: ConnectionPhase, panelVisible: Bool) -> HotkeyAction {
+public func hotkeyAction(connection: ConnectionPhase, panelVisible: Bool, unifiedWindow: Bool = false) -> HotkeyAction {
+    if unifiedWindow && !connection.isOpen { return .startCall }
     if connection.isOpen {
         if !panelVisible { return .showPanel }
         return connection == .ending ? .hidePanel : .endCall

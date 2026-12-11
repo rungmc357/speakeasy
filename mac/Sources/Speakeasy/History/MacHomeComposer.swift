@@ -558,11 +558,11 @@ struct MacHomeComposerBar: View {
     private var recording: some View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
-                if model.asking { LiveSpinner(size: 10) } else { LiveDot(color: Live.red, size: 7) }
+                if model.asking { LiveSpinner(size: 10) } else { LiveDot(color: Live.brass, size: 7) }
                 if let since = model.recordingSince {
                     TimelineView(.periodic(from: since, by: 1)) { ctx in
                         Text(VoiceMessageFlow.clock(ctx.date.timeIntervalSince(since)))
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundStyle(Live.red)
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundStyle(Live.brassText)
                             .lineLimit(1).fixedSize()
                     }
                 } else {
@@ -585,8 +585,8 @@ struct MacHomeComposerBar: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .frame(minHeight: 40)
-        .background(RoundedRectangle(cornerRadius: 20, style: .circular).fill(Live.red.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .circular).strokeBorder(Live.red.opacity(0.35), lineWidth: 0.75))
+        .background(RoundedRectangle(cornerRadius: 20, style: .circular).fill(Live.brass.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .circular).strokeBorder(Live.brass.opacity(0.35), lineWidth: 0.75))
         .accessibilityIdentifier("mac-home-recording")
     }
 

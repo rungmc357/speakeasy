@@ -623,7 +623,8 @@ final class HistoryStore: ObservableObject {
     func send() {
         if slashOpen, let skill = slash.highlightedSkill { pickSkill(skill); return }
         if asksSendMode {
-            guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            guard attachments.ready else { attachments.notice = "Wait for the upload to finish, or remove it."; return }
+            guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.serverIDs.isEmpty else { return }
             choosingSendMode = true
             return
         }

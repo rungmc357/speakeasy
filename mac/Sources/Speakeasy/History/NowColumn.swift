@@ -488,7 +488,7 @@ struct MacNowCard: View {
     }
 
     @ViewBuilder private func optionButtons(_ q: NowQuestion) -> some View {
-        ForEach(Array(q.options.prefix(3).enumerated()), id: \.element.id) { i, option in
+        ForEach(Array(q.options.enumerated()), id: \.element.id) { i, option in
             HomePill(option.text, prominent: i == (q.recommended ?? -1)) { now.answer(item, option: option) }
         }
     }

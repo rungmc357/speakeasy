@@ -30,6 +30,8 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     /// nil while the window is closed (or was never opened).
     private(set) var mode: Mode?
     let morph = WindowMorph()
+    private var transitionGeneration = 0
+    private(set) var appSessionActive = false
     private lazy var appHost: NSView = makeAppHost()
     private var barHost: NSView?
     private var callHost: NSHostingView<MacCallScreen>?
@@ -53,20 +55,27 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     /// Show the window as `target`, in place. `nil` closes it.
     func present(_ target: Mode?, animated: Bool = true) {
+        transitionGeneration &+= 1
+        let generation = transitionGeneration
         guard let target else { closeWindow(); return }
         let w = window ?? makeWindow()
         window = w
         if w.styleMask.contains(.fullScreen) && target != .app {
             // Out of full screen first; the window shrinks once it's back on the desktop.
-            pendingAfterFullScreen = { [weak self] in self?.present(target, animated: animated) }
-            w.toggleFullScreen(nil)
+            let exiting = pendingAfterFullScreen != nil
+            pendingAfterFullScreen = { [weak self] in
+                guard let self, self.transitionGeneration == generation else { return }
+                self.present(target, animated: animated)
+            }
+            if !exiting { w.toggleFullScreen(nil) }
             return
         }
         let from = onScreen ? mode : nil
         if w.isMiniaturized { w.deminiaturize(nil) }
         if from == .app { rememberAppFrame() }
         if from == .call { rememberCallSize() }
-        if target == .app { store.start() }
+        morph.cancel()
+        if target == .app { appSessionActive = true; store.start() }
         let start: NSRect? = from == nil ? nil : w.frame
         let end = frame(for: target, from: start, screen: w.screen)
         mode = target
@@ -88,19 +97,17 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         } else {
             w.orderFrontRegardless()
         }
-        let leavingApp = from == .app && target != .app
         let done = { [weak self, weak w] in
-            guard let self, let w else { return }
+            guard let self, let w, self.transitionGeneration == generation else { return }
             if shrinking { self.install(target, in: w) }
             w.settleLimits()
             w.invalidateShadow()
-            if leavingApp { self.appWillGoAway() }
+            if target != .app { self.appWillGoAway() }
             self.reportFrontmost()
         }
         if let start, animate {
             morph.run(w, from: start, to: end, duration: Self.morphDuration, done: done)
         } else {
-            morph.complete()
             w.setFrame(end, display: true)
             done()
         }
@@ -162,12 +169,12 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     private func closeWindow() {
         guard let w = window, mode != nil else { return }
-        morph.complete()
         if mode == .app { rememberAppFrame() }
         if mode == .call { rememberCallSize() }
-        let wasApp = mode == .app
+        morph.cancel()
+        pendingAfterFullScreen = nil
         mode = nil
-        if wasApp { appWillGoAway() }
+        appWillGoAway()
         w.orderOut(nil)
         onModeChanged(nil)
         onFrontmostChanged(false)
@@ -175,6 +182,8 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     /// Leaving the app's content (closing it, or collapsing it to the bar).
     private func appWillGoAway() {
+        guard appSessionActive else { return }
+        appSessionActive = false
         // SPK-670: a voice message being recorded on Home is kept unsent, not thrown away.
         MacHomeComposerModel.shared.holdRecording()
         store.stop()
@@ -299,10 +308,12 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard mode != nil else { return }
+        transitionGeneration &+= 1
         if mode == .app { rememberAppFrame() }
-        let wasApp = mode == .app
+        morph.cancel()
+        pendingAfterFullScreen = nil
         mode = nil
-        if wasApp { appWillGoAway() }
+        appWillGoAway()
         onModeChanged(nil)
         onFrontmostChanged(false)
     }

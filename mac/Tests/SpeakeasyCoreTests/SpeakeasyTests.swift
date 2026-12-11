@@ -218,6 +218,14 @@ final class ServerSettingsTests: XCTestCase {
 final class PanelVisibilityTests: XCTestCase {
     let t0 = Date(timeIntervalSince1970: 1000)
 
+    func testUnifiedWindowIdleShortcutStartsInsteadOfHidingLegacyPanel() {
+        for state: ConnectionPhase in [.idle, .ended(.complete), .failed("Offline")] {
+            XCTAssertEqual(hotkeyAction(connection: state, panelVisible: true, unifiedWindow: true), .startCall)
+            XCTAssertEqual(hotkeyAction(connection: state, panelVisible: true), .hidePanel)
+        }
+        XCTAssertEqual(hotkeyAction(connection: .live, panelVisible: true, unifiedWindow: true), .endCall)
+    }
+
     func testHotkeyNeverLeavesPanelStuck() {
         XCTAssertEqual(hotkeyAction(connection: .idle, panelVisible: false), .startCall)
         XCTAssertEqual(hotkeyAction(connection: .live, panelVisible: true), .endCall)

@@ -1422,6 +1422,9 @@ public final class NativeVoiceClient: VoiceCallClient {
     }
 
     private func finishCall(_ finalization: Finalization) {
+        // A unified window may never hide. Only the independent Work view needs ticks now.
+        stopTicker()
+        if model.state.workOnly || model.workExpanded { startTicker() }
         stopEarlyCapture()
         resetRoom()   // what listening mode heard lives only as long as the call it was used for
         model.selectedTaskID = nil
