@@ -70,7 +70,7 @@ class SecureInputMixin:
     def _secure_notify(self, pending: S.Pending) -> None:
         key = pending.target.key
         milestone, body = {
-            "secret": ("Waiting for you: a key, in a secure box", f"Your agent needs your {pending.label}"),
+            "secret": ("Waiting for you: enter a key securely", f"Your agent needs your {pending.label}"),
             "sudo": ("Waiting for you: your Mac's password for one command",
                      "Your agent needs your Mac's password to run a command"),
             "login": (f"Waiting for you: a login for {pending.site}", f"Your agent needs a login for {pending.site}"),
