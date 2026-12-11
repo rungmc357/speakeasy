@@ -140,6 +140,8 @@ def on_loop(coro: Any, loop: asyncio.AbstractEventLoop) -> Any:
         try:
             return future.result(LOOP_GONE_POLL_S)  # short waits: _EXITING and a stopped loop are noticed
         except concurrent.futures.TimeoutError:
+            if future.done():  # The coroutine itself may have raised TimeoutError.
+                return future.result()
             if _EXITING.is_set() or loop.is_closed() or not loop.is_running():
                 future.cancel()
                 raise RuntimeError("the call's event loop stopped") from None

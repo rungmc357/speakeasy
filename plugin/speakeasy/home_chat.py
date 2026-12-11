@@ -143,8 +143,8 @@ P_DEEPER = ("{question}\n\n(Home already gave a quick answer from one search: \u
             "was wrong.)")
 PART_ACK, ANSWER = "ack", "answer"  # home_messages.part: the acknowledgement (above the capsule) / what follows it
 # SPK-407: a job Home's chat started says in the thread when it is done ("done": one per run, not part
-# of any exchange). It waits DONE_GRACE_S after the job settles: an answer opened or heard on a call by
-# then gets no line. While a live call follows the job the voice tells it, so the wait is longer.
+# of any exchange). Written answers go up at settlement. Keep the narration grace for stop notices
+# (including inferred interruptions that the real final event may still correct).
 PART_DONE = "done"
 DONE_GRACE_S = 6.0
 DONE_CALL_GRACE_S = 45.0
@@ -983,9 +983,12 @@ class HomeChat:
             logger.debug("speakeasy: Home's interrupted turns weren't checked", exc_info=True)
 
     # -- SPK-407: a job Home's chat started says when it's done -----------------------------------
+    def _finish_grace(self, status: str | None) -> float:
+        return 0.0 if status == "completed" else max(0.0, float(self.done_grace_s))
+
     def note_settled(self, key: str, status: str) -> None:
         """``Store.settle_listeners``: a task moved to a final state. When a Home message started it (or
-        the job it continues), its finish line is due after a short grace. A second final event for the
+        the job it continues), publish its written answer immediately. A second final event for the
         same run (Hermes correcting an "interrupted" the sweep inferred) never adds a line: a line not
         yet posted reads the run as it is then, and an "it stopped" line already posted is corrected."""
         if status not in FINISHED:
@@ -995,11 +998,15 @@ class HomeChat:
             if origin is None:
                 return
             run_id, user_id = origin
-            grace = max(0.0, float(self.done_grace_s))   # a live call's longer wait is applied on delivery
+            grace = self._finish_grace(status)
             with self.store._lock, self.store._db:
                 fresh = self.store._db.execute(
                     "INSERT OR IGNORE INTO home_done (run_id, idem_key, reply_to, due, state) VALUES (?,?,?,?,'due')",
                     (run_id, key, user_id, self.clock() + grace)).rowcount == 1
+                if not fresh and status == "completed":
+                    # A real answer supersedes an inferred interruption still in its grace period.
+                    fresh = self.store._db.execute(
+                        "UPDATE home_done SET due=? WHERE run_id=? AND state='due'", (self.clock() + grace, run_id)).rowcount == 1
             if not fresh:
                 self._correct_done(run_id, key)
             elif grace <= 0:
@@ -1032,7 +1039,7 @@ class HomeChat:
     def _deliver(self, run_id: str, key: str, reply_to: str | None, due: float, now: float) -> bool:
         status = self.store.run_status(key)
         settled = (self.store.run_row(key) or {}).get("settled_at")
-        if (settled and self.done_grace_s > 0 and now < float(settled) + self.done_call_grace_s
+        if (settled and self._finish_grace(status) > 0 and now < float(settled) + self.done_call_grace_s
                 and now - due <= DONE_STALE_S and self._call_follows(key)):
             # The live call follows this job: its voice tells the answer, so the line waits longer.
             later = float(settled) + self.done_call_grace_s
@@ -2621,14 +2628,21 @@ class HomeChat:
             return None, None
         from .router import _profile_scope
         route = self.route()
-        kwargs: dict[str, Any] = dict(messages=messages, temperature=0.3, max_tokens=MAX_TOKENS,
-                                      timeout=TIMEOUT_S, tools=TOOLS)
+        deadline = time.monotonic() + TIMEOUT_S
+
+        def attempt(**target: Any) -> Any:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Home coordinator deadline expired")
+            return call_llm(**target, messages=messages, temperature=0.3, max_tokens=MAX_TOKENS,
+                            timeout=remaining, tools=TOOLS)
+
         with _profile_scope():
             try:
                 if route.get("task"):
-                    response = call_llm(task=route["task"], **kwargs)
+                    response = attempt(task=route["task"])
                 else:
-                    response = call_llm(provider=route["provider"], model=route["model"], **kwargs)
+                    response = attempt(provider=route["provider"], model=route["model"])
                     if route.get("source") == "chosen":
                         self._mark_failed(f"{route['provider']}/{route['model']}", failed=False)
             except Exception as exc:
@@ -2649,7 +2663,7 @@ class HomeChat:
                     nxt = self.route()
                     if nxt.get("source") == "auto" and (nxt.get("provider"), nxt.get("model")) != tried:
                         try:
-                            response = call_llm(provider=nxt["provider"], model=nxt["model"], **kwargs)
+                            response = attempt(provider=nxt["provider"], model=nxt["model"])
                             route = nxt
                         except Exception:
                             self._mark_failed(f"{nxt['provider']}/{nxt['model']}")
@@ -2659,12 +2673,12 @@ class HomeChat:
                         and (str(main["provider"]), str(main["default"])) != tried):
                     try:
                         route = {"provider": str(main["provider"]), "model": str(main["default"]), "source": "main"}
-                        response = call_llm(provider=route["provider"], model=route["model"], **kwargs)
+                        response = attempt(provider=route["provider"], model=route["model"])
                     except Exception:
                         response = None
                 if response is None:
                     route = {"task": FALLBACK_TASK}
-                    response = call_llm(task=FALLBACK_TASK, **kwargs)
+                    response = attempt(task=FALLBACK_TASK)
         return self._answer_of(response, extract), self._served(response, route)
 
     @staticmethod

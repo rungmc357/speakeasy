@@ -117,7 +117,8 @@ def test_after_its_grace_the_line_goes_up_though_the_chat_worker_marked_it_told(
     chat = service.home_chat
     now = [time.time()]
     chat.clock = lambda: now[0]
-    chat.done_grace_s = 600
+    # Exercise delayed delivery of legacy rows independently of the new instant written path.
+    chat._finish_grace = lambda status: 600
     run_id, _ = start_held(server, service, hermes)
     key = finish(service, hermes, run_id)
     wait_for(lambda: _state(service, run_id) == "due" and service.store.is_seen(key))
@@ -131,7 +132,8 @@ def test_an_answer_opened_or_heard_on_the_call_before_the_line_lands_gets_none(s
     chat = service.home_chat
     now = [time.time()]
     chat.clock = lambda: now[0]
-    chat.done_grace_s = 600
+    # Exercise delayed delivery of legacy rows independently of the new instant written path.
+    chat._finish_grace = lambda status: 600
     opened, _ = start_held(server, service, hermes, "c_open")
     finish(service, hermes, opened)
     wait_for(lambda: chat.deliver_due() == [] and _state(service, opened) == "due")
@@ -155,7 +157,8 @@ def test_an_answer_opened_or_heard_on_the_call_before_the_line_lands_gets_none(s
 
 def test_a_line_due_while_the_plugin_was_down_goes_up_once_after_the_restart(server, service, hermes):
     chat = service.home_chat
-    chat.done_grace_s = 600
+    # Exercise delayed delivery of legacy rows independently of the new instant written path.
+    chat._finish_grace = lambda status: 600
     run_id, _ = start_held(server, service, hermes)
     finish(service, hermes, run_id)
     wait_for(lambda: _state(service, run_id) == "due")
@@ -173,7 +176,8 @@ def test_a_status_asked_on_a_call_while_it_ran_is_not_hearing_its_answer(server,
     chat = service.home_chat
     now = [time.time()]
     chat.clock = lambda: now[0]
-    chat.done_grace_s = 600
+    # Exercise delayed delivery of legacy rows independently of the new instant written path.
+    chat._finish_grace = lambda status: 600
     run_id, _ = start_held(server, service, hermes)
     key = service.store.key_for_run(run_id)
     asked = time.time()
@@ -204,7 +208,8 @@ def test_a_live_call_following_the_job_gets_longer_to_tell_it(server, service, h
     chat = service.home_chat
     now = [time.time()]
     chat.clock = lambda: now[0]
-    chat.done_grace_s = 600
+    # Exercise delayed delivery of legacy rows independently of the new instant written path.
+    chat._finish_grace = lambda status: 600
     chat.done_call_grace_s = 900
     run_id, _ = start_held(server, service, hermes)
     key = finish(service, hermes, run_id)
