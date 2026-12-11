@@ -111,7 +111,7 @@ def spoken_preview(view) -> str:
     for field in view.get('fields', []):
         parts.append(field['label'] + ': ' + field['value'] + (' (agent guessed)' if field['guessed'] else ''))
     preview = '. '.join(parts)
-    return '' if len(preview) > SPOKEN_PREVIEW_MAX or unsafe_speech(preview) else preview
+    return '' if len(preview) > SPOKEN_PREVIEW_MAX or unsafe_speech(preview, exact_preview=True) else preview
 
 
 async def present(worker, delegation_id, task, index, view, *, changed=False):

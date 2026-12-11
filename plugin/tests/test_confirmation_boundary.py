@@ -40,6 +40,13 @@ def test_ledger_survives_slot_change(tmp_path, restart):
     assert not C.claim(s, 'run_card', 1, card['sha256'], 'approve', source='tap')[2]
 
 
+def test_progress_file_is_not_a_domain_exception_for_previews_or_links():
+    assert text.speech_output('Reading cart.py.') == 'Reading cart.py.'
+    assert text.unsafe_speech('Reading cart.py.', exact_preview=True)
+    for term in ('cart.py/item', 'https://cart.py', 'example.biz', '/var/log/cart.py'):
+        assert text.unsafe_speech('Reading ' + term)
+
+
 def test_append_is_not_playback():
     worker, decisions = voice_worker()
     worker.append.return_value = None

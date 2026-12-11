@@ -776,13 +776,20 @@ _SPOKEN_CREDENTIAL = re.compile(
     r"(?i)\b(?:pin|otp|passcode|verification code|one.time code|cvv|cvc)\b[^.!?\d]{0,100}\d")
 
 
-def unsafe_speech(value: str) -> bool:
+_PROGRESS_FILENAME = re.compile(
+    r"(?i)\b((?:reading|read|editing|edited|patched|tests in|come from) )[-\w]+\.(?:py|log|html|json)(?=[.,;!]?(?:\s|$))")
+
+
+def unsafe_speech(value: str, *, exact_preview: bool = False) -> bool:
     """Check the exact outgoing words, including terms split across formatting."""
     plain = re.sub(r"[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f*]", "", value)
-    return ("`" in value or any(pattern.search(plain) for pattern in (
+    # A progress line can name a file without its path. Only discount that
+    # context for bare-domain detection, never for URLs, paths or consent terms.
+    domains = plain if exact_preview else _PROGRESS_FILENAME.sub(r"\1file", plain)
+    return ("`" in value or bool(_SPOKEN_DOMAIN.search(domains)) or any(pattern.search(plain) for pattern in (
         SENSITIVE_TEXT_RE, SPOKEN_SECRET_RE, SPOKEN_NUMBER_SECRET_RE, _SPOKEN_CREDENTIAL,
         URL_RE, URL_SECRET_RE, OPAQUE_RE, SECRET_FILE_RE, HOME_PATH_RE, _SPOKEN_PATH_RE,
-        _SPOKEN_DOMAIN, SHELL_MARK_RE)) or any(looks_like_command(line[:1500])
+        SHELL_MARK_RE)) or any(looks_like_command(line[:1500])
         for line in re.split(r"\n|(?<=[.!?:])\s+", value)))
 
 
