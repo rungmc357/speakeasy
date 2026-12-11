@@ -191,7 +191,7 @@ def claim(store: Any, run_id: str, index: int, expected: str, action: str, *, so
     Returned bool says whether dispatch is newly authorized. A retry only reads the state.
     Updating the saved result in the same transaction keeps all client surfaces in agreement.
     """
-    if source not in {"tap", "voice", "walkie"} or (source == "voice" and not live_call):
+    if source not in {"tap", "voice"} or (source == "voice" and not live_call):
         raise Conflict("Outside a live call, tap the card to approve.")
     if action not in {"approve", "cancel"}:
         raise Conflict("Unknown confirmation action.")
@@ -200,6 +200,9 @@ def claim(store: Any, run_id: str, index: int, expected: str, action: str, *, so
             run_id TEXT NOT NULL, card_index INTEGER NOT NULL, sha256 TEXT NOT NULL,
             state TEXT NOT NULL, source TEXT NOT NULL,
             PRIMARY KEY(run_id, card_index, sha256))""")
+        # Serialize across connections. Legacy slots are diagnostic, never identity.
+        if not store._db.in_transaction:
+            store._db.execute("BEGIN IMMEDIATE")
         row = store._db.execute("SELECT idem_key,result_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
             raise Conflict("That confirmation is no longer available.")
@@ -212,8 +215,8 @@ def claim(store: Any, run_id: str, index: int, expected: str, action: str, *, so
         if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected) or not hmac.compare_digest(expected, digest(view)) or expected != view.get("sha256"):
             raise Conflict("The preview changed. Review it and approve again.")
         consumed = store._db.execute(
-            "SELECT state FROM confirmation_claims WHERE run_id=? AND card_index=? AND sha256=?",
-            (run_id, index, expected)).fetchone()
+            "SELECT state FROM confirmation_claims WHERE run_id=? AND sha256=?",
+            (run_id, expected)).fetchone()
         if consumed:
             view["state"], view["actions"] = consumed[0], []
             if consumed[0] == "replaced":
@@ -310,7 +313,7 @@ def recover(store: Any) -> int:
                     continue
                 spent = store._db.execute(
                     "SELECT 1 FROM confirmation_claims c JOIN runs r ON r.run_id=c.run_id "
-                    "WHERE r.idem_key=? AND c.card_index=? AND c.sha256=?", (key, index, view.get("sha256"))).fetchone()
+                    "WHERE r.idem_key=? AND c.sha256=?", (key, view.get("sha256"))).fetchone()
                 if spent:
                     view.update(state="unverified", actions=[], error="This preview was already used. Check the service before starting a new action.")
                     repaired = True
@@ -323,12 +326,14 @@ def recover(store: Any) -> int:
             if row:
                 result = json.loads(row[1] or "{}")
                 views = result.get("views", [])
-                if 0 <= index < len(views) and views[index].get("sha256") == expected:
-                    views[index].update(state="unverified", actions=[], error="Connection was interrupted after approval. Check the service before trying again.")
+                for view in views:
+                    if view.get("kind") != "confirm" or view.get("sha256") != expected or view.get("state") != "approved":
+                        continue
+                    view.update(state="unverified", actions=[], error="Connection was interrupted after approval. Check the service before trying again.")
                     store._db.execute("UPDATE runs SET result_json=? WHERE idem_key=?", (canonical(result), row[0]))
                     changed += 1
-            store._db.execute("UPDATE confirmation_claims SET state='unverified' WHERE run_id=? AND card_index=? AND sha256=?",
-                              (run_id, index, expected))
+            store._db.execute("UPDATE confirmation_claims SET state='unverified' WHERE run_id=? AND sha256=?",
+                              (run_id, expected))
     return changed
 
 

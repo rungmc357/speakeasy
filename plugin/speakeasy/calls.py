@@ -2697,6 +2697,7 @@ class SidebandWorker:
             else:
                 await self.append(kind, None, held.strip())
         if kind == "session.commentary.append":
+            content = text_mod.speech_output(content)
             target.said_at = time.monotonic()  # the call pulse counts from here
         if target is self and kind == "session.commentary.append" and (self.interaction.standby
                                                                         or self.interaction.wake_held):

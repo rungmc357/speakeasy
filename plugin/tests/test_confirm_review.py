@@ -37,7 +37,7 @@ def test_spoken_offer_contains_all_consent_terms(kind):
         assert item["name"] in speech and str(item["quantity"]) in speech
     for field in card.get("fields", []):
         assert field["value"] in speech and "agent guessed" in speech
-    assert worker.confirmation_offers[("task", 0)][0] == card["sha256"]
+    assert not worker.confirmation_offers and 'tap' in speech.lower()
 
 
 def test_share_and_subscription_exact_identifying_terms():

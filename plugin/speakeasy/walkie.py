@@ -8,10 +8,7 @@ and starts the same jobs), and the reply says what happened in one ``status``:
 - ``heard``: the words arrived and the answer is still being worked out (an acknowledgement may
   already be there to say); poll for the rest.
 - ``started``: a job is running; ``task_id`` names it. Poll for its spoken result.
-- ``needs_confirmation``: something risky waits for a yes. When ``confirm.by_voice`` is true the
-  ``say`` text is the whole exact preview, and the device's next clip answering "yes" or "no"
-  decides it (within ``OFFER_S``, for that exact preview only, once). Otherwise it must be approved
-  in the Speakeasy app (a step Hermes asked about, an email draft, a preview too long to read out).
+- ``needs_confirmation``: review and decide in the app. Polling cannot attest to playback.
 - ``done``: the answer, or the job's spoken result.
 - ``error``: nothing could be done (no words in the clip, the job stopped); ``say`` says so.
 
@@ -190,11 +187,8 @@ class Walkie:
         return None
 
     def _answer_offer(self, device_id: str, client_id: str | None, words: str) -> str | None:
-        """The device's next clip after a preview was read out: a yes or a no decides that exact
-        preview (once); a vague yes ("always", "for the session") is asked again; anything else is a
-        new message and leaves the preview waiting."""
+        """Intercept a reply to a pending card, including pre-upgrade offers. Never authorize it."""
         from . import router
-        from .confirms import Conflict
         holder = self._latest_offer(device_id)
         offer = holder["offer"] if holder else None
         if holder is None or not offer or self.clock() - float(offer.get("at") or 0) > OFFER_S:
@@ -204,27 +198,15 @@ class Walkie:
             choice = "deny"   # "no, don't buy it": cancelling is the safe reading of a leading no
         if choice is None:
             return None
-        if choice not in {"yes", "once", "deny"}:
-            return self._insert(device_id, client_id, "said", status="needs_confirmation", said=SAY_YES_OR_NO,
-                                transcript=words, run_id=offer["run_id"])
-        self._set_offer(holder["turn_id"], None)   # one answer per reading, whatever it decides
+
         view = self._pending_view(offer["run_id"], int(offer["index"]))
         if view is None or view.get("sha256") != offer["sha256"]:
             # The card changed or was decided elsewhere since it was read out: never spend a yes on it.
             return self._insert(device_id, client_id, "said", status="error", transcript=words,
                                 run_id=offer["run_id"],
                                 said="That preview changed or was already decided. Nothing was approved.")
-        from .confirm_actions import decide
-        action = "cancel" if choice == "deny" else "approve"
-        try:
-            got = decide(self.svc, offer["run_id"], int(offer["index"]), offer["sha256"], action, source="walkie")
-            said, ok = str(got.get("message") or "The decision was recorded."), bool(got.get("ok", True))
-        except Conflict as exc:
-            said, ok = str(exc), False
-        return self._insert(device_id, client_id, "confirm", status=None if ok else "error", said=said,
-                            transcript=words, run_id=offer["run_id"], answer=action,
-                            offer=json.dumps({"run_id": offer["run_id"], "index": int(offer["index"]),
-                                              "sha256": offer["sha256"], "at": 0}))
+        return self._insert(device_id, client_id, "said", status="needs_confirmation", said=APPROVE_IN_APP,
+                            transcript=words, run_id=offer["run_id"])
 
     def _latest_offer(self, device_id: str) -> dict[str, Any] | None:
         """The preview this device heard last (newest reading, whichever turn read it)."""
@@ -248,6 +230,10 @@ class Walkie:
 
     def view(self, row: dict[str, Any], transcript: bool = False) -> dict[str, Any]:
         status, say, extra = self._state(row)
+        from .text import speech_output
+        say = speech_output(say)
+        if status == 'needs_confirmation':
+            extra['confirm'] = {'by_voice': False}
         out: dict[str, Any] = {"turn_id": row["turn_id"], "status": status, "say": say,
                                "say_id": hashlib.sha256(say.encode()).hexdigest()[:16] if say else None,
                                "audio_url": f"/voice/walkie/{row['turn_id']}/audio" if say else None,
@@ -361,22 +347,25 @@ class Walkie:
 
     def _offer(self, row: dict[str, Any], run_id: str, index: int, view: dict[str, Any],
                lead: str = "Before I do that: ") -> tuple[str, str, dict[str, Any]]:
-        """Read out the whole exact preview and remember that this device heard this digest now, so
-        its next clip can answer it. A preview too long to read safely goes to the app instead."""
-        from .confirm_voice import SPOKEN_PREVIEW_MAX, spoken_preview
+        """Remember only enough to redirect a reply to the app. No playback evidence."""
+        from .confirm_voice import spoken_preview
+        # The work projection can decorate the card. Speak only the exact, still
+        # pending record used by the decision route, not a projected snapshot.
+        current = self._pending_view(run_id, index)
+        if not current or current.get('sha256') != view.get('sha256'):
+            return 'needs_confirmation', APPROVE_IN_APP, {'confirm': {'by_voice': False}}
         try:
-            preview = spoken_preview(view)
+            preview = spoken_preview(current)
         except (KeyError, TypeError, IndexError):
             preview = ""
-        if not preview or len(preview) > SPOKEN_PREVIEW_MAX:
-            return "needs_confirmation", TOO_LONG_TO_READ, {"confirm": {"by_voice": False}}
+
         offer = row.get("offer") or {}
         if offer.get("sha256") != view.get("sha256") or self.clock() - float(offer.get("at") or 0) > OFFER_S / 2:
-            # A new preview, or one read out a while ago: its clock restarts as the device hears it again.
+
             self._set_offer(row["turn_id"], {"run_id": run_id, "index": index, "sha256": view["sha256"],
                                              "at": self.clock()})
-        return ("needs_confirmation", lead + preview + ". Approve this preview? Say yes or no.",
-                {"confirm": {"by_voice": True, "expires_in_s": int(OFFER_S)}})
+        words = lead + preview + '. ' if preview else ''
+        return 'needs_confirmation', words + APPROVE_IN_APP, {'confirm': {'by_voice': False}}
 
     # -- speech ----------------------------------------------------------------------------------
     def audio(self, turn_id: str, device_id: str) -> tuple[bytes, str]:

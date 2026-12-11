@@ -4,7 +4,7 @@ import json
 import pytest
 from speakeasy import confirms as C, confirm_actions as A, confirm_voice as V
 from test_confirms import checkout, store
-from test_confirm_actions import service, state, voice_worker
+from test_confirm_actions import service, state, voice_worker, playback_worker
 from fakes import locked_db, store_sql
 
 
@@ -43,24 +43,28 @@ def test_focus_on_unrelated_task_does_not_approve_only_card():
 
 
 def test_new_price_is_spoken_again_and_never_spends_old_yes():
-    worker, decisions = voice_worker()
+    worker, decisions = playback_worker()
     asyncio.run(V.answer(worker, "first", 1, "yes"))
     raw = checkout(); raw["details"].update(subtotal="90.00", total="96.40")
     changed = C.clean(raw)
     worker.store.run_result = lambda run: ("key", {"views": [changed]})
+    worker.interaction.confirmation_playback = V.Playback(1, 0, 1, ('old_yes', 2, 'yes'))
     asyncio.run(V.answer(worker, "old_yes", 2, "yes"))
     assert decisions == []
     assert "preview changed" in worker.append.call_args.args[2].lower()
     assert "96.40" in worker.append.call_args.args[2]
+    worker.interaction.confirmation_playback = V.Playback(1, 0, 2, ('new_yes', 3, 'yes'))
     asyncio.run(V.answer(worker, "new_yes", 3, "yes"))
     assert len(decisions) == 1 and decisions[0][2] == changed["sha256"]
 
 
 def test_spoken_offer_expires_and_requires_reask():
-    worker, decisions = voice_worker()
+    from dataclasses import replace
+    worker, decisions = playback_worker()
     asyncio.run(V.answer(worker, "first", 1, "yes"))
-    key = ("task", 0); digest, stamp = worker.confirmation_offers[key]
-    worker.confirmation_offers[key] = (digest, stamp - 121)
+    offer = worker.confirmation_offers['latest']
+    worker.confirmation_offers['latest'] = replace(offer, at=offer.at - 121)
+    worker.interaction.confirmation_playback = V.Playback(1, 0, 1, ('late', 2, 'yes'))
     asyncio.run(V.answer(worker, "late", 2, "yes"))
     assert decisions == []
 

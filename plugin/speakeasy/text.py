@@ -771,11 +771,32 @@ _SPOKEN_PATH_RE = re.compile(r"(?<![\w/])~?/(?:[\w.@-]+/)+(?:[\w@-]+(?:\.[\w@-]+
 _SPOKEN_LINK = "\u2060LINK\u2060"   # a URL's place, held through the sentence split so its sentence goes
 
 
+_SPOKEN_DOMAIN = re.compile(r"(?i)\b(?:www\.|[a-z][a-z0-9+.-]*://|[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|ai|dev|app|co|invalid|test)\b)")
+_SPOKEN_CREDENTIAL = re.compile(r"(?i)\b(?:pin|otp|passcode|verification code|one.time code|cvv|cvc)\b\W*(?:is\s+)?\d")
+
+
+def unsafe_speech(value: str) -> bool:
+    """Check the exact outgoing words, including terms split across formatting."""
+    plain = re.sub(r"[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f*]", "", value)
+    return ("`" in value or any(pattern.search(plain) for pattern in (
+        SENSITIVE_TEXT_RE, SPOKEN_SECRET_RE, SPOKEN_NUMBER_SECRET_RE, _SPOKEN_CREDENTIAL,
+        URL_RE, URL_SECRET_RE, OPAQUE_RE, SECRET_FILE_RE, HOME_PATH_RE, _SPOKEN_PATH_RE,
+        _SPOKEN_DOMAIN, SHELL_MARK_RE)) or any(looks_like_command(line[:1500])
+        for line in re.split(r"\n|(?<=[.!?:])\s+", value)))
+
+
+def speech_output(value: str) -> str:
+    # Don't rewrite safe text (in particular exact prices, repeated terms and punctuation).
+    return "Please review the details in the app." if value and unsafe_speech(value) else value
+
+
 def _script_sentences(text: str) -> list[str]:
     """Sentences fit to say aloud: no secrets, URLs, paths, commands or code (a sentence that needs one
     goes; it is on screen)."""
     text = re.sub(r"(?m)^\s*\|?\s*:?-{3,}.*$", "", text)                     # table rules
     text = re.sub(r"(?m)^\s*\|(.*)\|\s*$", lambda m: m.group(1).replace("|", ", ") + ".", text)
+    # Mark before markdown normalization strips the code delimiters.
+    text = re.sub(r"```.*?(?:```|$)|`[^`\n]*(?:`|$)", _SPOKEN_LINK, text, flags=re.S)
     text = URL_RE.sub(_SPOKEN_LINK, text)
     text = re.sub(r"(?i)\b(?:www\.)?[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|ai|dev|app|co)(?:/\S*)?", _SPOKEN_LINK, text)
     text = _SPOKEN_PATH_RE.sub(_SPOKEN_LINK, text)
@@ -783,9 +804,7 @@ def _script_sentences(text: str) -> list[str]:
     for _, sentence in _sentences(text):
         if _SPOKEN_LINK in sentence:
             continue
-        if (SENSITIVE_TEXT_RE.search(sentence) or URL_SECRET_RE.search(sentence) or OPAQUE_RE.search(sentence)
-                or SECRET_FILE_RE.search(sentence) or looks_like_command(sentence) or SHELL_MARK_RE.search(
-                    sentence) or "`" in sentence):
+        if unsafe_speech(sentence):
             continue
         sentence = _without_deferral(sentence)
         if len(sentence.split()) >= 1 and re.search(r"[A-Za-z0-9]", sentence):
@@ -979,7 +998,7 @@ def split_result(output: Any, image_roots: tuple[Path, ...], fallback_spoken: st
         listed = "\n".join(f"{i + 1}. {option_text(o)}" + (" (recommended)" if question.get("recommended") == i else "")
                            for i, o in enumerate(question["options"]))
         full = ((full or "") + f"\n\n**{question['question']}**\n{listed}").strip()
-    result: dict[str, Any] = {"spoken": spoken, "full": full or spoken}
+    result: dict[str, Any] = {"spoken": speech_output(spoken), "full": full or spoken}
     if screen:
         result["screen"] = screen   # shown above the card (Home's line, notifications); spoken is for the ear
     if points := summary_points(full):
