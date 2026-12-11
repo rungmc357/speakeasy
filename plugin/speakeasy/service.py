@@ -1829,6 +1829,9 @@ class VoiceService(SecureInputMixin):
             # uses up one of the call's automatic reconnects.
             woke, source.wake_held = source.wake_held, False
             interaction.wake_say = source.wake_say
+            interaction.wake_sender = source.wake_sender
+            interaction.inherited_voice_ids.update(run.say_id for run in source.runs.values())
+            interaction.resumed_from = source.interaction_id
             interaction.wake_say.extend(source.wake_lines)
             source.wake_lines.clear()
             dropped_at, drop_count = source.dropped_at, source.drop_count
@@ -1843,7 +1846,6 @@ class VoiceService(SecureInputMixin):
         interaction.room = room
         interaction.room_nudged = room_nudged   # an empty request after listening is handled once per call (the voice waits)
         interaction.history = history
-        interaction.resumed_from = source.interaction_id
         interaction.revision = source.revision
         interaction.drop_count = drop_count + (1 if drop_held and not woke else 0)
         if drop_held and woke:

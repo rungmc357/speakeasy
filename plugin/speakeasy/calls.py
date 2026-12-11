@@ -931,7 +931,8 @@ class Interaction:
     # On the call reopened by a wake: the lines still to say. GPT-Live never speaks first from its
     # instructions alone (live test, Dec 8), so they go in as a commentary once the session starts.
     wake_say: list[str] = dataclasses.field(default_factory=list)
-    wake_sending: bool = False
+    wake_sender: threading.Lock = dataclasses.field(default_factory=threading.Lock, repr=False)
+    inherited_voice_ids: set[str] = dataclasses.field(default_factory=set, repr=False)
     history: list[dict[str, str]] = dataclasses.field(default_factory=list)
     resumed_from: str | None = None
     device_id: str = ""
@@ -1945,14 +1946,12 @@ class SidebandWorker:
         """A call reopened from Standby (SPK-729): say what woke it, now. Once per call: the session's
         start event and the attach fallback both call this, whichever comes first."""
         call = self.interaction
-        with call.lock:
-            if call.wake_sending or call.successor or not call.wake_say:
-                return
-            call.wake_sending = True
+        if not call.wake_say or not call.wake_sender.acquire(blocking=False):
+            return
         try:
             while True:
                 with call.lock:
-                    if call.successor or not call.wake_say:
+                    if call.successor or call.call_closed or not call.wake_say:
                         return
                     chunk = "\n".join(call.wake_say)[:2000]
                 # Standby is sideband-only. Require a positive socket write, not just an open call.
@@ -1960,11 +1959,14 @@ class SidebandWorker:
                     return
                 self.said_at = time.monotonic()
                 with call.lock:
-                    rest = "\n".join(call.wake_say)[len(chunk):].removeprefix("\n")
+                    rest = "\n".join(call.wake_say)[len(chunk):]
                     call.wake_say[:] = [rest] if rest else []
         finally:
-            with call.lock:
-                call.wake_sending = False
+            call.wake_sender.release()
+            if call.successor and call.wake_say:
+                target = call.head().worker
+                if target and target.loop and target.call_connected():
+                    on_loop_soon(target.say_wake_lines(), target.loop)
 
     # -- the provider dropped the call: hold it for the app to reconnect -----------------------------
     def standby_wake(self) -> None:
@@ -2700,6 +2702,16 @@ class SidebandWorker:
             return  # a message sent to a task on purpose: the voice got its own note
         head = self.interaction.head()
         target = head.worker if head is not self.interaction else self
+        if delegation_id in head.inherited_voice_ids:
+            delegation_id = None  # provider handoff ids belong to the original socket only
+        if kind == "session.commentary.append":
+            with head.lock:
+                if head.drop_held:
+                    head.wake_lines.append(content)
+                    return
+                if head.resumed_from and not head.call_closed and (not target or not target.call_connected()):
+                    head.wake_say.append(content)
+                    return
         if target is None or target is not self and not target.call_connected():
             return
         if delegation_id and (delegation_id.startswith((EARLY_PREFIX, TYPED_WORK_PREFIX))
@@ -7113,6 +7125,13 @@ class SidebandWorker:
         owner = self.interaction
         while owner.successor is not None:
             owner = owner.successor
+        # Adoption precedes worker construction. Let the new loop attach before processing
+        # an inherited event, without ever blocking the provider's socket reader.
+        if owner is not self.interaction:
+            deadline = time.monotonic() + 2
+            while (not owner.call_closed and not owner.successor and time.monotonic() < deadline
+                   and (owner.worker is None or not owner.worker.call_connected())):
+                await asyncio.sleep(.02)
         target = owner.worker
         if owner is not self.interaction and target is not None and target is not self:
             loop = target.loop

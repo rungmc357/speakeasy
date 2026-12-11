@@ -564,7 +564,7 @@ class GrokRelayWorker(SidebandWorker):
                 await self._respond()
         elif kind == "response.function_call_arguments.done":
             rid = event.get("response_id") or self.response_id
-            if self.cancel_unidentified or rid in self.dropped_responses:
+            if self.speaking or self.cancel_unidentified or rid in self.dropped_responses:
                 return
             task = asyncio.create_task(self._function_call(event))
             self.pending_tools[task] = rid

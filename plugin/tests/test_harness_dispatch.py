@@ -5,6 +5,7 @@ import time
 
 from fakes import wait_for
 from speakeasy import codex_transport, home_chat
+from speakeasy.calls import BackendRun
 from speakeasy.prompt import builder
 from test_home_chat import coordinator, post
 from test_grok_voice import grok_server, grok_service, start_call, worker_of, xai
@@ -124,3 +125,22 @@ def test_failed_wake_is_retained_then_drained_once(server, service, payloads, mo
     event = {'event': 'run.completed'}
     asyncio.run(old.handle_hermes_event(object(), event))
     assert observed == [(worker.loop, event)]
+
+
+def test_result_during_adoption_reaches_new_socket_without_old_id(server, service, payloads, monkeypatch):
+    first, old = live(server, service)
+    first.runs['dl_original'] = BackendRun('dl_original', 1, 'idem_original', 'run_original', status='running')
+    old.feed({'type': 'session.paused'})
+    say(old, 'First result')
+    original = service._start_worker
+    def attach(call, provider, transport):
+        asyncio.run(old.append('session.commentary.append', 'dl_original', 'During attach'))
+        return original(call, provider, transport)
+    monkeypatch.setattr(service, '_start_worker', attach)
+    new = service.interaction(open_call(server, 'req_gap', first.interaction_id)['interaction_id'])
+    assert new.wake_say == ['First result', 'During attach']
+    new.worker.feed({'type': 'session.started'})
+    wait_for(lambda: not new.wake_say, 5)
+    say(new.worker, 'Later result', 'dl_original')
+    assert [(d, c) for k, d, c in new.worker.sent if k == 'session.commentary.append'] == [
+        (None, 'First result\nDuring attach'), (None, 'Later result')]
