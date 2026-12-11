@@ -35,6 +35,7 @@ let package = Package(
         ]),
         .testTarget(name: "SpeakeasyCoreTests", dependencies: ["SpeakeasyCore"], resources: [.copy("Contract")]),
         .testTarget(name: "SpeakeasyClientTests", dependencies: ["SpeakeasyCore", "SpeakeasyClient"]),
+        .testTarget(name: "SpeakeasyAppTests", dependencies: ["Speakeasy", "SpeakeasyCore", "SpeakeasyClient"]),
     ],
     swiftLanguageModes: [.v5]
 )

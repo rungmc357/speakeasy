@@ -186,6 +186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         native = NativeVoiceClient(config: app.config)
         history.voice = native.model
+        // Initial launch is not a pairing change: keep persisted pending choices.
+        history.store.backend = native.api.map { LiveHistoryBackend(api: $0) }
         MacNowPresentation.shared.openHome = { [weak self] in self?.showHistory() }
         MacNowPresentation.shared.expandCall = { [weak self] in self?.expandCall() }
         MacNowPresentation.shared.collapseCall = { [weak self] in self?.collapseCall() }
@@ -544,6 +546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             if self.active { self.native.end() }
             self.native.update(config: config)
+            self.history.bindHistory(to: self.native.api)
             self.configureIdle()
             self.updateMenu()
         }.store(in: &bag)
@@ -970,20 +973,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func showHistory() { openHistory(session: nil) }
 
     func openHistory(session: String?) {
+        history.bindHistory(to: native.api)
         let store = history.store
-        if store.backend == nil, let api = native.api { store.backend = LiveHistoryBackend(api: api) }
         store.panel = native.model
-        if store.schedules.backend == nil { store.schedules.backend = LiveScheduleBackend { [weak self] in self?.native.api } }
+        if store.schedules.backend == nil { store.schedules.backend = LiveScheduleBackend { [weak store] in (store?.backend as? LiveHistoryBackend)?.api } }
         store.supported = app.status?.capabilities?.history ?? false
         store.modelsSupported = app.status?.capabilities?.modelChoice ?? false
         store.agentsSupported = app.status?.capabilities?.agents ?? false
         store.schedulesSupported = app.status?.capabilities?.schedules ?? false
         wireHermesTranscription(app.status?.capabilities?.transcribe ?? false)
         store.voiceNotesSupported = app.status?.capabilities?.voiceNotes ?? false
-        if store.board.backend == nil { store.board.backend = LiveBoardBackend { [weak self] in self?.native.api } }
+        if store.board.backend == nil { store.board.backend = LiveBoardBackend { [weak store] in (store?.backend as? LiveHistoryBackend)?.api } }
         store.boardsSupported = app.status?.capabilities?.boards ?? false
         store.skillsSupported = app.status?.capabilities?.slashSkills ?? false
-        if store.files.backend == nil { store.files.backend = LiveAgentFilesBackend { [weak self] in self?.native.api } }
+        if store.files.backend == nil { store.files.backend = LiveAgentFilesBackend { [weak store] in (store?.backend as? LiveHistoryBackend)?.api } }
         store.filesSupported = app.status?.capabilities?.files ?? false
         // Before the server's status arrives, keep what's known (turning Home off would move a live
         // call out of the one window into the old panel).

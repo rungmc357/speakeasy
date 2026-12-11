@@ -200,6 +200,35 @@ final class HistoryStore: ObservableObject {
     @Published var now = Date()
 
     var backend: HistoryBackend?
+    private var requests: [UUID: Task<Void, Never>] = [:]
+    private var retired = false
+
+    @discardableResult
+    func sessionTask(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            defer { self?.requests[id] = nil }
+            guard self?.retired == false, !Task.isCancelled else { return }
+            await operation()
+        }
+        requests[id] = task
+        return task
+    }
+
+    /// Unlike closing a window, leaving a pairing permanently retires this store.
+    /// Late completions cannot reach the replacement, even if a transport ignores cancellation.
+    func retire() {
+        retired = true
+        backend = nil; panel = nil
+        cancelVoice(); stop(); feed = nil
+        for task in requests.values { task.cancel() }
+        requests.removeAll(); detailGenerations.removeAll()
+        attachments.discardForPairingChange()
+        drafts.removeAll(); queuedForNewChat.removeAll(); target = nil
+        conversations.removeAll(); outbox = HistoryOutbox(); list = HistoryList(shown: HistoryAutomation.shown)
+        pending.update { $0 = PickStore() }
+        schedules.backend = nil; board.backend = nil; files.backend = nil
+    }
     /// The call panel's model, set by the app: a session page shows its tasks' email drafts and
     /// pictures to look at from the same state the panel uses, so acting here clears them there.
     weak var panel: VoicePanelModel?
@@ -221,8 +250,8 @@ final class HistoryStore: ObservableObject {
         if modelsSupported { loadModels() }
         if agentsSupported { loadAgents() }
         if skillsSupported { loadSkills() }
-        if schedulesSupported, !schedules.loaded { Task { await schedules.reload() } }
-        if boardsSupported, !board.loaded { Task { await board.reload() } }
+        if schedulesSupported, !schedules.loaded { sessionTask { [weak self] in await self?.schedules.reload() } }
+        if boardsSupported, !board.loaded { sessionTask { [weak self] in await self?.board.reload() } }
         if showingBoard { board.startRefreshing() }
         if feed == nil, let live = backend as? LiveHistoryBackend {
             let api = live.api
@@ -308,7 +337,7 @@ final class HistoryStore: ObservableObject {
             list.update(id) { $0.state = .idle }   // the live feed brings the cancelled state
         }
         actionError = nil
-        Task { [weak self] in
+        sessionTask { [weak self] in
             do { try await backend.act(action, sessionID: id) } catch {
                 guard let self else { return }
                 if let removed { self.list.restore(removed.0, at: removed.1) }
@@ -321,7 +350,7 @@ final class HistoryStore: ObservableObject {
     private func showUndo(_ title: String, _ id: String) {
         undoArchive = (title, id)
         undoTask?.cancel()
-        undoTask = Task { [weak self] in
+        undoTask = sessionTask { [weak self] in
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard !Task.isCancelled else { return }
             self?.undoArchive = nil
@@ -331,7 +360,7 @@ final class HistoryStore: ObservableObject {
     func undoLastArchive() {
         guard let undo = undoArchive, let backend else { return }
         undoArchive = nil
-        Task { [weak self] in
+        sessionTask { [weak self] in
             try? await backend.act(.archive(false), sessionID: undo.id)
             self?.refresh()
         }
@@ -349,7 +378,7 @@ final class HistoryStore: ObservableObject {
         guard let backend, !list.loading else { return }
         var q = HistoryQuery(limit: HistoryList.pageSize, generation: list.generation)
         q.q = list.activeQuery; q.source = list.source; q.archived = list.archived
-        Task { [weak self] in
+        sessionTask { [weak self] in
             guard let page = try? await backend.page(q), let self else { return }
             self.list.merge(page, for: q)
         }
@@ -358,7 +387,7 @@ final class HistoryStore: ObservableObject {
     private func scheduleSearch() {
         searchTask?.cancel()
         let text = searchText
-        searchTask = Task { [weak self] in
+        searchTask = sessionTask { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled, let self else { return }
             if let q = self.list.setQuery(text) { self.run(q) }
@@ -374,7 +403,7 @@ final class HistoryStore: ObservableObject {
 
     private func run(_ query: HistoryQuery) {
         guard let backend else { return }
-        Task { [weak self] in
+        sessionTask { [weak self] in
             do {
                 let page = try await backend.page(query)
                 self?.list.apply(page, for: query)
@@ -443,7 +472,7 @@ final class HistoryStore: ObservableObject {
         showingFiles = false
         showingSchedules = true
         schedules.selected = id
-        Task { await schedules.reload() }
+        sessionTask { [weak self] in await self?.schedules.reload() }
     }
 
     /// The Board pane: the picked (or suggested) Kanban board, refreshed while it's open.
@@ -461,7 +490,7 @@ final class HistoryStore: ObservableObject {
         cancelVoice()
         showingSchedules = false
         showingFiles = true
-        Task { await files.reload() }
+        sessionTask { [weak self] in await self?.files.reload() }
     }
 
     /// A file's "Open chat": the conversation it came from.
@@ -479,7 +508,7 @@ final class HistoryStore: ObservableObject {
         let revision = modelEpoch
         detailGenerations[sessionID, default: 0] += 1
         let generation = detailGenerations[sessionID]
-        Task { [weak self] in
+        sessionTask { [weak self] in
             do {
                 let c = try await backend.conversation(sessionID)
                 guard let self, self.detailGenerations[sessionID] == generation else { return }
@@ -505,7 +534,7 @@ final class HistoryStore: ObservableObject {
     /// While the open session works, waits on you, or has a message on its way: keep it fresh.
     private func poll() {
         pollTask?.cancel()
-        pollTask = Task { [weak self] in
+        pollTask = sessionTask { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard let self, !Task.isCancelled, let id = self.target?.sessionID else { return }
@@ -552,7 +581,7 @@ final class HistoryStore: ObservableObject {
 
     func loadSkills() {
         guard let backend else { return }
-        Task { [weak self] in
+        sessionTask { [weak self] in
             if let list = try? await backend.skills() { self?.slash.skills = list; self?.slash.update(text: self?.draft ?? "") }
         }
     }
@@ -609,7 +638,7 @@ final class HistoryStore: ObservableObject {
     private func actOnQueued(_ clientID: String, _ body: @escaping (HistoryBackend, String) async throws -> Void) {
         guard let backend, let id = target?.sessionID, !queuedBusy.contains(clientID) else { return }
         queuedBusy.insert(clientID); queuedError = nil
-        Task { [weak self] in
+        sessionTask { [weak self] in
             do { try await body(backend, id) } catch { self?.queuedError = Self.message(error) }
             self?.queuedBusy.remove(clientID)
             self?.load(id)
@@ -671,12 +700,14 @@ final class HistoryStore: ObservableObject {
             }
             startingChat = true; newChatError = nil
             let files = attachments.serverIDs
-            Task { [weak self] in
+            sessionTask { [weak self] in
                 do {
                     let ref = try await backend.startChat(text: text, clientID: clientID, choice: self?.newChatModel,
                                                           agent: self?.pickedAgent?.id, attachments: files)
+                    guard !Task.isCancelled else { return }
                     await self?.openStarted(ref)
                 } catch {
+                    guard !Task.isCancelled else { return }
                     self?.startingChat = false
                     self?.newChatError = Self.message(error)
                     self?.drafts["new"] = text
@@ -700,6 +731,7 @@ final class HistoryStore: ObservableObject {
         }
         for attempt in 0..<10 {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            guard !Task.isCancelled else { return }
             guard target == .newChat else { refresh(); return }   // the user moved on
             if let page = try? await backend.page(HistoryQuery(limit: 20, generation: -1)),
                let s = page.sessions.first(where: { $0.id == ref || $0.runIDs.contains(ref) }) {
@@ -740,7 +772,7 @@ final class HistoryStore: ObservableObject {
     }
 
     private func transmit(_ request: HistoryMessageRequest, _ backend: HistoryBackend) {
-        Task { [weak self] in
+        sessionTask { [weak self] in
             do {
                 let reply = try await backend.send(request)
                 if reply.deliveredAs == .queued {
@@ -775,7 +807,7 @@ final class HistoryStore: ObservableObject {
         }
         guard let sessionID = target?.sessionID, let backend else { return }
         answering.insert(waiting.id); answerError = nil
-        Task { [weak self] in
+        sessionTask { [weak self] in
             do {
                 if let runID = waiting.runID {
                     try await backend.answerApproval(sessionID: sessionID, runID: runID, choice: choice)
@@ -793,7 +825,7 @@ final class HistoryStore: ObservableObject {
         guard let sessionID = target?.sessionID, let backend, !answering.contains(item.id) else { return }
         answering.insert(item.id); answerError = nil
         let value: Any? = { if case .null = action.value { return nil }; return action.value.foundation }()
-        Task { [weak self] in
+        sessionTask { [weak self] in
             do {
                 try await backend.cardAction(runID: item.runID, view: item.card.viewIndex, action: action.id, value: value)
             } catch { self?.answerError = Self.message(error) }
@@ -819,13 +851,13 @@ final class HistoryStore: ObservableObject {
         if replyingTo?.id == waiting.id { replyingTo = nil }
         undoQuestion = waiting
         undoTimer?.cancel()
-        undoTimer = Task { [weak self] in
+        undoTimer = sessionTask { [weak self] in
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard !Task.isCancelled else { return }
             if self?.undoQuestion?.id == waiting.id { self?.undoQuestion = nil }
         }
         let sessionID = target?.sessionID
-        Task { [weak self] in
+        sessionTask { [weak self] in
             // A plugin without question actions (404): the card stays hidden on this device only.
             try? await self?.backend?.dismissQuestion(runID: runID, undo: false)
             if let sessionID { self?.load(sessionID) }
@@ -836,8 +868,9 @@ final class HistoryStore: ObservableObject {
         guard let waiting = undoQuestion, let runID = waiting.questionRunID else { return }
         undoQuestion = nil; undoTimer?.cancel()
         let sessionID = target?.sessionID
-        Task { [weak self] in
+        sessionTask { [weak self] in
             try? await self?.backend?.dismissQuestion(runID: runID, undo: true)
+            guard !Task.isCancelled else { return }
             self?.pending.remove(runID)
             if let sessionID { self?.load(sessionID) }
         }
@@ -862,7 +895,7 @@ final class HistoryStore: ObservableObject {
 
     func loadModels() {
         guard let backend else { return }
-        Task { [weak self] in
+        sessionTask { [weak self] in
             if let c = try? await backend.models(), c.available { self?.catalog = c }
         }
     }
@@ -896,7 +929,7 @@ final class HistoryStore: ObservableObject {
         guard let backend else { return }
         if scope == .makeDefault {
             let choice = state.selection
-            Task { [weak self] in
+            sessionTask { [weak self] in
                 do {
                     try await backend.setDefaultModel(JobModelDefaults(model: choice.model, reasoning: choice.reasoning))
                     self?.loadModels()
@@ -916,9 +949,9 @@ final class HistoryStore: ObservableObject {
         modelConfirmed.removeAll() // linked pages must re-read their authoritative next-send target
         let previous = modelSave
         pendingModels[id] = choice
-        modelSaves[id] = Task { [weak self] in
+        modelSaves[id] = sessionTask { [weak self] in
             await previous?.value
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             var failure: String?
             do { try await backend.setSessionModel(SessionModelRequest(sessionID: id, choice: choice)) }
             catch { failure = Self.message(error) }
@@ -954,7 +987,7 @@ final class HistoryStore: ObservableObject {
 
     func loadAgents() {
         guard let backend else { return }
-        Task { [weak self] in
+        sessionTask { [weak self] in
             guard let r = try? await backend.agents() else { return }
             self?.roster = r
             if let picked = self?.newChatAgent, r.agent(picked) == nil { self?.newChatAgent = nil }  // no longer allowed
@@ -1027,7 +1060,7 @@ final class HistoryStore: ObservableObject {
     }
 
     private func transmit(voiceNote note: VoiceNoteRequest, session: String, _ backend: HistoryBackend) {
-        Task { [weak self] in
+        sessionTask { [weak self] in
             do {
                 let reply = try await backend.sendVoiceNote(note)
                 self?.outbox.heard(note.clientID, reply.transcript)
