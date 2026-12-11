@@ -1857,7 +1857,6 @@ class VoiceService(SecureInputMixin):
             if source.resume_owner != interaction.interaction_id:
                 raise ServiceError(409, "stale resume", reason="ended")
             source.resume_owner = None
-            source.successor = interaction
             source.paused = False
             source.pause_reason = None
             # A held drop (call_drop) resumed by the app: the same call goes on in a new voice session.
@@ -1871,17 +1870,18 @@ class VoiceService(SecureInputMixin):
             # Listening mode's room text moves to the resumed call; the paused one no longer holds it.
             room, source.room = source.room, ""
             room_nudged = source.room_nudged
-        interaction.runs.update(runs)
-        with source.lock:
+            interaction.runs.update(runs)
             interaction.carried_keys |= source.carried_keys
-        interaction.room = room
-        interaction.room_nudged = room_nudged   # an empty request after listening is handled once per call (the voice waits)
-        interaction.history = history
-        interaction.resumed_from = source.interaction_id
-        interaction.revision = source.revision
-        interaction.latest_delegation_id = source.latest_delegation_id
-        interaction.drop_count = drop_count + (1 if drop_held and not woke else 0)
-        interaction.wake_say = wake_say  # said as soon as the new voice session starts (SPK-729)
+            interaction.room = room
+            interaction.room_nudged = room_nudged
+            interaction.history = history
+            interaction.resumed_from = source.interaction_id
+            interaction.revision = source.revision
+            interaction.latest_delegation_id = source.latest_delegation_id
+            interaction.drop_count = drop_count + (1 if drop_held and not woke else 0)
+            interaction.wake_say = wake_say
+            # Publish only after the existing resume state is ready under the same lock.
+            source.successor = interaction
         if drop_held and woke:
             logger.info("speakeasy: call.standby_wake id=%s resumed=true gap_ms=%d as=%s", source.interaction_id,
                         int((time.time() - (dropped_at or time.time())) * 1000), interaction.interaction_id)
