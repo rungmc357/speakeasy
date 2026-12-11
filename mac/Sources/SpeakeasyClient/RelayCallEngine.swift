@@ -56,7 +56,18 @@ public final class RelayCallEngine: NSObject, CallTransport, URLSessionWebSocket
     private let options: Options
     private let lock = NSLock()
     // Guarded by `lock`.
-    private var micEnabled = true
+    // Protected by lock. An unmute must never revive an old conversion or queued socket write.
+    struct MicGate {
+        private(set) var enabled = true
+        private(set) var epoch: UInt64 = 0
+        mutating func set(_ value: Bool) {
+            if !value { epoch &+= 1 }
+            enabled = value
+        }
+        func accepts(_ generation: UInt64) -> Bool { enabled && generation == epoch }
+    }
+    private var mic = MicGate()
+    private var converterEpoch: UInt64 = 0 // capture thread only
     private var muteSent = false
     private var socketOpen = false
     private var closed = false
@@ -196,17 +207,21 @@ public final class RelayCallEngine: NSObject, CallTransport, URLSessionWebSocket
     // MARK: Capture
 
     private func captured(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        let epoch = mic.epoch
+        let sending = socketOpen && mic.enabled && !held && !closed
+        lock.unlock()
+        guard sending else { return }
         guard let mono = monoFloat(buffer) else { return }
         let level = rms(mono)
+        if converterEpoch != epoch { converter = nil; converterEpoch = epoch }
+        guard let pcm = convert(mono) else { return }
         lock.lock()
+        guard mic.accepts(epoch), !closed, !held, socketOpen else { lock.unlock(); return }
         micLevel = level
-        let sending = socketOpen && micEnabled && !held && !closed
-        lock.unlock()
-        guard sending, let pcm = convert(mono) else { return }
-        lock.lock()
         let chunks = chunker.append(pcm)
         lock.unlock()
-        for chunk in chunks { sendBinary(chunk) }
+        for chunk in chunks { sendBinary(chunk, epoch: epoch) }
     }
 
     /// Channel 0 as a mono float buffer (voice processing on the Mac can deliver several channels).
@@ -354,14 +369,14 @@ public final class RelayCallEngine: NSObject, CallTransport, URLSessionWebSocket
         }
     }
 
-    private func sendBinary(_ data: Data) {
+    private func sendBinary(_ data: Data, epoch: UInt64) {
         io.async { [weak self] in
             guard let self, let socket = self.socket else { return }
             self.lock.lock()
-            guard self.socketOpen, !self.closed else { self.lock.unlock(); return }
+            defer { self.lock.unlock() }
+            guard self.socketOpen, !self.closed, !self.held, self.mic.accepts(epoch) else { return }
             self.stats.bytesSent += data.count
             self.stats.framesSent += 1
-            self.lock.unlock()
             socket.send(.data(data)) { _ in }
         }
     }
@@ -388,7 +403,7 @@ public final class RelayCallEngine: NSObject, CallTransport, URLSessionWebSocket
         lock.lock()
         socketOpen = true
         stats.opened = true
-        let muted = !micEnabled
+        let muted = !mic.enabled
         if muted { muteSent = true }
         lock.unlock()
         if muted { sendText(RelayControl.mute(true)) }
@@ -421,10 +436,10 @@ public final class RelayCallEngine: NSObject, CallTransport, URLSessionWebSocket
 
     public func setMicEnabled(_ enabled: Bool) {
         lock.lock()
-        micEnabled = enabled
+        mic.set(enabled)
         let notify = socketOpen && !closed && muteSent == enabled
         if notify { muteSent = !enabled }
-        if !enabled { chunker.reset() }
+        if !enabled { chunker.reset(); micLevel = 0 }
         lock.unlock()
         if notify { sendText(RelayControl.mute(!enabled)) }
     }

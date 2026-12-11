@@ -188,7 +188,9 @@ public final class NativeVoiceClient: VoiceCallClient {
     private var closeNotified = false
     private var voiceProvider = "openai"
     private var codexStopRequested = false
-    private var appliedMic: MicState?
+    private var appliedMic: Bool?
+    private var pauseTask: Task<Void, Never>?
+    private var captureEpoch: UInt64 = 0
     private var appliedRemote: Bool?
     /// Listens on the device while the call connects; nil when not listening.
     private var earlyCapture: EarlyCapture?
@@ -670,11 +672,15 @@ public final class NativeVoiceClient: VoiceCallClient {
 
     private func applySideEffects(from old: VoiceState, to new: VoiceState) {
         if old.connection.isInCall != new.connection.isInCall { EnergyGovernor.shared.setInCall(new.connection.isInCall) }
-        if appliedMic != new.mic {
-            appliedMic = new.mic
-            // While the connecting listener still has the mic (you're finishing a sentence), the
-            // call's mic stays off so it doesn't hear the end of that sentence a second time.
-            engine?.setMicEnabled(new.localAudioEnabled && earlyCapture == nil)
+        let transmitting = new.localAudioEnabled && earlyCapture == nil
+        if appliedMic != transmitting {
+            appliedMic = transmitting
+            engine?.setMicEnabled(transmitting)
+        }
+        if !new.localAudioEnabled && (old.localAudioEnabled || earlyCapture != nil) {
+            captureEpoch &+= 1
+            roomCall?.carriedWords = nil
+            if earlyCapture != nil { stopEarlyCapture(release: new.connection == .connecting || new.connection == .live) }
         }
         if appliedRemote != new.remoteAudioEnabled {
             appliedRemote = new.remoteAudioEnabled
@@ -931,9 +937,12 @@ public final class NativeVoiceClient: VoiceCallClient {
             var call: CallTransport = engine
             do {
                 await engine.warmAudioRoute()
+                guard !Task.isCancelled, self?.engine === engine else { return }
                 try engine.prepare(captureAudio: true)
                 // Honour a mute chosen before/while connecting (start-muted or hotkey).
-                engine.setMicEnabled(self?.model.state.localAudioEnabled ?? false)
+                let enabled = self?.model.state.localAudioEnabled == true && self?.earlyCapture == nil
+                engine.setMicEnabled(enabled)
+                self?.appliedMic = enabled
                 self?.connectStage = "creating offer"
                 let sdp = try await engine.createOffer()
                 self?.connectStage = CallReconnect.waitingForServer
@@ -957,7 +966,11 @@ public final class NativeVoiceClient: VoiceCallClient {
                 let admission = try await api.admitSession(sdp: sdp, idempotencyKey: UUID().uuidString,
                                                               resumeFrom: self.model.state.resumeFrom, tour: tour,
                                                               screen: screen, room: room)
-                guard self.engine === engine else { engine.close(); return }
+                guard !Task.isCancelled, self.engine === engine, self.model.state.connection == .connecting else {
+                    engine.close()
+                    Task { try? await api.endHeldCall(interactionID: admission.interactionID) }
+                    return
+                }
                 self.dispatch(.sharing(.declared(screen)))   // exactly what the plugin was told
                 if sentRoom { self.roomCall?.markDelivered() }   // later resumes rely on the server's copy
                 if tour != nil {
@@ -987,6 +1000,7 @@ public final class NativeVoiceClient: VoiceCallClient {
                     if early != nil { engine.setMicEnabled(false) }
                     try await engine.setRemoteAnswer(admission.answerSDP)
                 }
+                guard !Task.isCancelled, self.engine === call, self.model.state.connection != .ending else { return }
                 self.appliedMic = nil; self.appliedRemote = nil
                 self.dispatch(.tick)
                 self.startServerEvents(api, interactionID: admission.interactionID)
@@ -994,6 +1008,7 @@ public final class NativeVoiceClient: VoiceCallClient {
                 if let early {
                     // Mid-sentence? Let the listener hear you out before the call takes the mic.
                     await early.waitForPause()
+                    guard !Task.isCancelled, self.engine === call, self.earlyCapture === early else { return }
                     early.stopListening()
                     call.releaseAudio()
                     self.handOverEarlyWords(early, api: api, interactionID: admission.interactionID)
@@ -1001,9 +1016,8 @@ public final class NativeVoiceClient: VoiceCallClient {
                     call.releaseAudio()
                     self.handOverRoomRequest("", api: api, interactionID: admission.interactionID)
                 }
-                if self.model.state.connection == .ending { self.sendClose() }
             } catch {
-                guard let self, self.engine === call else { return }
+                guard !Task.isCancelled, let self, self.engine === call else { return }
                 // The server wouldn't take what listening mode heard (an older plugin, or the
                 // transcript was refused): don't loop back into listening, start a normal call.
                 if sentRoom, let http = error as? ServerClient.HTTPError, http.status == 400 || http.status == 413,
@@ -1016,8 +1030,8 @@ public final class NativeVoiceClient: VoiceCallClient {
                 }
                 // SPK-458: a reconnect refused because the call was hung up meanwhile (End on the
                 // server's side, another device): the hang-up wins, never a fresh call in its place.
-                if self.model.state.phase.reconnectAttempt > 0, let http = error as? ServerClient.HTTPError,
-                   http.status == 409, http.reason == CallReconnect.endedRefusal,
+                if self.model.state.resumeFrom != nil, let http = error as? ServerClient.HTTPError,
+                   http.status == 409, http.reason == CallReconnect.endedRefusal || http.reason == "resume_pending",
                    self.model.state.connection == .connecting {
                     call.close()
                     self.dispatch(.serverClosed(.complete, error: nil, reason: CallReconnect.hungUpReason))
@@ -1073,15 +1087,30 @@ public final class NativeVoiceClient: VoiceCallClient {
         }
     }
 
+    #if DEBUG
+    func installCallFixture(_ transport: CallTransport, listener: EarlyCapture? = nil, repairing: Bool = false) {
+        engine = transport
+        earlyCapture = listener
+        reconnectAfterPause = repairing
+        micRepairPending = repairing
+        appliedMic = nil
+        dispatch(.tick)
+    }
+    #endif
+
     public func end() {
         roomCall?.noteEndRequested()
-        switch model.state.connection {
-        case .paused:
+        switch model.state.phase {
+        case .paused, .pausing, .reconnecting, .connecting, .live:
+            reconnectAfterPause = false
+            micRepairPending = false
+            stopWaitingForApp()
+            pauseTask?.cancel(); pauseTask = nil
+            reconnectTask?.cancel(); reconnectTask = nil
+            connectWatchdog?.cancel(); connectWatchdog = nil
+            startTask?.cancel(); startTask = nil
             dispatch(.endRequested)
-        case .connecting, .live:
-            dispatch(.endRequested)
-            if model.state.connection == .ending { sendClose() }
-            else { startTask?.cancel() }
+            if case .ending = model.state.phase, endDeadline == nil { sendClose() }
         case .ending:
             break
         default:
@@ -1104,12 +1133,14 @@ public final class NativeVoiceClient: VoiceCallClient {
     private func pause(quietFor minutes: Int? = nil) {
         guard model.state.canPause, let api, let id = model.state.interactionID else { return }
         dispatch(minutes.map { .quietPauseRequested(minutes: $0) } ?? .pauseRequested)
-        Task { [weak self] in
+        pauseTask?.cancel()
+        pauseTask = Task { [weak self] in
             do {
                 try await api.pause(interactionID: id)
-                guard let self, self.model.state.pausing else { return }
+                guard !Task.isCancelled, let self, self.model.state.pausing, self.model.state.interactionID == id else { return }
                 self.sendClose()
             } catch {
+                guard !Task.isCancelled, self?.model.state.pausing == true, self?.model.state.interactionID == id else { return }
                 self?.reconnectAfterPause = false
                 NSLog("Speakeasy: couldn't pause: %@", String(describing: error))
                 self?.dispatch(.pauseFailed("Couldn't pause. Try again."))
@@ -1118,7 +1149,7 @@ public final class NativeVoiceClient: VoiceCallClient {
     }
 
     private func callPaused() {
-        stopEarlyCapture()
+        stopEarlyCapture(release: false)
         endDeadline?.cancel(); endDeadline = nil
         startTask?.cancel(); startTask = nil
         engine?.close(); engine = nil
@@ -1245,6 +1276,7 @@ public final class NativeVoiceClient: VoiceCallClient {
         endDeadline = deadline
         DispatchQueue.main.asyncAfter(deadline: .now() + VoiceState.endConfirmWithin, execute: deadline)
         if engine?.send(json: ["type": "session.close"]) != true {
+            if case .ending = model.state.phase, voiceProvider == "codex" { finishCodexCall() }
             engine?.close()
             startFinalizationPolling()
         }
@@ -1321,14 +1353,14 @@ public final class NativeVoiceClient: VoiceCallClient {
             guard let self, let capture, self.earlyCapture === capture, !capture.hasSignal else { return }
             self.connectStage = "listener heard no sound; call takes the mic"
             self.stopEarlyCapture()
-            self.engine?.setMicEnabled(self.model.state.localAudioEnabled)
+            self.dispatch(.tick) // update both the track and its cached state before the next mute
         }
     }
 
-    private func stopEarlyCapture() {
+    private func stopEarlyCapture(release: Bool = true) {
         earlyCapture?.cancel()
         earlyCapture = nil
-        engine?.releaseAudio()
+        if release { engine?.releaseAudio() }
         if model.state.earlyListening { dispatch(.earlyListening(false)) }
     }
 
@@ -1348,14 +1380,15 @@ public final class NativeVoiceClient: VoiceCallClient {
                 return
             }
             guard keep, !cleanTranscript(text).isEmpty else { return }
-            await self.sendEarlyRequest(text, api: api, interactionID: interactionID)
+            await self.sendEarlyRequest(text, api: api, interactionID: interactionID, epoch: self.captureEpoch)
         }
     }
 
-    private func sendEarlyRequest(_ text: String, api: ServerClient, interactionID: String) async {
-        dispatch(.inputDelta(text))
+    private func sendEarlyRequest(_ text: String, api: ServerClient, interactionID: String, epoch: UInt64) async {
         // Sharing turned on while connecting reaches the plugin before these words do.
         await screenSend?.value
+        guard epoch == captureEpoch, model.state.localAudioEnabled, model.state.interactionID == interactionID else { return }
+        dispatch(.inputDelta(text))
         do {
             _ = try await api.post("/voice/interactions/\(interactionID)/early-request", ["text": String(text.prefix(1000))])
         } catch {
@@ -1375,7 +1408,8 @@ public final class NativeVoiceClient: VoiceCallClient {
         if !words.isEmpty {
             // Words said while a later leg reconnects are an ordinary request too.
             roomCall?.markRequestHandled()
-            Task { [weak self] in await self?.sendEarlyRequest(words, api: api, interactionID: interactionID) }
+            let epoch = captureEpoch
+            Task { [weak self] in await self?.sendEarlyRequest(words, api: api, interactionID: interactionID, epoch: epoch) }
             return
         }
         // Nothing said: the call keeps the room as context and waits for a request. It never speaks
@@ -1422,7 +1456,7 @@ public final class NativeVoiceClient: VoiceCallClient {
     }
 
     private func finishCall(_ finalization: Finalization) {
-        stopEarlyCapture()
+        stopEarlyCapture(release: false)
         resetRoom()   // what listening mode heard lives only as long as the call it was used for
         model.selectedTaskID = nil
         model.tourActive = false

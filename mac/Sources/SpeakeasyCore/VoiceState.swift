@@ -425,7 +425,12 @@ public struct VoiceState: Equatable, Sendable {
     /// Remote audio should play unless the user quieted the assistant.
     public var remoteAudioEnabled: Bool { speech != .quieted }
     /// Local capture track state; muted keeps the call (and billing) open.
-    public var localAudioEnabled: Bool { mic == .live }
+    public var localAudioEnabled: Bool {
+        switch phase {
+        case .connecting, .live: return mic == .live
+        default: return false
+        }
+    }
     public var activeTasks: [TaskItem] { tasks.filter(\.isActive) }
     public var canPause: Bool { if case .live(let id?) = phase { return !id.isEmpty }; return false }
     /// Quiet for `idleTimeout` on a live call. Not while the assistant is talking or an approval waits on the user.
@@ -587,7 +592,7 @@ public func reduce(_ state: VoiceState, _ event: VoiceEvent, now: Date) -> Voice
         s.sharing.admitted()
 
     case .earlyListening(let on):
-        s.earlyListening = on && s.connection == .connecting
+        s.earlyListening = on && s.connection == .connecting && s.localAudioEnabled
         if !s.earlyListening { s.earlyHeard = "" }
 
     case .micHealth(let health):
@@ -603,7 +608,8 @@ public func reduce(_ state: VoiceState, _ event: VoiceEvent, now: Date) -> Voice
         if s.canPause { s.phase = .pausing(id: s.interactionID, reason: .quiet(minutes: max(1, minutes))); s.speech = .idle }
 
     case .pauseFailed(let message):
-        if case .pausing(let id, _) = s.phase { s.phase = .live(id: id) }
+        guard case .pausing(let id, _) = s.phase else { break }
+        s.phase = .live(id: id)
         s.lastError = message
 
     case .resumeRequested:
@@ -770,15 +776,16 @@ public func reduce(_ state: VoiceState, _ event: VoiceEvent, now: Date) -> Voice
         case .connecting(let c) where c.admittedID == nil:
             s.phase = .ended(.complete)   // nothing admitted, nothing billed
             // A reconnect not admitted yet: the server still holds the dropped call; it ends too.
-            if c.reconnect > 0, let from = c.resumeFrom, !s.heldCallsToEnd.contains(from) { s.heldCallsToEnd.append(from) }
+            if let from = c.resumeFrom, !s.heldCallsToEnd.contains(from) { s.heldCallsToEnd.append(from) }
         case .connecting(let c):
             s.phase = .ending(id: c.admittedID, deadline: now.addingTimeInterval(VoiceState.endConfirmWithin))
         case .live(let id):
             s.phase = .ending(id: id, deadline: now.addingTimeInterval(VoiceState.endConfirmWithin))
         case .pausing(let id, _):
-            // End while pausing: the close already in flight ends the call.
+            if let id, !s.heldCallsToEnd.contains(id) { s.heldCallsToEnd.append(id) }
             s.phase = .ending(id: id, deadline: now.addingTimeInterval(VoiceState.endConfirmWithin))
-        case .paused:
+        case .paused(let id, _):
+            if let id, !s.heldCallsToEnd.contains(id) { s.heldCallsToEnd.append(id) }
             s.phase = .ended(.complete)   // voice session already closed; nothing billed
         case .reconnecting(_, _, let from):
             s.phase = .ended(.incomplete)   // the dropped session's usage was never confirmed
@@ -893,6 +900,7 @@ public func reduce(_ state: VoiceState, _ event: VoiceEvent, now: Date) -> Voice
         s = s.fresh()
         s.now = now
     }
+    if !s.localAudioEnabled { s.earlyListening = false; s.earlyHeard = "" }
     if case .paused = s.phase, !isPaused(state.phase) {
         s.speech = .idle
         if let error = s.lastError, VoiceState.isCallDropped(error) { s.lastError = nil }
