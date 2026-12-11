@@ -252,6 +252,8 @@ public struct NowItem: Equatable, Sendable, Identifiable {
     public var onCurrentCall = false
     /// Asking on a call: a spoken answer may pick a choice (false: a risky one, it needs a tap).
     public var sayOK: Bool = true
+    /// Preserve unknown server levels for fail-closed exposure decisions.
+    public var sensitivity: String?
     /// Asking on a call with a risky choice: "Can't be undone · Needs a tap".
     public var lockLine: String?
     /// Waiting behind another job on the same project: the job it starts after ("Checkout fix").
@@ -307,6 +309,7 @@ public struct NowItem: Equatable, Sendable, Identifiable {
                   provenance: prov, fix: (((o["fix"] as? [String: Any])?["kind"]) as? String).flatMap(Fix.init(rawValue:)),
                   question: NowQuestion(json: o["question"]))
         onCall = (o["on_call"] as? String).flatMap(OnCall.init(rawValue:))
+        sensitivity = o["sensitivity"] as? String
         onCurrentCall = o["on_current_call"] as? Bool ?? false
         sayOK = o["say_ok"] as? Bool ?? true
         lockLine = nonEmpty(o["lock_line"])

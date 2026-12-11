@@ -64,6 +64,13 @@ final class AttachmentTray: ObservableObject {
     /// After a send took them: the server owns the staged files now.
     func clear() { picks.removeAll(); notice = nil }
 
+    private var uploads: [UUID: Task<Void, Never>] = [:]
+    func discardForPairingChange() {
+        for task in uploads.values { task.cancel() }
+        uploads.removeAll()
+        clear()
+    }
+
     #if DEBUG
     /// Screenshots: a pick shown as uploaded, with nothing sent anywhere.
     func demoAdd(_ url: URL) {
@@ -76,10 +83,12 @@ final class AttachmentTray: ObservableObject {
         guard let index = picks.firstIndex(where: { $0.id == id }), picks[index].serverID == nil else { return }
         picks[index].failure = nil; picks[index].progress = 0
         let url = picks[index].url
-        Task { [weak self] in
+        uploads[id] = Task { [weak self] in
             guard let self else { return }
+            defer { self.uploads[id] = nil }
             do {
                 let encoded = try await Task.detached(priority: .utility) { try AttachmentEncoder.encode(fileAt: url) }.value
+                try Task.checkCancellation()
                 guard let api = self.api() else { throw URLError(.notConnectedToInternet) }
                 let staged = try await api.stageAttachment(encoded, as: encoded.kind == .image ? .picture : .file) { [weak self] value in
                     Task { @MainActor in
@@ -87,6 +96,7 @@ final class AttachmentTray: ObservableObject {
                         self.picks[i].progress = value
                     }
                 }
+                guard !Task.isCancelled else { return }
                 guard let i = self.picks.firstIndex(where: { $0.id == id }) else {
                     try? await api.removeStagedAttachment(id: staged.id); return
                 }

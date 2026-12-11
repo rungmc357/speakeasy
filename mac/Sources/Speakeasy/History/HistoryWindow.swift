@@ -10,7 +10,17 @@ import SpeakeasyClient
 @MainActor
 final class HistoryWindowController: NSObject, NSWindowDelegate {
     typealias Mode = MacOneWindow.Mode
-    let store = HistoryStore()
+    private(set) var store = HistoryStore()
+
+    func bindHistory(to api: ServerClient?) {
+        guard (store.backend as? LiveHistoryBackend)?.api !== api || (api == nil && store.backend != nil) else { return }
+        closeWindow()
+        store.retire()
+        window?.contentView = nil
+        appHost = nil; callHost = nil; barHost = nil
+        store = HistoryStore()
+        store.backend = api.map { LiveHistoryBackend(api: $0) }
+    }
     var voice: VoicePanelModel?
     /// The app is in front and key (the call's dock is on screen there).
     var onFrontmostChanged: (Bool) -> Void = { _ in }
@@ -30,7 +40,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     /// nil while the window is closed (or was never opened).
     private(set) var mode: Mode?
     let morph = WindowMorph()
-    private lazy var appHost: NSView = makeAppHost()
+    private var appHost: NSView?
     private var barHost: NSView?
     private var callHost: NSHostingView<MacCallScreen>?
 
@@ -131,6 +141,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         switch target {
         case .app:
             w.backgroundColor = Self.appBackground
+            if appHost == nil { appHost = makeAppHost() }
             if w.contentView !== appHost { w.contentView = appHost }
         case .call:
             w.backgroundColor = Self.appBackground
