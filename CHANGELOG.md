@@ -4,6 +4,25 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 113 · faster Mac Home, resilient voice notes, and tighter call privacy
+iPhone build 113, Mac app 0.3.35 and plugin 0.3.73. The iPhone internal build uploads first; the public plugin and Mac release follow on the public-push lane.
+
+### You'll notice
+- **Voice-note recording stays alive as you move around on iPhone and Mac.** Switching pages keeps your recording in a floating pill instead of discarding it, and reaching the five-minute limit or starting a call holds the recording unsent so you can send or cancel it yourself.
+- **Mac Home shows your typed messages and replies right away.** Live server events update Mac Home without waiting for a poll, sent text appears immediately with line breaks preserved, and finished written answers publish as soon as the job settles.
+
+### Fixed
+- **Ending or muting a call cuts microphone transmission immediately,** including while paused, during mic repair, or while a call is still connecting, and unmuting no longer sends speech captured while connecting.
+- **Restricted task text stays off Lock Screen widgets and sealed notifications,** and switching to a different Hermes server on Mac starts Chats fresh instead of carrying over conversations from the previous server.
+- **Mac window transitions reverse cleanly without running stale finish actions,** the idle call shortcut starts a call even when the full app is closed, and iPhone Home cards dismiss with Undo while keeping scroll and swipe gestures out of each other's way.
+- **On small iPhones, Home's pinned History chip stays inside its clear strip at the largest text size** and no longer shows a thin grey rim of the scrolled-away pill above it.
+
+### Under the hood
+- Updated the iPhone SE dock-labels check to accept Home's History bar or pinned History chip, and added regression coverage for call privacy, pairing boundaries, voice-note navigation, Mac Home latency and window morph reversals.
+
+### Removed
+- Nothing this build.
+
 ## Build 112 · instant music control, a Mac listening pill, and cleaner iPhone cards and dock
 iPhone build 112, Mac app 0.3.34 and plugin 0.3.72. The iPhone internal build uploads first; the public plugin and Mac release follow with builds 111 and 112 together.
 
