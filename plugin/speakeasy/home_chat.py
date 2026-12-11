@@ -176,7 +176,8 @@ def local_answer(text: str, now: float) -> str | None:
     match = re.fullmatch(r"(?:(?:what is|what's|calculate) )?" + number +
                          r"\s*([+*/×÷-]|plus|minus|times|divided by)\s*" + number, q)
     if not match:
-        return None
+        from . import instant
+        return instant.arithmetic(q) if len(q) <= 120 else None
     left, op, right = match.groups()
     a, b = Decimal(left), Decimal(right)
     with localcontext() as ctx:
@@ -1771,6 +1772,8 @@ class HomeChat:
         ack_ready = threading.Event()
         local = (local_answer(text, self.clock()) if not (ids or quote or focus or job_text or
                  body.get("deeper") or body.get("reply_to") or self._which) else None)
+        if local is not None and not ((self.svc.settings.get() or {}).get("fast_routing") or {}).get("quick_answers", True):
+            local = None
         if local is None and (text or ids) and self.deadline_s > 0:
             # The acknowledgement is written while the coordinator decides, so it is ready by the
             # deadline when the decision isn't (one short call, no tools). It starts before anything
@@ -2035,6 +2038,7 @@ class HomeChat:
         context_text = self._with_quote(text, quote)
         turn.decide_started = time.monotonic()
         deeper = self._deeper(body.get("deeper"))
+        decided: dict[str, Any] | None
         if deeper is not None:
             # SPK-644 Go deeper on a quick answer: the full job for the same question, no coordinator turn.
             last = next((m.get("text") for m in reversed(history) if m.get("role") == "assistant"), None)
@@ -2042,7 +2046,13 @@ class HomeChat:
                        "request": P_DEEPER.format(question=deeper["question"], answer=deeper["answer"])}
             model = None
         elif local is not None:
-            decided, model = {"action": "none", "reply": local, "request": None, "run_id": None}, None
+            got = self._quick_lookup(text, computed=local)
+            if got:
+                decided = {"action": "none", "reply": got["text"], "request": None, "run_id": None,
+                           "lane": {k: v for k, v in got.items() if k != "text"}}
+                model = None
+            else:
+                decided, model = self._decide(context_text, history, self.jobs(), 0)
         else:
             decided, model = self._decide(context_text, history, (jobs, aliases), len(ids), focus=focus)
         if decided is not None and deeper is None and local is None:
@@ -2239,7 +2249,7 @@ class HomeChat:
         logger.info("speakeasy: Home quick lookup passed to a full job")
         return {**decided, "action": "start", "run_id": None}
 
-    def _quick_lookup(self, question: str) -> dict[str, Any] | None:
+    def _quick_lookup(self, question: str, *, computed: str | None = None) -> dict[str, Any] | None:
         """The voice's quick-answer lane (calls.quick_answer) for a typed question: the clock, a date or
         a sum computed here; else live prices, scores, the weather feed or one web search, plus one short
         answer from the user's routing model. None when the results don't clearly answer it."""
@@ -2247,14 +2257,14 @@ class HomeChat:
         from . import quick as quick_mod
         settings = self.svc.settings.get() or {}
         fast = settings.get("fast_routing") or {}
-        if not fast.get("quick_answers", True) or not quick_mod.eligible(question):
+        if not fast.get("quick_answers", True) or (computed is None and not quick_mod.eligible(question)):
             return None
         started = time.monotonic()
         home = getattr(self.svc, "home", None)
         extra = str(settings.get("instructions_extra") or "")
         told = instructions_mod.prompt_block(home, extra)
         source = quick_mod.SOURCE_COMPUTED
-        spoken = (self._instant or instant_mod.answer)(question)
+        spoken = self._instant(question) if self._instant else computed or instant_mod.answer(question)
         if spoken:
             if told and instructions_mod.language(home, extra):
                 spoken = quick_mod.restyle(spoken, told, self._quick_writer)

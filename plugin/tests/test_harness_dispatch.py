@@ -26,6 +26,7 @@ def test_clock_date_and_decimal_skip_jobs_and_models(server, service, hermes, mo
         status, body = post(server, request)
         assert status == 200 and body['action'] == 'none' and body['run_id'] is None
         assert body['reply']['text'] == expected
+        assert body['reply']['lane']['label'] == 'Quick · worked out here' and 'part' not in body['reply']
         assert post(server, request)[1]['reply']['id'] == body['reply']['id']
     assert not seen and not hermes.calls
     for text in ('What time is it in Quito?', '2+3 and send it', '4**8', 'Calculate my taxes'):
