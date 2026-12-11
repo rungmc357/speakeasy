@@ -117,6 +117,7 @@ def test_an_ambiguous_change_asks_which_job_then_steers_the_one_named(server, se
     coordinator(service, {"reply": "Okay.", "action": "none"})
     body = post(server, {"text": "the flights one", "client_id": "c_am4"})[1]
     assert body["action"] == "follow_up"
+    assert body["reply"]["text"] == "Cheaper."
     steered = wait_for(lambda: hermes.steers)
     assert steered[0][0] == flights and "cheaper" in steered[0][1].lower()
     assert len(tasks(server)) == 2

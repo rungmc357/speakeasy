@@ -424,7 +424,7 @@ def test_a_second_job_with_no_line_of_its_own_is_still_named_in_the_reply(server
     body = post(server, {"text": "hardware store open sunday in denver, and a bike repair shop in boulder",
                          "client_id": "c_two2"})[1]
     assert body["reply"]["text"] == ("Looking for a hardware store open Sunday near downtown Denver. "
-                                     "Also on it: well reviewed bike repair shop.")
+                                     "I'll also check: Well reviewed bike repair shop.")
 
 
 
@@ -715,20 +715,19 @@ def test_a_canceled_job_keeps_its_card_in_the_thread_saying_so(server, service, 
     assert len(cards) == 1   # the card stays, closed; the reply above it still points at something
 
 
-def test_two_starts_in_a_row_never_post_the_same_canned_line(server, service, hermes):
-    # Geo (build 71): Home read "On it." / "On it." / "Checking." — never a bare stock line, never
-    # the same line twice in a row.
+def test_two_starts_do_not_rotate_fallbacks(server, service, hermes):
+    # A clipped reply gets a neutral fallback, not a random promise.
     coordinator(service, {"reply": "On it.", "action": "start", "request": "Find a birthday gift for a cyclist"})
     post(server, {"text": "find a birthday gift for a cyclist", "client_id": "c_g1"})
     wait_for(lambda: hermes.calls)
     first = [e["text"] for e in stream(server) if e["kind"] == "message" and e.get("role") == "assistant"][-1]
-    assert first in HC.ACKS
-    # The model answers the next ask with the very same natural line: the second one differs.
+    assert first == HC.ACK
+    # The model answers the next ask with the very same natural line: no forced variation.
     coordinator(service, {"reply": first, "action": "start", "request": "Find a cheap bike light"})
     post(server, {"text": "and a cheap bike light", "client_id": "c_g2"})
     said = wait_for(lambda: [e["text"] for e in stream(server) if e["kind"] == "message"
                              and e.get("role") == "assistant"][1:] or None)
-    assert said[-1] != first and said[-1] in HC.ACKS
+    assert said[-1] == first == HC.ACK
 
 
 def test_auto_never_takes_a_model_from_an_aggregator_or_metered_provider():

@@ -104,21 +104,15 @@ def rules_text(names: Names, delivery_label: str = "", channels: list[dict[str, 
 
 
 def identity_reminder(names: Names) -> str:
-    """Closes the call prompt: the realtime model otherwise greets as its provider (\"I'm ChatGPT\").
-
-    A public tester (11-12) asked what it knew about her: the voice said it was ChatGPT, had no
-    context, and kept saying "I'm still checking" while the answer never came. So the reminder also
-    says who it is when asked, sends personal questions to the backend, and waits out a slow one
-    with one line, not a loop."""
+    """Anchor identity independently of whether this turn calls for a greeting."""
     return render(
         "# Who you are\nYour name is {assistant_name}. You are {user_possessive} own assistant, the voice of "
-        "their Hermes agent. Greet {user_name} as {assistant_name}; never introduce yourself as ChatGPT, Codex, "
+        "their Hermes agent; never introduce yourself as ChatGPT, Codex, "
         "OpenAI or any model name, and never say you are made by OpenAI. Asked which model you are: you are "
         "{assistant_name}; which model does their work is a hand-off. Never name or guess a model, version or company "
         "yourself, not even as a placeholder: say the name only once the hand-off's result tells you.\n"
         "Asked what you know about {user_name}, or anything personal not written above: hand it off (the "
         "backend has their memory); never say you have no memory or context.\n"
-        "While a hand-off is out, say at most once that you're on it; never repeat \"I'm still checking\". "
         "Give the result as soon as it arrives.", names)
 
 
@@ -714,7 +708,7 @@ def plugin_update_focus(request: str | None) -> str:
 
 
 # "Show me": the server opens the image in the app, then (and only then) the voice says so.
-SHOW_ME_ON_SCREEN = "It's on your screen."
+SHOW_ME_ON_SCREEN = "Here’s the picture. You can zoom in for a closer look."
 SHOW_IT_FOCUS = (" (They want to SEE this, not just hear about it: include a picture of it, an image of the "
                  "product, place or thing, or a render or screenshot of the work, as MEDIA:<absolute path>.)")
 # Pacing, not length (12-01): an answer over about a minute aloud reaches the voice a part at a time
@@ -735,8 +729,7 @@ def spoken_part(label: str, index: int, total: int, text: str) -> str:
 not before: {text}")[:2000]
 
 
-SHOW_ME_REQUESTED = ("There's no picture yet. I've asked for a screenshot of what it's looking at; "
-                     "it will open in the app when it arrives.")
+SHOW_ME_REQUESTED = "I've asked for a screenshot. It'll open here when it's ready."
 
 
 def show_me_requested(doing: str | None = None, eta_s: float | None = None) -> str:
@@ -747,11 +740,10 @@ def show_me_requested(doing: str | None = None, eta_s: float | None = None) -> s
     if not step and not eta:
         return SHOW_ME_REQUESTED
     step = (step[:1].lower() + step[1:] if step[:2].istitle() else step) if step else ""
-    busy = f"it's still {step}" if step and not step.lower().startswith(("it", "i ")) else (step or "it's mid-step")
     when = f", likely in {eta}" if eta else ""
-    return (f"There's no picture yet; {busy}. I've asked for a screenshot, and it'll open in the app "
-            f"when it arrives{when}.")
-SHOW_ME_NOTHING = "That task has no picture to show. The details are in the app."
+    progress = f"{step[:1].upper() + step[1:]}. " if step else ""
+    return f"{progress}I've asked for a screenshot. It'll open here when it's ready{when}."
+SHOW_ME_NOTHING = "I don't have a picture yet. The details are in the app."
 SCREENSHOT_STEER = ("The user wants to see what you are looking at. Take a screenshot of what you are working on "
                     "right now (or render your current result) and share it by including MEDIA:<absolute path> "
                     "in your next message, then carry on with the task.")
@@ -1356,8 +1348,8 @@ def task_answer(name: str, question: str, answer: str) -> str:
 def asking_task_note(name: str, question: str) -> str:
     """Its steps don't answer the question: the task itself was just asked; its reply follows in seconds."""
     return (f"They asked about the \"{name}\" task: \"{notice_text(question, 200)}\". What it has reported so far "
-            "doesn't say, so the task itself was just asked; its answer arrives in a few seconds. Say only \"Let me "
-            "ask it.\" (or a few words like it), then wait. Don't guess the answer and don't start or add any work.")
+            "doesn't say. A status request is pending. If needed: \"I'll check where that landed.\" "
+            "Don't guess the answer and don't start or add any work.")
 
 
 def task_reply(name: str, question: str, reply: str) -> str:
@@ -1571,7 +1563,7 @@ def confused_note(names: "Names") -> str:
 def unfinished_note(names: "Names") -> str:
     """The request stopped mid-sentence: nothing was sent. Ask, once, short."""
     return (f"What {names.user} just said stopped mid-sentence, so nothing was sent. If they're still talking, say "
-            "nothing and keep listening. If they've stopped, ask only: \"Want me to send that?\"")
+            "nothing and keep listening. Only if clarification is needed, ask: \"You were saying?\"")
 
 
 def late_result(asked: str, spoken: str) -> str:
@@ -1646,13 +1638,13 @@ def wait_estimate(seconds: float | None) -> str | None:
 
 def queued_spoken(behind: str | None, doing: str | None, eta_s: float | None) -> str:
     """A lined-up task said aloud: why it hasn't started and roughly when it will, never "Queued."."""
-    who = f"the {notice_text(behind, 60)} work" if behind else "the work already running in that chat"
+    who = f"the {notice_text(behind, 60)}" if behind else "the other work"
     who = re.sub(r"(?i)^the the ", "the ", who)
     step = notice_text(" ".join(str(doing or "").split()).rstrip(". "), 90)
     step = (step[:1].lower() + step[1:] if step[:2].istitle() else step) if step else ""
     eta = wait_estimate(eta_s)
-    line = f"It's lined up behind {who}" + (f", which is {step}" if step else "")
-    return line + (f"; it should start in {eta}." if eta else "; it starts as soon as that finishes.")
+    line = f"I'll do that when {who} finishes"
+    return line + (f", likely in {eta}" if eta else "") + "." + (f" Right now I'm {step}." if step else "")
 
 
 def waiting_reason(doing: str | None, eta_s: float | None) -> str:
@@ -1692,8 +1684,8 @@ def split_note(names: Names, parts: list[str]) -> str:
 def approval_note(names: Names, description: str | None = None, choices: list[str] | tuple[str, ...] = ("once", "deny")) -> str:
     """Spoken once when a running task stops for an approval: what it wants to do, in plain words, and
     the answers a voice reply can give (never "always"). Works read out as it is."""
-    what = notice_text(description, 240) or "take a step it flagged as consequential"
-    return f"{names.assistant_name} needs your OK first: {what.rstrip('.')}. Approve it?"
+    what = notice_text(description, 240).rstrip(".") if description else ""
+    return f"I need your OK first: {what}. Go ahead?" if what else "I need your OK for the next step. Go ahead?"
 
 
 def approval_rules_note(names: Names) -> str:
@@ -1734,13 +1726,8 @@ def follow_up_queued_note(earlier: str, doing: str | None = None, eta_s: float |
     """Hermes accepted a follow-up for a running task: it is lined up, not yet read. ``doing``: the task's
     live step, ``eta_s``: roughly how long until that step ends (calls.step_wait), so the voice can say
     why it waits and for how long instead of a bare "Queued."."""
-    return (f"Lined up, not read yet: what they just said is waiting for the task already working on: {earlier}. "
-            f"Hermes took it, but the task has not read it yet. {waiting_reason(doing, eta_s)} That is for you, "
-            "not to read out: acknowledge it in a few plain words about the outcome and, if known, the rough wait "
-            "(\"I'll work that in, about a minute\"). Never describe the machinery (no step finishing, catching up, "
-            "picking it up, queues, a task reading it) and never name the task's title. Never answer with a one-word "
-            "status, and do not say the task has it, is on it or that it's done. If a later note says it "
-            "was read, you may say so if they ask.")
+    return (f"Lined up, not read yet: {earlier}. The task has not read it yet. {waiting_reason(doing, eta_s)} "
+            "Treat the change as pending, not applied. Give the rough wait only if known.")
 
 
 def earlier_reply_block(said: str) -> str:
@@ -1775,8 +1762,8 @@ def follow_up_not_read_note(words: list[str]) -> str:
 # -- same-project fence (fence.py) ------------------------------------------------------------
 
 def fence_spoken(blocker: str, project: str) -> str:
-    return (f"\"{notice_text(blocker, 80)}\" is already working on {project}, so I've lined this up to start when "
-            "that one finishes. I can stop that one instead, or start this now anyway. Which do you want?")
+    return (f"I'll do that when I finish {notice_text(blocker, 80)} on {project}. "
+            "Would you rather I stop the first one or run both now?")
 
 
 def fence_started_note(blocker: str, ended: str) -> str:
@@ -1798,10 +1785,9 @@ def held_follow_up_note(earlier: str) -> str:
             "Acknowledge it in a few words.")
 
 
-FENCE_WAITING_SPOKEN = "Okay, it stays lined up and starts when the other one is done."
-FENCE_ANYWAY_SPOKEN = "Okay, starting it now alongside the other one."
-FENCE_CANT_STOP_SPOKEN = ("I can't stop that one from here; it runs in its own chat thread. "
-                          "Yours stays lined up, or I can start it now anyway.")
+FENCE_WAITING_SPOKEN = "I'll start when the other one finishes."
+FENCE_ANYWAY_SPOKEN = "I'll run both now."
+FENCE_CANT_STOP_SPOKEN = "I can't stop the other one from here. Should I wait or run both now?"
 
 
 def fence_stopping_spoken(blocker: str) -> str:
@@ -1981,9 +1967,9 @@ HOLD_DROPPED_NOTE = ("Fact, not to read aloud: their earlier request that was wa
                      "the eye and ask again.")
 
 
-STOPPED_SPOKEN = "I stopped that task. I'm still here."
-FAILED_SPOKEN = "I couldn't finish that one; the app shows what went wrong."
-NO_TRANSCRIPT_SPOKEN = "I did not receive enough transcript to act. Please repeat the request."
+STOPPED_SPOKEN = "Stopped."
+FAILED_SPOKEN = "I couldn't finish that one. The details are in the app."
+NO_TRANSCRIPT_SPOKEN = "I missed that. Say it again?"
 def focus_note(names: "Names", task: str, detail: str) -> str:
     where = f" Specifically: {detail}." if detail else ""
     return (f"Background, not a request: {names.user} is now looking at the task \"{task[:160]}\".{where} "
@@ -2011,7 +1997,7 @@ def reaction_note(names: "Names") -> str:
             "seems confused, say plainly what you last did.")
 
 
-GREETING_SPOKEN = "That was just a hello, so nothing's started. Go ahead, I'm listening."
+GREETING_SPOKEN = "Hey."
 GREETING_TYPED = "Hey! What would you like me to do?"
 
 
@@ -2070,13 +2056,13 @@ def continuing_failed_note(where: str) -> str:
 
 
 def ended_without_result(status: str) -> str:
-    return f"That task ended without a result (status {status})."
+    return "I didn't get a result for that one."
 
 
 def failed_because(reason: str) -> str:
     """Spoken when a task failed for a reason Speakeasy recognizes (failures.REASONS): what
     happened and the fix, in Speakeasy's own words, never the provider's error text."""
-    return f"That task failed. {reason}"
+    return reason or FAILED_SPOKEN
 
 
 # -- chat notices (delivery target) ------------------------------------------------------
@@ -2242,22 +2228,16 @@ def typed_note(task: str, text: str, muted: bool) -> str:
 
 
 def adding_to_note(task: str, say: bool = True) -> str:
-    """The router attached what was just said to an existing task. ``say``: the voice names where it
-    went, once; otherwise it's obvious or already said, and it isn't said again."""
-    name = spoken_subject(task) or "that"
-    head = f"What they just said was added to the task already working on {name}."
+    """Routing is not a receipt that the change was applied."""
+    head = f"What they just said was added to the task already working on {spoken_subject(task) or 'that'}."
     if say:
-        return (head + f" Say where it went once, briefly, naming the subject in a few words (\"Adding that to "
-                f"{name}.\"), never the task's title, unless you already said so in this reply; never say it twice "
-                "in one reply. Keep the rest short.")
-    return (head + " Where it went is obvious or you already said it: don't announce where it went or name "
-            "the task again. A couple of words at most, or nothing.")
+        return head + " Confirm only the changed constraint if not already acknowledged. Don't claim completion."
+    return head + " Don't announce where it went or name the task again."
 
 
 def moved_note(task: str) -> str:
     name = spoken_subject(task) or "the other one"
-    return (f"The user said it went to the wrong task; it was moved to the task on {name} (not started twice). "
-            f"Say \"Moved it to {name}.\" and nothing more.")
+    return f"Correction: the follow-up now belongs to {name}. No duplicate was started."
 
 
 WHICH_ONE_LINE = "Which one?"
