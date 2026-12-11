@@ -89,10 +89,25 @@ final class SpeakeasyWindow: NSPanel {
         invalidateShadow()
     }
 
+    // A hosting view can propose a zero minimum after the window has settled.
+    // Keep the mode's floor on actual AppKit writes, not on the value tests read.
+    private var settledFloor: NSSize?
+    override var contentMinSize: NSSize {
+        get { super.contentMinSize }
+        set {
+            guard let floor = settledFloor else { super.contentMinSize = newValue; return }
+            super.contentMinSize = NSSize(width: max(newValue.width, floor.width),
+                                          height: max(newValue.height, floor.height))
+        }
+    }
+
+    func releaseLimits() { settledFloor = nil }
+
     /// After a morph lands: the mode's own minimum size.
     func settleLimits() {
         let min = MacOneWindow.minimum(mode)
-        contentMinSize = mode == .bar ? NSSize(width: 1, height: 1) : NSSize(width: min.width, height: min.height)
+        settledFloor = min
+        if contentMinSize != min { contentMinSize = min }
     }
 
     override func performClose(_ sender: Any?) {
@@ -177,7 +192,7 @@ final class WindowMorph {
     var running: Bool { timer != nil }
 
     func run(_ window: NSWindow, from: NSRect, to: NSRect, duration: TimeInterval, done: @escaping () -> Void) {
-        complete()
+        cancel()
         let duration = duration * Self.durationScale
         guard duration > 0, from != to else {
             window.setFrame(to, display: true)
@@ -191,11 +206,12 @@ final class WindowMorph {
             done()
         }
         let start = CACurrentMediaTime()
-        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self, weak window] _ in
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self, weak window] tick in
             MainActor.assumeIsolated {
-                guard let self, let window else { self?.complete(); return }
+                guard let self, self.timer === tick else { return }
+                guard let window else { self.cancel(); return }
                 let progress = (CACurrentMediaTime() - start) / duration
-                if progress >= 1 { self.onStep?(to); self.complete(); return }
+                if progress >= 1 { self.onStep?(to); if self.timer === tick { self.complete() }; return }
                 let f = MacOneWindow.interpolate(from, to, progress)
                 window.setFrame(f, display: true)
                 self.onStep?(f)
@@ -205,7 +221,14 @@ final class WindowMorph {
         timer = t
     }
 
-    /// Jump to the end now (a new morph started, or the window is going away).
+    /// Superseding a morph keeps the current frame and discards the old destination.
+    func cancel() {
+        timer?.invalidate()
+        timer = nil
+        finish = nil
+    }
+
+    /// Explicitly finish only the current morph.
     func complete() {
         timer?.invalidate()
         timer = nil

@@ -1024,7 +1024,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if room.canAsk { startConversation(); return }
         let connection = native.model.state.connection
         switch hotkeyAction(connection: active ? connection : (connection.isOpen ? connection : .idle),
-                            panelVisible: callSurfaceVisible) {
+                            panelVisible: callSurfaceVisible, unifiedWindow: MacNowPresentation.shared.enabled) {
         case .startCall: startConversation()
         case .endCall: endConversation()
         case .hidePanel: native.closePanel()
@@ -1298,7 +1298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Why Globe can't work yet, in one line (nil = ready).
     private func globeProblem() -> String? {
         if !GlobeKeyMonitor.allowed {
-            return "To use 🌐, turn on Speakeasy in System Settings › Privacy & Security › Input Monitoring."
+            return "To use the Globe key, turn on Speakeasy in System Settings › Privacy & Security › Input Monitoring."
         }
         return GlobeKeySystemUse.note
     }
