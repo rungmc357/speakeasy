@@ -909,11 +909,11 @@ class HomeChat:
         self.clock = clock
         self._lock = threading.Lock()
         self._busy: dict[str, threading.Event] = {}
-        self._titles: dict[str, str] = {}
+        self._profile_titles: dict[str | None, dict[str, str]] = {}
         # SPK-645: this profile's running jobs as of the last jobs() read ({run_id: {title, line}}), and
         # an open "which one should I change?" ({text, request, runs, at}).
-        self._running: dict[str, dict[str, str]] = {}
-        self._which: dict[str, Any] | None = None
+        self._profile_running: dict[str | None, dict[str, dict[str, str]]] = {}
+        self._profile_which: dict[str | None, dict[str, Any]] = {}
         # SPK-771 music lane: its open "which speaker?" question, and when it last did something.
         self._music_pending: Any = None
         self._music_at = float("-inf")
@@ -1230,6 +1230,7 @@ class HomeChat:
              voice: dict | None = None, reply_to: str | None = None, files: list[dict] | None = None,
              quote: dict | None = None, part: str | None = None, lane: dict | None = None) -> str:
         mid = ("hu_" if role == "user" else "ha_") + secrets.token_hex(8)
+        view = self.store.agent("msg:" + reply_to) if reply_to else self._profile()
         with self.store._lock, self.store._db:
             self.store._db.execute(
                 "INSERT INTO home_messages (id, client_id, role, text, at, model, voice, reply_to, files, quote, part, lane) "
@@ -1237,22 +1238,31 @@ class HomeChat:
                 (mid, client_id, role, text, at, json.dumps(model) if model else None,
                  json.dumps(voice) if voice else None, reply_to, json.dumps(files) if files else None,
                  json.dumps(quote) if quote else None, part, json.dumps(lane) if lane else None))
-        # Profile switching: a Home message belongs to the profile it was typed on (a reply to the
-        # message it answers), so each profile's Home shows its own exchange.
-        try:
-            if role == "user":
-                view = self.svc.view() if hasattr(self.svc, "view") else None
-            else:
-                view = self.store.agent("msg:" + reply_to) if reply_to else None
+            # Publish the message and ownership atomically, including replies written off-thread.
             if view:
-                self.store.set_agent("msg:" + mid, view)
-        except Exception:
-            logger.debug("speakeasy: Home message's profile not recorded", exc_info=True)
+                self.store._db.execute("INSERT INTO agent_choices (scope, agent, updated) VALUES (?,?,?)",
+                                       ("msg:" + mid, view, time.time()))
         return mid
+
+    def _profile(self) -> str | None:
+        return self.svc.view() if hasattr(self.svc, "view") else None
+
+    @property
+    def _titles(self) -> dict[str, str]:
+        return self._profile_titles.get(self._profile(), {})
+
+    def _visible(self, row: dict) -> bool:
+        check = getattr(self.svc, "_in_view", None)
+        return check is None or check(run_id=row.get("run_id"), message_id=row.get("id"))
+
+    def _prompt_history(self, rows: list[dict]) -> list[dict]:
+        return [r for r in rows if self._visible(r)][-HISTORY_TURNS:]
 
     def _card_quote(self, run_id: str) -> dict | None:
         """A job card on Home being answered (swipe-to-reply on a card): its title and one status line,
         plus the run id, so "change it to 8pm" follows that job."""
+        if not self._visible({"run_id": run_id}):
+            return None
         try:
             items = self.svc.now_model.build(peek=True)["items"]
         except Exception:
@@ -1299,7 +1309,7 @@ class HomeChat:
         if not isinstance(reply_to, str) or not re.fullmatch(r"m:h[ua]_[0-9a-f]{16}", reply_to):
             raise self._error(400, "Choose a Home message to reply to.")
         rows = self._rows("WHERE id=?", (reply_to[2:],), limit=1)
-        if not rows:
+        if not rows or not self._visible(rows[0]):
             raise self._error(400, "That Home message is no longer available.")
         row = rows[0]
         text = row["text"] or look_words(row.get("files") or []) or "Voice message"
@@ -1556,6 +1566,8 @@ class HomeChat:
         if not mine:
             return None
         user = mine[0]
+        if not self._visible(user):
+            raise self._error(409, "Choose a new message ID for this profile.")
         # The coordinator's reply, never the job's later finish line (SPK-407), which also points here.
         reply = self._rows("WHERE reply_to=? AND (part IS NULL OR part != ?)", (user["id"], PART_DONE), limit=1)
         return self._reply(user, reply[0] if reply else None, replayed=True)
@@ -1724,7 +1736,10 @@ class HomeChat:
     def _turn(self, text: str, client_id: str | None, ids: list[str], body: dict[str, Any],
               device_id: str | None, voice: dict | None, job_text: str | None,
               arrived: float | None = None) -> dict[str, Any]:
-        history = self.shown()[-HISTORY_TURNS:]
+        import contextvars
+        history = self._prompt_history(self.shown())
+        if isinstance(body.get("focus"), str) and not self._visible({"run_id": body["focus"]}):
+            body = {**body, "focus": None}
         quote = self._quote(body.get("reply_to"))
         music = self._music_turn(text, client_id, ids, voice, quote)
         if music is not None:
@@ -1751,7 +1766,7 @@ class HomeChat:
                 finally:
                     ack_box["took"] = time.monotonic() - t0
                     ack_ready.set()
-            threading.Thread(target=write_ack, name="home-ack", daemon=True).start()
+            threading.Thread(target=contextvars.copy_context().run, args=(write_ack,), name="home-ack", daemon=True).start()
         else:
             ack_ready.set()
         # The thread shows what was sent (the clip, the picture), not a placeholder: read what the
@@ -1778,7 +1793,6 @@ class HomeChat:
                 self._inflight.pop(user_id, None)
                 if turn.ack is not None or turn.detached:
                     self.publish_soon()   # the request already returned: the answer is news
-        import contextvars
         # The turn's worker carries the request's context (which profile the app looks at).
         threading.Thread(target=contextvars.copy_context().run, args=(work,), name="home-turn", daemon=True).start()
         self.publish_soon()   # every device shows the message while the coordinator thinks (off this thread)
@@ -1826,8 +1840,9 @@ class HomeChat:
         never starts a duplicate job, an ambiguous one asks which job, and the answer to that question
         sends the change to the job it names."""
         from . import steer_match as SM
-        running = dict(self._running)
-        which, self._which = self._which, None
+        profile = self._profile()
+        running = dict(self._profile_running.get(profile, {}))
+        which = self._profile_which.pop(profile, None)
         if which and self.clock() - which["at"] < SM.WHICH_S and decided["action"] != "cancel" \
                 and not decided.get("extra"):
             live = [r for r in which["runs"] if r in running]
@@ -1857,7 +1872,7 @@ class HomeChat:
                     "request": decided.get("request") or text, "reply": reply}
         if len(hits) > 1:
             logger.info("speakeasy: a Home change could be about %d running jobs; asking which", len(hits))
-            self._which = {"text": text, "request": decided.get("request"), "runs": hits[:3], "at": self.clock()}
+            self._profile_which[profile] = {"text": text, "request": decided.get("request"), "runs": hits[:3], "at": self.clock()}
             names = [job_name(running[r]["title"]) for r in hits[:3]]
             return {**decided, "action": "none", "run_id": None, "request": None, "extra": [],
                     "reply": SM.which_line(names)}
@@ -2463,7 +2478,8 @@ class HomeChat:
         aliases: dict[str, str] = {}
         titles: dict[str, str] = {}
         now = self.clock()
-        ordered = sorted((i for i in items if i.get("run_id")), key=lambda i: -float(i.get("started_at") or 0))
+        ordered = sorted((i for i in items if i.get("run_id") and self._visible({"run_id": i["run_id"]})),
+                         key=lambda i: -float(i.get("started_at") or 0))
         for n, item in enumerate(ordered[:JOBS], 1):
             alias = f"j{n}"
             aliases[alias] = item["run_id"]
@@ -2490,8 +2506,8 @@ class HomeChat:
                 if answer:
                     line += f"\n  Result: {answer}"
             lines.append(line)
-        self._titles = titles
-        self._running = {i["run_id"]: {"title": str(i.get("title") or ""), "line": str(i.get("line") or "")}
+        self._profile_titles[self._profile()] = titles
+        self._profile_running[self._profile()] = {i["run_id"]: {"title": str(i.get("title") or ""), "line": str(i.get("line") or "")}
                          for i in ordered[:JOBS] if i.get("kind") == "working"}
         return ("\n".join(lines) or "(none)"), aliases
 

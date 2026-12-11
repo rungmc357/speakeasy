@@ -165,7 +165,7 @@ async def deliver(worker: "SidebandWorker", task_id: str, text: str,
     if outcome is None and follow.done():
         # Every branch says where it went; one that didn't (a future one): a run it started is a
         # follow-up, otherwise the running task took it.
-        outcome = "follow_up" if started is not None else "steer"
+        outcome = "follow_up" if started is not None else "failed"
     if outcome is None:
         # Still being handed over (a just-admitted run refusing guidance, a thread opening): said as
         # pending, and *resolved* hears where it went once follow_up decides.
@@ -174,7 +174,7 @@ async def deliver(worker: "SidebandWorker", task_id: str, text: str,
             went = outcomes.pop(delegation_id, None)
             if went is None:
                 with worker.interaction.lock:
-                    went = "follow_up" if delegation_id in worker.interaction.runs else "steer"
+                    went = "follow_up" if delegation_id in worker.interaction.runs else "failed"
             if resolved is not None:
                 try:
                     resolved(went)
@@ -182,6 +182,10 @@ async def deliver(worker: "SidebandWorker", task_id: str, text: str,
                     logger.debug("speakeasy: a pending receipt was not resolved", exc_info=True)
         follow.add_done_callback(settled)
         return {"delivered_as": "pending", "task_id": delegation_id if started is not None else task_id}
+    if outcome == "failed":
+        outcomes.pop(delegation_id, None)
+        worker.silent_ids.discard(delegation_id)
+        return {"delivered_as": "failed", "task_id": task_id}
     if outcome == "steer":
         # It went into the running task itself (steer, a task waiting to start, its chat thread).
         def done(_t: asyncio.Task) -> None:

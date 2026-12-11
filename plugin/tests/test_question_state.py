@@ -118,6 +118,16 @@ def test_a_replaced_row_on_a_call_closes_its_question_at_once(service):
     assert [e["run_id"] for e in _resolved(service, seq)] == ["run_q_row"]
 
 
+def test_shared_worker_does_not_join_independent_questions(service):
+    store = service.store
+    for key in ('first', 'second', 'repeat'):
+        _task_with_question(store, key, 'session_' + key, QUESTION)
+    store.link_job('repeat', 'first')
+    assert set(store.close_question('first', 'answered', 'yes')) == {'first', 'repeat'}
+    assert store.question_state('second') == 'open'
+    assert store.close_question('second', 'answered', 'no') == ['second']
+
+
 def test_answering_the_same_question_on_a_twin_closes_both_once(service):
     store = service.store
     _task_with_question(store, "q_a", "s_twin", QUESTION, created=time.time() - 5)
