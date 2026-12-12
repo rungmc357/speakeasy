@@ -17,6 +17,7 @@ iPhone build 113, Mac app 0.3.35 and plugin 0.3.73. The iPhone internal build up
 - **Restricted task text stays off Lock Screen widgets and sealed notifications,** and switching to a different Hermes server on Mac starts Chats fresh instead of carrying over conversations from the previous server.
 - **Mac window transitions reverse cleanly without running stale finish actions,** the idle call shortcut starts a call even when the full app is closed, and iPhone Home cards dismiss with Undo while keeping scroll and swipe gestures out of each other's way.
 - **On small iPhones, Home's pinned History chip stays inside its clear strip at the largest text size** and no longer shows a thin grey rim of the scrolled-away pill above it.
+- **Answering a question leaves unrelated jobs open, rejected thread messages keep their text for retry, and Home stays scoped to the selected profile** even beyond the preview limit.
 
 ### Under the hood
 - Updated the iPhone SE dock-labels check to accept Home's History bar or pinned History chip, and added regression coverage for call privacy, pairing boundaries, voice-note navigation, Mac Home latency and window morph reversals.
