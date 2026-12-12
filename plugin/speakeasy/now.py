@@ -1502,7 +1502,8 @@ def fold_call_duplicates(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def fold_earlier(items: list[dict[str, Any]], now: float,
                  keep_s: float = ANSWER_CARD_S) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Answers more than 4 h old leave Home's cards for one "Earlier today · N" row. An answer on
-    the live call keeps its card."""
+    the live call keeps its card. Keep all compact rows internally: Service._filter_now
+    applies the wire preview limit only after selecting the profile and counting unread."""
     keep, old = [], []
     for i in items:
         at = i.get("finished_at")
@@ -1520,7 +1521,8 @@ def fold_earlier(items: list[dict[str, Any]], now: float,
                   "unread": sum(1 for i in old if i.get("unread")),
                   "items": [{"id": i["id"], "session_id": i.get("session_id"), "run_id": i.get("run_id"),
                              "title": i.get("title"), "finished_at": i.get("finished_at"),
-                             "unread": bool(i.get("unread"))} for i in old[:EARLIER_TODAY_ITEMS]]}
+                             "unread": bool(i.get("unread")),
+                             **({"folded": i["folded"]} if i.get("folded") else {})} for i in old]}
 
 
 def order(items: list[dict[str, Any]], first_seen: dict[str, float]) -> list[dict[str, Any]]:
