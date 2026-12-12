@@ -880,6 +880,61 @@ def call_so_far_block(lines: list[str]) -> str:
 TASK_RULES_MARK = "This session belongs to this task alone"
 
 
+# A prompt is an ordered list of (heading, text); "" as heading for a block that labels itself.
+Section = tuple[str, str]
+
+
+def join_sections(sections: list[Section]) -> str:
+    return "\n\n".join(f"# {heading}\n{text}" if heading else text for heading, text in sections if text)
+
+
+def task_sections(names: Names, revision: int, context: str, focus: str | None = None,
+                  delivery_label: str = "", shared: str = "", room: str = "", typed: bool = False,
+                  skill: str = "", names_hint: str = "", others: list[str] | None = None,
+                  on_screen: str = "") -> list[Section]:
+    """``build_task_prompt`` as its sections, in order: who and what, the standing rules by topic, the
+    task, the final lines, then this request's own context with the transcript last."""
+    where = (f"your final answer is still shown in the Speakeasy app and posted to {delivery_label}"
+             if delivery_label else "your final answer is still shown in the Speakeasy app")
+    if focus:
+        task = render("Your task: ", names) + f"{focus} " + render(
+            "Other parts of what {user_name} said run as separate tasks; do not do them, and do not "
+            "redo or cancel another task's work.", names)
+    else:
+        task = ("Your task is the most recent user request in the transcript below; earlier requests are context and "
+                "have their own tasks, so do not redo or cancel their work.")
+    return [
+        ("", render("You are {assistant_name}, handling one task {user_name} "
+                    + ("sent you as a message in the Speakeasy app, with no call. " if typed else
+                       "gave you by voice from Speakeasy on their Mac. ")
+                    + TASK_RULES_MARK + "; other tasks from the same call run in their own sessions at "
+                    "the same time.", names)),
+        ("How to work", render(
+            "Use your normal tools, memory, skills and session-history lookup when the user refers "
+            "to another project or conversation. Do the work yourself in this session, start to finish, even if it "
+            "takes a while: {user_name} can hang up and ", names)
+            + where + ", so write the full answer for reading and keep the SPOKEN line for speech. "
+            "Do not create Kanban tasks, cron jobs, or background workers for a voice request, and do not hand it to "
+            "another board or session. "
+            + truthfulness(names) + " "
+            "Do not auto-approve consequential actions. Return concise verified facts and status suitable for speech. "
+            + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE.strip()),
+        ("Cards", (PRODUCT_CARDS_RULE + VIEWS_RULE + CARD_PICK_RULE + ARTIFACTS_RULE).strip()),
+        ("Pictures and recommendations", render(VISUAL_RESULTS_RULE, names).strip()),
+        ("Confirm before acting", CONFIRM_RULE.strip()),
+        ("Questions", render(QUESTION_RULE, names).strip()),
+        ("Email drafts", render(EMAIL_DRAFT_RULE, names).strip()),
+        ("Your task", " ".join(part for part in (task, shared.strip(), names_hint.strip()) if part)),
+        ("Status lines and final lines", status_rule(names)),
+        ("", on_screen_line(on_screen) if on_screen.strip() else ""),
+        ("", task_room_block(names, room) if room.strip() else ""),
+        ("", (skill or "").strip()),
+        ("", call_so_far_block(others or [])),
+        ("", (f"{TYPED_MESSAGES} (revision {revision}):\n{context}" if typed else
+              f"Recent timestamped voice transcript (revision {revision}):\n{context}")),
+    ]
+
+
 def build_task_prompt(names: Names, revision: int, context: str, focus: str | None = None,
                       delivery_label: str = "", shared: str = "", room: str = "", typed: bool = False,
                       skill: str = "", names_hint: str = "", others: list[str] | None = None,
@@ -896,41 +951,8 @@ def build_task_prompt(names: Names, revision: int, context: str, focus: str | No
     as a short "This call so far" block just before the transcript.
     ``skill``: the skill block Hermes builds for a typed ``/skill …`` request (skills.invocation), placed
     before the transcript so the person's words stay its last "User:" line (what history shows)."""
-    where = (f"your final answer is still shown in the Speakeasy app and posted to {delivery_label}"
-             if delivery_label else "your final answer is still shown in the Speakeasy app")
-    heard = task_room_block(names, room) if room.strip() else ""
-    so_far = call_so_far_block(others or [])
-    return (
-        render("You are {assistant_name}, handling one task {user_name} "
-               + ("sent you as a message in the Speakeasy app, with no call. " if typed else
-                  "gave you by voice from Speakeasy on their Mac. "), names)
-        + render(
-               TASK_RULES_MARK + "; other tasks from the same call run in their own sessions at "
-               "the same time. Use your normal tools, memory, skills and session-history lookup when the user refers "
-               "to another project or conversation. Do the work yourself in this session, start to finish, even if it "
-               "takes a while: {user_name} can hang up and ", names)
-        + where + ", so write the full answer for reading and keep the SPOKEN line for speech. "
-        "Do not create Kanban tasks, cron jobs, or background workers for a voice request, and do not hand it to "
-        "another board or session. "
-        + truthfulness(names) + " "
-        "Do not auto-approve consequential actions. Return concise verified facts and status suitable for speech. "
-        + render(LOOKUP_SOURCES_RULE, names) + VIEW_ONLY_RULE + PRODUCT_CARDS_RULE + VIEWS_RULE + CARD_PICK_RULE + ARTIFACTS_RULE + CONFIRM_RULE + render(VISUAL_RESULTS_RULE, names) + render(QUESTION_RULE, names)
-        + render(EMAIL_DRAFT_RULE, names)
-        + (render("Your task: ", names) + f"{focus} " + render(
-            "Other parts of what {user_name} said run as separate tasks; do not do them, and do not "
-            "redo or cancel another task's work. ", names) if focus else
-           "Your task is the most recent user request in the transcript below; earlier requests are context and "
-           "have their own tasks, so do not redo or cancel their work. ")
-        + (shared + " " if shared else "")
-        + (names_hint.strip() + " " if names_hint.strip() else "")
-        + status_rule(names) + "\n\n"
-        + (on_screen_line(on_screen) + "\n\n" if on_screen.strip() else "")
-        + (heard + "\n\n" if heard else "")
-        + (skill.strip() + "\n\n" if skill and skill.strip() else "")
-        + (so_far + "\n\n" if so_far else "")
-        + (f"{TYPED_MESSAGES} (revision {revision}):\n{context}" if typed else
-           f"Recent timestamped voice transcript (revision {revision}):\n{context}")
-    )
+    return join_sections(task_sections(names, revision, context, focus, delivery_label, shared, room, typed, skill,
+                                       names_hint, others, on_screen))
 
 
 def vocabulary_block(names: Names, terms: list[str]) -> str:

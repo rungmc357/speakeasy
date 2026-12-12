@@ -11,6 +11,8 @@ Home. It answers like a chat model does:
 - ``message_job``: words for an existing job (steer while it runs, the answer while it asks, a
   follow-up once it finished), through the job's own message route.
 - ``cancel_job``: stop a running job.
+- ``retry_job``: a stopped job tries again (the words the app's Retry button sends it).
+- ``start_job_now``: a job held behind another starts anyway (its card's "Start now anyway").
 
 Tool calls instead of a JSON reply format: real fast models answered questions in prose about half
 the time when asked for strict JSON, and prose is the right answer for chat anyway. A legacy JSON
@@ -44,7 +46,7 @@ import re
 import secrets
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, TypedDict
 
 from . import host as host_mod
 from . import instructions as instructions_mod
@@ -63,7 +65,36 @@ MAX_TEXT = 4000
 REPLY_CHARS = 1500
 RESULT_CHARS = 1600           # a finished job's answer, for "what did it find?"
 JOBS = 8
-ACTIONS = {"none", "start", "follow_up", "cancel", "quick"}
+ACTIONS = {"none", "start", "follow_up", "cancel", "quick", "retry", "start_now"}
+# A tool that only fits a job in one state: action -> the Home card kind (now.py) it needs, and its
+# line when the model wrote none. In another state nothing is done and ``refusal`` says why.
+JOB_STATE = {"retry": "stopped", "start_now": "waiting"}
+STATE_LINE = {"retry": "Trying {name} again.", "start_now": "Starting {name} now."}
+_FINISHED_LINE = "{name} already finished. Want me to run it again?"
+_ASKING_LINE = "{name} is waiting on your answer."
+# (action, the card kind the job has instead) -> why not. ``jobs()`` adds two kinds of its own:
+# "paused" (a dismissed question) and "canceled". A waiting job here is one that can't start early.
+REFUSALS = {("retry", "working"): "{name} is still running.",
+            ("retry", "new_answer"): _FINISHED_LINE, ("retry", "seen_answer"): _FINISHED_LINE,
+            ("start_now", "waiting"): "I can't start {name} early. Open its card to see what it's waiting on.",
+            ("start_now", "question"): _ASKING_LINE, ("start_now", "paused"): _ASKING_LINE}
+WRONG_STATE = {"retry": "I can only retry a job that stopped.",   # any other kind
+               "start_now": "I can only start a job early while it waits on another, and {name} isn't waiting."}
+NOT_STARTED = "I couldn't start {name}. It may have already started or finished."
+WHICH_JOB = "I couldn't tell which job you mean. Which one?"
+STOPPED_TOGETHER = "Those jobs stopped together. Open that card to retry one."
+NOT_DONE = "That didn't go through. Ask me once more?"
+# What the coordinator is told when it wrote that work is under way with no tool call.
+UNKEPT_NOTE = ("(Note from the app, not the user: you wrote that you're doing it, but no tool was called, "
+               "so nothing started. Call start_job now, once for each ask that needs work, with the "
+               "same short reply.)")
+# The same when its reply ended in a retry_job or start_job_now note with no call behind it.
+UNKEPT_STATE_NOTE = ("(Note from the app, not the user: you ended your reply with a {tool} note, but no tool "
+                     "was called, so nothing happened. Call {tool} now, with the same short reply.)")
+NOT_STOPPED = "I couldn't retry {name}. Open its card to see where it stands."
+# What the Mac's Retry button sends the job; {what} is the job's request (the user's own words when
+# the store kept them, else the request it was given), else its title.
+RETRY_WORDS = "That failed. Please try again: {what}"
 EXTRA_JOBS = 3                # "two asks in one message are two jobs": at most this many more per message
 CHOICE_META = "home_model"    # the coordinator's model pick, a catalog id ("provider/model"); unset = Auto
 WORK_META = "home_work_model"  # the Home chip's pick: the model jobs started from Home run on; unset = Hermes' default
@@ -91,8 +122,11 @@ COORDINATOR_MODELS: list[tuple[str | None, str]] = [
     ("anthropic", r"(^|/)claude-haiku-\d"),              # direct Claude: quick, dependable tool calls
     ("openai-codex", r"(^|/)gpt-\d+(\.\d+)*-mini$"),    # ChatGPT sign-in without Terra
 ]
-FAST_FAMILIES = 3             # "Fast replies" offers only these leading families (Sonnet, Terra, Haiku)
+# "Fast replies" offers these leading families (Sonnet, Terra, Haiku), then up to PAID_OPTIONS rows
+# from the user's own keyed endpoints, which are there for an explicit pick only.
+FAST_FAMILIES = 3
 FAST_OPTIONS = 3              # "Fast replies" rows besides Auto (one per connected family of those)
+PAID_OPTIONS = 3              # "Fast replies" rows after those, from the user's own keyed endpoints (Venice); never Auto, never a built-in aggregator row
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 # Home never "thinks" in silence (Geo, 11-11: "it said thinking for like almost a minute before it
@@ -487,6 +521,15 @@ words that reacts without answering ("Ha, layovers really are the worst.", "Ooh,
 Format: JOB: <line> or CHAT: <line>"""
 
 
+class _Job(TypedDict):
+    """One job on Home as a turn's ``jobs()`` read found it: what that turn's retry / start-now is
+    checked against."""
+    kind: str          # the Home card kind (now.py); "paused" for a dismissed question, "canceled"
+    title: str
+    startable: bool    # held behind another job and may start beside it
+    grouped: bool      # its card stands for several stopped jobs
+
+
 class _Turn:
     """One Home message in flight. Whichever of the coordinator's reply and the acknowledgement reaches
     the thread first is the turn's first words; both sides decide that under ``lock``."""
@@ -521,12 +564,13 @@ def approved(entries: dict[str, dict[str, Any]],
              families: list[tuple[str | None, str]] | None = None) -> list[str]:
     """The user's connected models that are approved coordinators, best first: COORDINATOR_MODELS
     order, each family only from its own provider, and per family only its newest version (an older
-    one never appears while a newer one is connected). Pure: reads only *entries*."""
+    one never appears while a newer one is connected). Never a metered entry: a user-defined provider
+    may carry a family's own slug (``anthropic`` on a public gateway). Pure: reads only *entries*."""
     out: list[str] = []
     for provider, pattern in (COORDINATOR_MODELS if families is None else families):
         rx = re.compile(pattern, re.I)
         hits = [e for e in entries.values() if rx.search(str(e.get("model") or ""))
-                and (provider is None or e.get("provider") == provider)]
+                and (provider is None or e.get("provider") == provider) and not e.get("metered")]
         if not hits:
             continue
         top = max(_version(str(e["model"]))[:3] for e in hits)
@@ -597,6 +641,11 @@ clarification about a job that is still running ("make it nonstop only") goes in
 message_job, never a second start_job. If two running jobs could be meant, call no tool: ask which one, \
 naming both.
 - cancel_job to stop a running job. "job" is its id.
+- retry_job to run a stopped job again ("try the photo move again"). Only for a job listed as stopped, \
+and only when the user asks for it in this message (a yes to your offer counts). To run a finished job \
+again, start_job.
+- start_job_now when a job is waiting on another job and the user wants it going anyway ("just start \
+it"). Never for a job waiting on the user.
 - One message that asks for two separate things gets two start_job calls, one per job ("Book the \
 dentist and find a birthday gift" is two jobs). Never merge unrelated asks into one job, and never \
 drop one: each ask is either answered in your reply or gets its own job. When you start a job and \
@@ -617,8 +666,8 @@ only in parentheses after it, if at all (\"about 238,900 miles (384,400 km)\"), 
 a job", "a task will handle it"): just say what you're doing.
 - Never say you can't access something live or can't do something: start a job, which can.
 - Saying you're doing something never does it: a line like "Looking that up." without the tool call \
-starts nothing. In the conversation, "(start_job called: job ...)" under a reply marks the tool call \
-that went with it; never write that note yourself.
+starts nothing. In the conversation, a note like "(start_job called: job ...)" under a reply marks the \
+tool call that went with it; never write such a note yourself: call the tool.
 - Never invent facts about the user, their files, accounts or anything live. If you'd have to guess, \
 start a job instead.
 - Name a job by what it is about, never by its id. When the user refers to a job ("that", "the cafe \
@@ -686,11 +735,49 @@ TOOLS = [
         "description": "Stop a running job.",
         "parameters": {"type": "object", "properties": {"job": _JOB, "reply": _REPLY},
                        "required": ["job", "reply"]}}},
+    {"type": "function", "function": {
+        "name": "retry_job",
+        "description": "Run a stopped job again. Only for a job the list shows as stopped.",
+        "parameters": {"type": "object", "properties": {"job": _JOB, "reply": _REPLY},
+                       "required": ["job", "reply"]}}},
+    {"type": "function", "function": {
+        "name": "start_job_now",
+        "description": "Start a job that is waiting on another job right away, beside it.",
+        "parameters": {"type": "object", "properties": {"job": _JOB, "reply": _REPLY},
+                       "required": ["job", "reply"]}}},
 ]
-_TOOL_ACTION = {"start_job": "start", "message_job": "follow_up", "cancel_job": "cancel", "quick_lookup": "quick"}
+_TOOL_ACTION = {"start_job": "start", "message_job": "follow_up", "cancel_job": "cancel", "quick_lookup": "quick",
+                "retry_job": "retry", "start_job_now": "start_now"}
 # How an earlier reply's tool call shows in the coordinator's history (see ``_decide``).
 _HISTORY_TOOL = {"start": "start_job called: job", "follow_up": "message_job called: job",
-                 "cancel": "cancel_job called: job"}
+                 "cancel": "cancel_job called: job", "retry": "retry_job called: job",
+                 "start_now": "start_job_now called: job"}
+# A history note the model copied into its prose is taken out of the reply.
+_TOOL_NOTE = r"\s*\((?:start|message|cancel)_job called[^)]*\)"
+# A retry or start-now note: one that ends the reply claims a change that never happened (``unkept``).
+_STATE_NOTE = r"\s*\((retry_job|start_job_now) called[^)\n]*\)"
+
+
+def _sentence(line: str) -> str:
+    """*line* with its first letter capital: a job's name ("the paint search") may open it."""
+    return line[:1].upper() + line[1:]
+
+
+def refusal(action: str, job: Any) -> str | None:
+    """Why a retry or start-now can't go for *job* as the turn read it (a ``_Job``, or {} for one
+    not on Home), or None when it can."""
+    kind = job.get("kind")
+    if kind == JOB_STATE[action] and (action == "retry" or job.get("startable")):
+        # One card for several stopped jobs: its title names them all, so no one job to retry.
+        return STOPPED_TOGETHER if job.get("grouped") else None
+    name = job_name(job.get("title")) or "that job"
+    return _sentence(REFUSALS.get((action, kind), WRONG_STATE[action]).format(name=name))
+
+
+def _plain(reply: str, extra: Any = None) -> dict[str, Any]:
+    """A tool call that can't be carried out: the reply says why, and nothing is done. *extra*: the
+    message's other asks (the refused decision's own), which still start."""
+    return {"reply": reply, "action": "none", "run_id": None, "request": None, "extra": list(extra or [])}
 
 
 def finish_line(status: str | None, result: Any = None, summary: Any = None, *, title: Any = None,
@@ -854,8 +941,11 @@ def parse(raw: Any, aliases: dict[str, str], titles: dict[str, str] | None = Non
             if not isinstance(data, dict) or "action" not in data and "reply" not in data:
                 data = None
         if data is None:
-            text = re.sub(r"\s*\((?:start|message|cancel)_job called[^)]*\)", "", text).strip() or text
-            return {"reply": us_units_first(text)[:REPLY_CHARS], "action": "none", "run_id": None, "request": None}
+            note = re.search(_STATE_NOTE + r"[\s.!]*\Z", text)
+            noted = {"unkept": note.group(1)} if note else {}
+            text = re.sub(f"{_TOOL_NOTE}|{_STATE_NOTE}(?:[\\s.!]*\\Z)?", "", text).strip() or text
+            return {"reply": us_units_first(text)[:REPLY_CHARS], "action": "none", "run_id": None, "request": None,
+                    **noted}
     action = str(data.get("action") or "none").strip().lower()
     if action not in ACTIONS:
         return None
@@ -864,6 +954,10 @@ def parse(raw: Any, aliases: dict[str, str], titles: dict[str, str] | None = Non
     run_id = _job_id(data.get("job"), aliases, titles)
     request = data.get("request")
     request = " ".join(request.split()) if isinstance(request, str) and request.strip() else None
+    if action in JOB_STATE and not run_id:
+        others = data.get("extra") if isinstance(data.get("extra"), list) else []
+        return _plain(WHICH_JOB, [e["request"] for e in others
+                                  if isinstance(e, dict) and isinstance(e.get("request"), str)])
     if action in {"follow_up", "cancel"} and not run_id:
         return None
     if action == "quick" and not request:
@@ -1365,7 +1459,7 @@ class HomeChat:
             self.store._db.execute("UPDATE home_messages SET run_id=?, action=? WHERE id=?", (run_id, action, mid))
         if mid.startswith("hu_") and action == "start":
             self._if_settled(run_id)
-        elif mid.startswith("hu_") and action == "follow_up":
+        elif mid.startswith("hu_") and action in {"follow_up", "retry"}:
             # A follow-up may name a job that finished long ago: only a run that settled after this
             # message (a new run that failed at once) is noted.
             with self.store._lock:
@@ -1828,7 +1922,8 @@ class HomeChat:
         from . import steer_match as SM
         running = dict(self._running)
         which, self._which = self._which, None
-        if which and self.clock() - which["at"] < SM.WHICH_S and decided["action"] != "cancel" \
+        if which and self.clock() - which["at"] < SM.WHICH_S \
+                and decided["action"] in {"none", "start", "follow_up", "quick"} \
                 and not decided.get("extra"):
             live = [r for r in which["runs"] if r in running]
             pick = decided["run_id"] if decided["action"] == "follow_up" and decided["run_id"] in live else \
@@ -1966,6 +2061,34 @@ class HomeChat:
             said = None
         return said, model, kind
 
+    def _checked(self, decided: dict[str, Any], on_home: dict[str, _Job]) -> dict[str, Any]:
+        """A retry or start-now against the job as this turn read it: in the wrong state (retrying a
+        running job) the reply says so and nothing is done."""
+        action = decided["action"]
+        if action not in JOB_STATE:
+            return decided
+        job = on_home.get(decided["run_id"]) or {}
+        why_not = refusal(action, job)
+        if why_not:
+            return _plain(why_not, decided.get("extra"))
+        return {**decided, "what": job.get("title") or "",
+                "reply": decided["reply"] or STATE_LINE[action].format(name=job_name(job.get("title")) or "that job")}
+
+    def _still_stopped(self, run_id: str) -> bool:
+        """Whether a run is stopped right now, from its own row: failed or interrupted, and not
+        replaced since (a retry or follow-up dismisses it, or is a newer task of the same job).
+        The card rule is now.superseded; this is its one-run form, without building Home."""
+        key = self.store.key_for_run(run_id)
+        row = self.store.run_row(key) if key else None
+        return bool(row and row["status"] in {"failed", "interrupted"} and not row["dismissed"]
+                    and self.store.newest_in_job(key) in (None, key))
+
+    def _request(self, run_id: str) -> str:
+        """What a job was asked, as the Mac's Retry button reads it: the user's own words when the
+        store kept them, else the request it was given. "" when it has neither."""
+        key = self.store.key_for_run(run_id)
+        return ((self.store.asked_text(key) or self.store.request_text(key) or "") if key else "").strip()
+
     def _post_reply(self, turn: _Turn | None, said: str, action: str, model: dict | None,
                     user_id: str, lane: dict | None = None) -> str | None:
         """The coordinator's reply into the thread. After an acknowledgement it is the answer part:
@@ -1989,8 +2112,9 @@ class HomeChat:
 
     def _rest(self, turn: _Turn, text: str, client_id: str | None, ids: list[str], body: dict[str, Any],
               device_id: str | None, voice: dict | None, job_text: str | None, history: list[dict[str, Any]],
-              jobs_aliases: tuple[str, dict[str, str]], files: list[dict], quote: dict | None) -> dict[str, Any]:
-        jobs, aliases = jobs_aliases
+              jobs_aliases: tuple[str, dict[str, str], dict[str, _Job]], files: list[dict],
+              quote: dict | None) -> dict[str, Any]:
+        jobs, aliases, on_home = jobs_aliases
         user_id = turn.user_id
         focus = body.get("focus") if isinstance(body.get("focus"), str) else None
         if focus is None and quote and quote.get("run_id"):
@@ -2008,15 +2132,22 @@ class HomeChat:
             decided, model = self._decide(context_text, history, (jobs, aliases), len(ids), focus=focus)
         if decided is not None and deeper is None:
             self._noted_decide(time.monotonic() - turn.decide_started)
-        if decided is not None and decided["action"] == "none" and claims_work(decided["reply"]):
+        if decided is not None and decided["action"] == "none" and (
+                claims_work(decided["reply"]) or decided.get("unkept")):
             # "Looking for a rain jacket." with no tool call starts nothing (seen live on a fast model):
             # ask once more, showing it what it wrote, so the work it promised really starts.
             retried, again = self._decide(context_text, history, (jobs, aliases), len(ids), focus=focus,
-                                          unkept=decided["reply"])
+                                          unkept=decided["reply"], noted=decided.get("unkept"))
+            noted = decided.get("unkept") or (retried or {}).get("unkept")
             if retried is not None and retried["action"] != "none":
                 decided, model = {**retried, "reply": retried["reply"] or decided["reply"]}, again or model
-            elif retried is not None and not claims_work(retried["reply"]):
+            elif retried is not None and not claims_work(retried["reply"]) and not noted:
                 decided, model = retried, again or model   # on reflection it was only chat
+            elif noted:
+                # A retry or start-now note in either answer and still no call: never posted as
+                # done, and not a job either. With a picture the rule below starts one, so no line.
+                logger.info("speakeasy: Home's coordinator wrote a tool's note without calling it, asked twice")
+                decided = _plain("" if ids else NOT_DONE)
             else:
                 # Promised twice (or no second answer) and still no call: the user's words run as a
                 # job, as Home always did.
@@ -2029,8 +2160,10 @@ class HomeChat:
                        if small_talk(text) and not ids else
                        {"reply": "", "action": "start", "run_id": None, "request": None})
             model = None
-        if ids and decided["action"] in {"none", "cancel", "quick"}:
-            decided = {**decided, "action": "start", "run_id": None}  # pictures always reach a job
+        if ids and decided["action"] not in {"start", "follow_up"}:
+            # Pictures always reach a job; a line saying a job was retried or started would be false.
+            said = "" if decided["action"] in {"retry", "start_now"} else decided["reply"]
+            decided = {**decided, "action": "start", "run_id": None, "reply": said}
         if deeper is None and not ids and not (quote and quote.get("run_id")):
             decided = self._steer_check(text, decided, history)
         if decided["action"] == "quick":
@@ -2048,6 +2181,21 @@ class HomeChat:
                 if cut:
                     logger.info("speakeasy: Home's job reply guessed at the job's answer; kept the acknowledgement")
                     decided = {**decided, "reply": deferred}
+        decided = self._checked(decided, on_home)
+        if decided["action"] == "retry" and not self._still_stopped(decided["run_id"]):
+            # The card's own Retry ran since the list was read: the retry words would be steered into
+            # the healthy new run, or read as the answer to an approval it waits on.
+            logger.info("speakeasy: Home's retry found the job no longer stopped")
+            decided = _plain(_sentence(NOT_STOPPED.format(name=job_name(decided["what"]) or "that job")),
+                             decided.get("extra"))
+        if decided["action"] == "start_now":
+            # Before its reply is posted: the job may have started or ended since the list was read.
+            try:
+                self.svc.start_now(decided["run_id"])
+            except Exception as exc:
+                logger.info("speakeasy: Home's start-now found nothing to start (%s)", type(exc).__name__)
+                decided = _plain(NOT_STARTED.format(name=job_name(decided["what"]) or "that job"),
+                                 decided.get("extra"))
         answering = None   # the idem key of the question this message answers
         if decided["action"] == "follow_up":
             answering = self._asking(decided["run_id"])
@@ -2121,6 +2269,18 @@ class HomeChat:
                     self.svc.stop_task(run_id)
                 except Exception as exc:  # already finished: the reply still stands
                     logger.info("speakeasy: Home's cancel found nothing running (%s)", type(exc).__name__)
+            elif action == "retry":
+                what = (self._request(decided["run_id"]) or self._run_title(decided["run_id"])
+                        or decided.get("what") or "that job")
+                msg = {"text": RETRY_WORDS.format(what=" ".join(what.split())[:400]), "source": "typed"}
+                if client_id:
+                    msg["client_id"] = ("hr" + client_id)[:128]
+                started = self.svc.task_message(decided["run_id"], msg, device_id)
+                run_id = started.get("run_id") or decided["run_id"]
+            elif action == "start_now":
+                run_id = decided["run_id"]   # started above, before its reply was posted
+            elif action != "none":   # "quick" became an answer or a job
+                raise ValueError(f"Home action {action!r} has no handler")
         except Exception:
             # The job didn't go: say so in the thread instead of leaving a promise hanging.
             if reply_row:
@@ -2452,8 +2612,10 @@ class HomeChat:
         return ServiceError(status, message)
 
     # -- context ---------------------------------------------------------------------------------
-    def jobs(self) -> tuple[str, dict[str, str]]:
-        """The jobs on Home as the coordinator's list (``j1`` newest), and alias -> run id."""
+    def jobs(self) -> tuple[str, dict[str, str], dict[str, _Job]]:
+        """The jobs on Home as the coordinator's list (``j1`` newest), alias -> run id, and run id ->
+        the job as this read found it. The last is the caller's own: turns run side by side, and
+        each checks its tool call against the list its own model call was shown."""
         try:
             items = self.svc.now_model.build(peek=True)["items"]
         except Exception:
@@ -2493,7 +2655,16 @@ class HomeChat:
         self._titles = titles
         self._running = {i["run_id"]: {"title": str(i.get("title") or ""), "line": str(i.get("line") or "")}
                          for i in ordered[:JOBS] if i.get("kind") == "working"}
-        return ("\n".join(lines) or "(none)"), aliases
+        # A dismissed question's card reads "waiting", but it waits on the user, not on another job;
+        # a job canceled from this chat keeps a card that reads as a seen answer.
+        on_home: dict[str, _Job] = {
+            i["run_id"]: {"kind": "paused" if i.get("dismissed_question") else
+                          "canceled" if i.get("canceled") else str(i.get("kind") or ""),
+                          "title": str(i.get("title") or ""),
+                          "startable": bool(i.get("can_start_now")),
+                          "grouped": len(i.get("group") or []) > 1}
+            for i in ordered[:JOBS]}
+        return ("\n".join(lines) or "(none)"), aliases, on_home
 
     def _asked(self, run_id: str) -> str:
         """The question this job's result asks the user, else ""."""
@@ -2529,7 +2700,8 @@ class HomeChat:
         return _clip(text, RESULT_CHARS)
 
     def _decide(self, text: str, history: list[dict[str, Any]], jobs: tuple[str, dict[str, str]] | str,
-                attachments: int, focus: str | None = None, unkept: str | None = None) -> tuple[dict[str, Any] | None, dict | None]:
+                attachments: int, focus: str | None = None, unkept: str | None = None,
+                noted: str | None = None) -> tuple[dict[str, Any] | None, dict | None]:
         job_lines, aliases = jobs if isinstance(jobs, tuple) else (jobs, {})
         name = (self.svc.settings.get() or {}).get("assistant_name") or "Hermes"
         note = (f"- The user attached {attachments} picture(s), video(s) or file(s). Only a job can open them: use "
@@ -2557,10 +2729,8 @@ class HomeChat:
         messages.append({"role": "user", "content": text or "(pictures, no words)"})
         if unkept:
             messages.append({"role": "assistant", "content": unkept})
-            messages.append({"role": "user", "content": (
-                "(Note from the app, not the user: you wrote that you're doing it, but no tool was called, "
-                "so nothing started. Call start_job now, once for each ask that needs work, with the "
-                "same short reply.)")})
+            messages.append({"role": "user",
+                             "content": UNKEPT_STATE_NOTE.format(tool=noted) if noted else UNKEPT_NOTE})
         try:
             raw, model = self._model_call(messages)
         except Exception as exc:
@@ -2785,9 +2955,11 @@ class HomeChat:
                 current = f"{aux.get('provider') or 'auto'}/{aux['model']}"
         # "Fast replies": the Sonnet / Terra / Haiku families the user has (newest version each), never
         # the user's main model (often the top tier, which is the work model's job), plus the
-        # user's own past pick while it is still connected, so the sheet shows what is in use.
+        # user's own past pick while it is still connected, so the sheet shows what is in use. Then
+        # the user's own pay-per-use keys, labelled as such: offered for a pick, never taken by Auto.
         options = approved(entries, COORDINATOR_MODELS[:FAST_FAMILIES])[:16]
-        if current and current in entries and current not in options and route.get("source") == "chosen":
+        paid = [m for m in MD.own_key_models(entries) if m not in options]
+        if current and current in entries and current not in options + paid and route.get("source") == "chosen":
             options.insert(0, current)
 
         def row(mid: str) -> dict[str, Any]:
@@ -2804,13 +2976,16 @@ class HomeChat:
         note = None
         if current and current in failed:
             note = f"{row(current)['name']} didn't answer last time, so another model replied."
-        rows: list[dict[str, Any]] = []
-        for mid in options:
-            r = row(mid)
-            # One row per model per provider: the same model from two providers stays two rows (SPK-508).
-            if mid == current or (r["name"], r["provider"]) not in {(x["name"], x["provider"]) for x in rows}:
-                rows.append(r)
-        rows = rows[:FAST_OPTIONS] + [r for r in rows[FAST_OPTIONS:] if r["id"] == current]
+
+        def distinct(ids: list[str], cap: int) -> list[dict[str, Any]]:
+            rows: list[dict[str, Any]] = []
+            for mid in ids:
+                r = row(mid)
+                # One row per model per provider: the same model from two providers stays two rows (SPK-508).
+                if mid == current or (r["name"], r["provider"]) not in {(x["name"], x["provider"]) for x in rows}:
+                    rows.append(r)
+            return rows[:cap] + [r for r in rows[cap:] if r["id"] == current]
+        rows = distinct(options, FAST_OPTIONS) + distinct(paid, PAID_OPTIONS)
         coordinator = {"model": row(current) if current else None, "source": route.get("source"),
                        "auto": row(auto) if auto else None, "options": rows, "note": note}
         # Top level = the coordinator (kept for older apps); ``work`` = what Home's chip picks.

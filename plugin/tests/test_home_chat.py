@@ -745,6 +745,32 @@ def test_auto_never_takes_a_model_from_an_aggregator_or_metered_provider():
     assert HC.pick_auto(_entries("anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5")) == "anthropic/claude-sonnet-5-5"
 
 
+def test_auto_ignores_a_pay_per_use_key_even_when_it_is_the_only_fast_model(server, service, monkeypatch):
+    """Geo 11-12 stands: the user's own keyed endpoint (Venice) is offered for a pick and never
+    taken by Auto, even with no approved family connected."""
+    chat = service.home_chat
+    have = _entries("anthropic/claude-opus-5-5")
+    have["venice/deepseek-v4-1-flash"] = {
+        "id": "venice/deepseek-v4-1-flash", "provider": "venice", "model": "deepseek-v4-1-flash",
+        "name": "DeepSeek V4.1 Flash", "provider_name": "Venice AI",
+        "provider_label": "Venice AI — pay per use", "metered": True, "provider_kind": "metered"}
+    assert HC.approved(have) == [] and HC.pick_auto(have) is None
+    assert HC.pick_auto(have, prefer="venice") is None
+    monkeypatch.setattr(service, "catalog", _Catalog(have))
+    monkeypatch.setattr(chat, "_config", lambda: {"model": {"default": "claude-opus-5-5", "provider": "anthropic"}})
+    assert chat.route() == {"provider": "anthropic", "model": "claude-opus-5-5", "source": "work"}
+    status, body = http(server.base_url, "GET", "/voice/home/model", None, server.token)
+    c = body["coordinator"]
+    assert status == 200 and c["auto"] is None and c["model"]["id"] == "anthropic/claude-opus-5-5"
+    assert c["options"] == [{"id": "venice/deepseek-v4-1-flash", "name": "DeepSeek V4.1 Flash", "provider": "venice",
+                             "provider_name": "Venice AI", "provider_label": "Venice AI — pay per use",
+                             "metered": True}]
+    status, body = http(server.base_url, "POST", "/voice/home/model", {"model": "venice/deepseek-v4-1-flash"},
+                        server.token)
+    assert status == 200 and body["coordinator"]["source"] == "chosen"
+    assert chat.route() == {"provider": "venice", "model": "deepseek-v4-1-flash", "source": "chosen"}
+
+
 def test_aggregator_only_user_gets_their_own_hermes_default_and_a_failed_model_is_skipped(server, service, monkeypatch):
     chat = service.home_chat
     monkeypatch.setattr(service, "catalog", _Catalog(_entries(

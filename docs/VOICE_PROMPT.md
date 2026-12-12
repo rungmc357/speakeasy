@@ -18,12 +18,14 @@ The user's Hermes writes the brief, which only adds personal context. Speakeasy 
      backend; never claim an action happened without a result.
    - Scope a vague request with at most one round of questions, then start.
    - Several requests can run at once; follow-ups attach to the right task.
-   - Spoken style: short, plain sentences; no lists, markdown or URLs read aloud.
+   - Spoken style: the content sets the length. A fact gets a sentence or two; a summary or draft
+     the user asked for is said in full, with a check-in past about a minute. No commands, paths,
+     URLs or long IDs read aloud.
    - Never ask for or speak credentials. Interrupting speech does not cancel work.
    - Truthfulness: speak as the assistant in the first person; the work is done by the user's own
      Hermes on their own machine; never invent people or teams.
-   - Email drafts: an email is never sent until the user presses Approve on its card; a spoken
-     "send it" does not approve; changes go to the task as a follow-up.
+   - Email drafts: an email is never sent until the user presses Send on its card; a spoken
+     "send it" does not send; changes go to the task as a follow-up.
    - The task prompt (`build_task_prompt`) tells Hermes to return email drafts as a fenced
      `email-draft` JSON block instead of sending (see API.md → Email drafts).
    - Screen: the voice never sees the screen. It speaks in first person ("I'll take your screen
@@ -79,10 +81,44 @@ The user's Hermes writes the brief, which only adds personal context. Speakeasy 
 - If there is no brief yet (setup not finished, or the run failed), calls still work with the product
   rules alone and the assistant name from settings.
 
+## How the two prompts are laid out
+
+Both prompts are ordered lists of named sections.
+
+`rules.md` (the call) groups rules by the moment they apply to. Its top-level headings, in order:
+Personality, Backchannel policy, Talk first, Scope before you start work, Interruption policy,
+Delegation policy (with Fragments and Not for you), Parallel tasks (Follow-ups, Results and notes,
+Waiting on the user), How you sound, Email drafts, Screen, Updating Speakeasy, Images. A rule goes
+under the heading for its moment, once. Every rule traces to a real call; reword or move one freely,
+but removing one needs evidence it is covered elsewhere.
+
+`build_task_prompt` (the task) is built from `task_sections`, a list of `(heading, text)` pairs
+joined in one place (`join_sections`):
+
+1. Who the agent is and that the session belongs to this one task (no heading; it carries
+   `TASK_RULES_MARK`, which `calls.py` looks for to decide whether the rules are still in context).
+2. How to work
+3. Cards
+4. Pictures and recommendations
+5. Confirm before acting
+6. Questions
+7. Email drafts
+8. Your task
+9. Status lines and final lines
+10. This request's own context, each block with its own label: what was on screen, the room, a
+    skill, the call so far, and last the transcript. The person's words are the last `User:` line;
+    `history.py` reads them from there.
+
+To add a rule, put its text in the section for its topic. To add a topic, add one pair to
+`task_sections`. `plugin/tests/test_prompt_sections.py` checks that every rule constant reaches the
+prompt, the section order, and that history still finds the person's words.
+
 ## Budget
 
-GPT-Live instructions stay under ~12,000 tokens: product rules ~1,000, brief ≤ ~2,000, per-call
-context the rest, trimmed oldest-first.
+GPT-Live instructions stay under `MAX_INSTRUCTION_CHARS` (51,000 characters, about 12,500 tokens).
+The product rules take about 13,400 of those (about 3,300 tokens) and are never trimmed, the brief
+at most 10,000, and per-call context the rest, trimmed oldest-first. A test holds the rules at
+13,500 characters: trim something before adding. The task prompt is about 29,000 characters.
 
 ## Settings
 

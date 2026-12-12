@@ -18,11 +18,13 @@ Model and reasoning resolve separately, so "High" for one chat keeps the default
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Literal
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -164,19 +166,71 @@ SUBSCRIPTION_LABELS = {"openai-codex": "ChatGPT sign-in", "anthropic": "Claude s
 METERED_PROVIDERS = {"openrouter", "nous", "ai-gateway", "kilocode", "requesty", "together", "fireworks"}
 
 
-def provider_info(slug: str, name: str | None = None, local: bool = False) -> dict[str, Any]:
+ProviderKind = Literal["subscription", "metered", "local", "other"]
+# Names that only resolve on the user's own machines or tailnet: their server, not a billed API.
+LOCAL_SUFFIXES = (".local", ".localhost", ".lan", ".internal", ".home", ".home.arpa", ".localdomain", ".ts.net")
+
+
+def _is_remote(api_url: str) -> bool:
+    """True when *api_url* names a host on the public internet: not loopback, a private or
+    carrier-grade range, ``localhost``, ``*.local`` or a bare LAN host name. No URL is not remote."""
+    url = (api_url or "").strip()
+    try:
+        host = (urlsplit(url if "//" in url else "//" + url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." in host and not host.endswith(LOCAL_SUFFIXES)
+
+
+def provider_kind(slug: str, user_defined: bool = False, api_url: str = "") -> ProviderKind:
+    """What a provider row is. ``subscription``: a flat plan. ``metered``: every request is billed
+    (an aggregator, a portal, or the user's own endpoint on the public internet, which is a keyed
+    paid API). ``local``: the user's own endpoint on this machine or network, or one Hermes gives no
+    address for. Else ``other``. The address cannot show whether an endpoint is billed: a self-hosted
+    server on a public host name reads as metered, a local proxy to a billed API as local."""
+    slug = (slug or "").strip().lower()
+    if user_defined:
+        return "metered" if _is_remote(api_url) else "local"
+    if slug in SUBSCRIPTION_LABELS:
+        return "subscription"
+    if slug in METERED_PROVIDERS or slug.startswith("custom:"):
+        return "metered"
+    return "other"
+
+
+def provider_info(slug: str, name: str | None = None, user_defined: bool = False,
+                  api_url: str = "") -> dict[str, Any]:
     """``{provider_label, metered, provider_kind}`` for a provider row: "ChatGPT sign-in", "Claude
-    subscription", "OpenRouter — pay per use", "Venice", a local server's own name. Kind is
-    ``subscription`` / ``metered`` / ``local`` / ``other``."""
+    subscription", "OpenRouter — pay per use", "Venice AI — pay per use", a local server's own name."""
     slug = (slug or "").strip().lower()
     name = (name or "").strip() or slug
-    if local:
-        return {"provider_label": name, "metered": False, "provider_kind": "local"}
-    if slug in SUBSCRIPTION_LABELS:
-        return {"provider_label": SUBSCRIPTION_LABELS[slug], "metered": False, "provider_kind": "subscription"}
-    if slug in METERED_PROVIDERS or slug.startswith("custom:"):
-        return {"provider_label": f"{name} — pay per use", "metered": True, "provider_kind": "metered"}
-    return {"provider_label": name, "metered": False, "provider_kind": "other"}
+    kind = provider_kind(slug, user_defined, api_url)
+    labels = {"subscription": SUBSCRIPTION_LABELS.get(slug, name), "metered": f"{name} — pay per use"}
+    return {"provider_label": labels.get(kind, name), "metered": kind == "metered", "provider_kind": kind}
+
+
+def _row_info(row: dict[str, Any]) -> dict[str, Any]:
+    slug = str(row.get("slug") or "")
+    return provider_info(slug, str(row.get("name") or slug), user_defined=bool(row.get("is_user_defined")),
+                         api_url=str(row.get("api_url") or ""))
+
+
+def own_key_models(entries: dict[str, dict[str, Any]]) -> list[str]:
+    """Models on the user's own keyed endpoints (a ``providers:`` or legacy ``custom_providers:``
+    entry on the public internet, such as Venice), for an explicit pick only: quick models (Flash,
+    Mini...) first, otherwise Hermes' order. Never an aggregator or a portal: those stay out of
+    "Fast replies" (Geo, 11-12). Pure."""
+    def own(e: dict[str, Any]) -> bool:
+        return (e.get("provider_kind") == "metered"
+                and str(e.get("provider") or "").lower() not in METERED_PROVIDERS)
+    hits = sorted((e for e in entries.values() if own(e)),
+                  key=lambda e: not FAST_HINT.search(str(e.get("model") or "")))
+    return [e["id"] for e in hits]
 
 
 # -- ids ------------------------------------------------------------------------------------------
@@ -252,7 +306,7 @@ class Catalog:
             caps = row.get("capabilities") if isinstance(row.get("capabilities"), dict) else {}
             unavailable = set(row.get("unavailable_models") or [])
             pname = str(row.get("name") or slug)
-            info = provider_info(slug, pname, local=bool(row.get("is_user_defined")))
+            info = _row_info(row)
             for model in row.get("models") or []:
                 if not isinstance(model, str) or not model or model in unavailable:
                     continue
@@ -352,9 +406,9 @@ def public(catalog: Catalog, settings: dict[str, Any], keep: set[str] | None = N
             if e["id"] == hermes_default:
                 e["hermes_default"] = True
             shown.append(e)
-        info = provider_info(slug, str(row.get("name") or slug), local=bool(row.get("is_user_defined")))
+        info = _row_info(row)
         providers.append({"id": slug, "name": str(row.get("name") or slug), "current": bool(row.get("is_current")),
-                          "local": bool(row.get("is_user_defined")), "label": info["provider_label"],
+                          "local": info["provider_kind"] == "local", "label": info["provider_label"],
                           "metered": info["metered"], "kind": info["provider_kind"], "models": shown,
                           "more": max(0, len(mine) - len(shown))})
     default_id = pre["default"]["model"] or really or hermes_default
