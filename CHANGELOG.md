@@ -12,6 +12,7 @@ iPhone build 113, Mac app 0.3.35 and plugin 0.3.73. The iPhone internal build up
 - **Mac Home shows your typed messages and replies right away.** Live server events update Mac Home without waiting for a poll, sent text appears immediately with line breaks preserved, and finished written answers publish as soon as the job settles.
 
 ### Fixed
+- **Resumed calls keep pending answers.** Grok can hear you interrupt while it waits for a transcript, and Home can answer simple time, date and arithmetic questions locally.
 - **Confirmation taps apply once to the exact action shown.** When a call can’t verify that the full preview played, approval requires a tap. Sensitive details stay out of spoken readbacks.
 - **Ending or muting a call cuts microphone transmission immediately,** including while paused, during mic repair, or while a call is still connecting, and unmuting no longer sends speech captured while connecting.
 - **Restricted task text stays off Lock Screen widgets and sealed notifications,** and switching to a different Hermes server on Mac starts Chats fresh instead of carrying over conversations from the previous server.

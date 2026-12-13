@@ -215,15 +215,7 @@ def initial_items(prompt: str, seed: list) -> list[dict[str, str]]:
     def size(text: str) -> int:
         return len(text.encode("utf-8"))
 
-    head = prompt
-    if size(head) > INITIAL_ITEMS_MAX_BYTES:
-        # Over the cap (the service already trims optional blocks for Codex, so this is a fallback):
-        # keep the start (the rules) and the "Who you are" block, which sits near the end.
-        who = re.search(r"# Who you are\n.*?(?=\n\n|\Z)", head, re.S)
-        keep = ("\n\n" + who.group(0)) if who else ""
-        cut = INITIAL_ITEMS_MAX_BYTES - size(keep)
-        head = head.encode("utf-8")[:cut].decode("utf-8", "ignore") + keep
-    room = INITIAL_ITEMS_MAX_BYTES - size(head)
+    room = INITIAL_ITEMS_MAX_BYTES
     turns: list[dict[str, str]] = []
     for item in reversed(seed[-20:] if isinstance(seed, list) else []):
         if not isinstance(item, dict) or item.get("role") not in {"user", "assistant"}:
@@ -237,7 +229,36 @@ def initial_items(prompt: str, seed: list) -> list[dict[str, str]]:
             break
         room -= size(text)
         turns.append({"role": item["role"], "text": text})
-    return [{"role": "developer", "text": head}] + turns[::-1]
+    # Reserve the newest turn first. Spend optional brief bytes before sacrificing user
+    # instructions, the identity reminder, the resume note or the final execution guard.
+    budget = INITIAL_ITEMS_MAX_BYTES - (size(turns[0]["text"]) if turns else 0)
+    head = prompt
+    if size(head) > budget:
+        brief = re.search(r"\n\n# About [^\n]+ \(voice brief\)\n", head)
+        if brief:
+            end = head.find("\n\n# ", brief.end())
+            if end != -1:
+                head = head[:brief.start()] + head[end:]
+    if size(head) > budget:
+        who = re.search(r"# Who you are\n.*?(?=\n\n|\Z)", head, re.S)
+        resume = re.search(r"(?m)^# (?:Resumed call|Back from standby)\b", head)
+        keep = ("\n\n" + who.group(0)) if who else ""
+        if resume:
+            keep += "\n\n" + head[resume.start():]
+        elif "\nOnly the Speakeasy server" in head and "\nOnly the Speakeasy server" not in keep:
+            keep += head[head.rindex("\nOnly the Speakeasy server"):]
+        if size(keep) > budget:
+            raise ValueError("Resume context exceeds the live instruction budget")
+        end = who.start() if who else resume.start() if resume else len(head)
+        head = head[:end].encode()[:budget - size(keep)].decode("utf-8", "ignore") + keep
+    room = INITIAL_ITEMS_MAX_BYTES - size(head)
+    kept = []
+    for turn in turns:
+        if size(turn["text"]) > room:
+            break
+        room -= size(turn["text"])
+        kept.append(turn)
+    return [{"role": "developer", "text": head}] + kept[::-1]
 
 
 class CodexTransport:

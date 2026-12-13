@@ -239,7 +239,7 @@ def test_no_instructions_leave_the_instant_answer_and_prompts_unchanged(server, 
     wire_lane(service, instant=lambda q: "12 times 12 is 144.", seen=asked)
     body = post(server, {"text": "12 times 12?", "client_id": "c_inst2"})[1]
     assert body["reply"]["text"] == "12 times 12 is 144." and not asked
-    assert "own instructions" not in seen[0][0]["content"]
+    assert not seen  # local arithmetic skips the coordinator, not the quick answer presentation
     assert quick.answer_messages("q?", _results("q"), "today")[0]["content"] == quick.SYSTEM
 
 

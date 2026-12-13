@@ -77,15 +77,15 @@ def test_an_instant_answer_has_no_acknowledgement_in_front(server, service, herm
     # for the acknowledgement's clock (it was there before the early mark, the server's own measure),
     # not how fast a loaded test host runs the HTTP round trip.
     deadline = 5.0
-    script(service, {"reply": "It's 3:10 PM.", "action": "none"}, delay=0.0, ack="Let me check the time.",
+    script(service, {"reply": "A triangle has three sides.", "action": "none"}, delay=0.0, ack="Let me check.",
            deadline=deadline)
     t0 = time.monotonic()
-    status, body = post(server, {"text": "what time is it", "client_id": "c_inst"})
+    status, body = post(server, {"text": "How many sides does a triangle have?", "client_id": "c_inst"})
     took = time.monotonic() - t0
     assert status == 200 and took < deadline * HC.ACK_EARLY_SHARE, took   # the request never waits on the clock
     turn = turns[-1]
     assert turn.first_kind == "reply" and turn.first_words_s < deadline * HC.ACK_EARLY_SHARE, turn.first_words_s
-    assert body["action"] == "none" and body["reply"]["text"] == "It's 3:10 PM." and "part" not in body["reply"]
+    assert body["action"] == "none" and body["reply"]["text"] == "A triangle has three sides." and "part" not in body["reply"]
     msgs = messages(server)
     assert [m.get("role") for m in msgs] == ["user", "assistant"]
     cur = now_body(server)["stream"]["current"]

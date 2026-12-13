@@ -935,6 +935,8 @@ class Interaction:
     # On the call reopened by a wake: the lines still to say. GPT-Live never speaks first from its
     # instructions alone (live test, Dec 8), so they go in as a commentary once the session starts.
     wake_say: list[str] = dataclasses.field(default_factory=list)
+    wake_sender: threading.Lock = dataclasses.field(default_factory=threading.Lock, repr=False)
+    inherited_voice_ids: set[str] = dataclasses.field(default_factory=set, repr=False)
     history: list[dict[str, str]] = dataclasses.field(default_factory=list)
     resumed_from: str | None = None
     device_id: str = ""
@@ -1947,13 +1949,28 @@ class SidebandWorker:
     async def say_wake_lines(self) -> None:
         """A call reopened from Standby (SPK-729): say what woke it, now. Once per call: the session's
         start event and the attach fallback both call this, whichever comes first."""
-        with self.interaction.lock:
-            lines, self.interaction.wake_say = self.interaction.wake_say, []
-        lines = [line.strip() for line in lines if line and line.strip()]
-        if not lines:
+        call = self.interaction
+        if not call.wake_say or not call.wake_sender.acquire(blocking=False):
             return
-        logger.info("speakeasy: call.standby_wake id=%s saying=%d", self.interaction.interaction_id, len(lines))
-        await self.append("session.commentary.append", None, "\n".join(lines)[:2000])
+        try:
+            while True:
+                with call.lock:
+                    if call.successor or call.call_closed or not call.wake_say:
+                        return
+                    chunk = "\n".join(call.wake_say)[:2000]
+                # Standby is sideband-only. Require a positive socket write, not just an open call.
+                if not await self.send_typed_note("session.commentary.append", chunk):
+                    return
+                self.said_at = time.monotonic()
+                with call.lock:
+                    rest = "\n".join(call.wake_say)[len(chunk):]
+                    call.wake_say[:] = [rest] if rest else []
+        finally:
+            call.wake_sender.release()
+            if call.successor and call.wake_say:
+                target = call.head().worker
+                if target and target.loop and target.call_connected():
+                    on_loop_soon(target.say_wake_lines(), target.loop)
 
     # -- the provider dropped the call: hold it for the app to reconnect -----------------------------
     def standby_wake(self) -> None:
@@ -2689,6 +2706,17 @@ class SidebandWorker:
             return  # a message sent to a task on purpose: the voice got its own note
         head = self.interaction.head()
         target = head.worker if head is not self.interaction else self
+        if delegation_id in head.inherited_voice_ids:
+            delegation_id = None  # provider handoff ids belong to the original socket only
+        if kind == "session.commentary.append":
+            content = text_mod.speech_output(content)
+            with head.lock:
+                if head.drop_held:
+                    head.wake_lines.append(content)
+                    return
+                if head.resumed_from and not head.call_closed and (not target or not target.call_connected()):
+                    head.wake_say.append(content)
+                    return
         if target is None or target is not self and not target.call_connected():
             return
         if delegation_id and (delegation_id.startswith((EARLY_PREFIX, TYPED_WORK_PREFIX))
@@ -2701,14 +2729,13 @@ class SidebandWorker:
             else:
                 await self.append(kind, None, held.strip())
         if kind == "session.commentary.append":
-            content = text_mod.speech_output(content)
             target.said_at = time.monotonic()  # the call pulse counts from here
         if target is self and kind == "session.commentary.append" and (self.interaction.standby
                                                                         or self.interaction.wake_held):
             # On Standby only the user's speech wakes the voice: this line would sit unspoken (SPK-547).
             # Reopen the call and say it first instead (SPK-729).
             with self.interaction.lock:
-                self.interaction.wake_lines = (self.interaction.wake_lines + [content[:2000]])[-4:]
+                self.interaction.wake_lines.append(content)
             self.standby_wake()
             return
         if target is not self:
@@ -7103,6 +7130,26 @@ class SidebandWorker:
             return None
 
     async def handle_hermes_event(self, backend: BackendRun, event: dict[str, Any]) -> None:
+        # Keep one stream reader, but process its events on the current call's loop. Do not
+        # redirect unrelated tasks carried onto a different call, or revive an ended worker.
+        owner = self.interaction
+        while owner.successor is not None:
+            owner = owner.successor
+        # Adoption precedes worker construction. Let the new loop attach before processing
+        # an inherited event, without ever blocking the provider's socket reader.
+        if owner is not self.interaction:
+            deadline = time.monotonic() + 2
+            while (not owner.call_closed and not owner.successor and time.monotonic() < deadline
+                   and (owner.worker is None or not owner.worker.call_connected())):
+                await asyncio.sleep(.02)
+        target = owner.worker
+        if owner is not self.interaction and target is not None and target is not self:
+            loop = target.loop
+            if loop is asyncio.get_running_loop():
+                return await target.handle_hermes_event(backend, event)
+            if loop is not None and loop.is_running():
+                return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
+                    target.handle_hermes_event(backend, event), loop))
         if event.get("event") == "message.interim" and isinstance(event.get("text"), str):
             # Once per text: the same lines can come off the run stream and off the transcript.
             seen = " ".join(event["text"].split()).lower()
