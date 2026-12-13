@@ -44,7 +44,7 @@ def test_actual_provider_writes_are_filtered():
     from speakeasy.codex_transport import CodexSidebandWorker
     ws = NS(send=AsyncMock())
     transport = NS(request=Mock(), closed=False, thread_id='test')
-    worker = NS(ws=ws, transport=transport, response_active=False, _send_json=AsyncMock())
+    worker = NS(ws=ws, transport=transport, response_active=False, speaking=False, _send_json=AsyncMock(return_value=True))
     for cls in (OpenAISidebandWorker, GrokRelayWorker, CodexSidebandWorker):
         asyncio.run(cls._send(worker, 'session.commentary.append', None, 'The PIN is 1234.'))
     for sent in (ws.send, worker._send_json, transport.request):
