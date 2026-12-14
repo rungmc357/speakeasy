@@ -4,6 +4,24 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 114 · more natural Home replies and simpler live call wording
+iPhone build 114, Mac app 0.3.35 and plugin 0.3.74. The iPhone internal build uploads first; the public plugin release follows on the public-push lane.
+
+### You'll notice
+- **Home keeps your specific context in replies instead of swapping in rotating filler.** Short confirmations and follow-ups stay direct and relevant to what you asked, without canned enthusiasm or generic placeholders.
+- **Live calls ask questions and report outcomes in plain, concise phrasing.** Robotic status lines, repeated reminders, and stiff spoken transitions have been replaced with natural, brief responses.
+
+### Fixed
+- **Specific Home acknowledgements are no longer overwritten by generic filler** when they echo key details from your request, while guards against fabricated results and exposed plumbing remain in place.
+- **Concurrent project edits on a call now explain the wait clearly** and present both options directly without extra ceremony.
+
+### Under the hood
+- Trimmed and unified the live voice prompt from competing rules into one coherent tone instruction while preserving truthfulness, privacy, authority, consent, and interruption rules.
+- Added unit tests covering Home acknowledgement filtering, updated spoken copy, and concurrent project-edit wording.
+
+### Removed
+- Removed the rotating Home acknowledgement bank, fake-enthusiasm prompt examples, and redundant live-voice wording rules.
+
 ## Build 113 · faster Mac Home, resilient voice notes, and tighter call privacy
 iPhone build 113, Mac app 0.3.35 and plugin 0.3.73. The iPhone internal build uploads first; the public plugin and Mac release follow on the public-push lane.
 
