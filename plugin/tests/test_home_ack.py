@@ -336,7 +336,7 @@ def test_clean_ack_strips_the_kind_tag():
     assert HC.ack_tag("CHAT: Ha, layovers are the worst.") == ("CHAT", "Ha, layovers are the worst.")
     assert HC.ack_tag("JOB - Looking for a rain jacket in budget.")[0] == "JOB"
     assert HC.ack_tag("Looking now.") == (None, "Looking now.")
-    assert HC.clean_ack("JOB: Submitting the opt-out now.", "submit it") == "Submitting the opt-out now."
+    assert HC.clean_ack("JOB: Submitting the opt-out now.", "submit it") is None
     assert HC.clean_ack("CHAT: SKIP", "lol") is None
 
 

@@ -35,11 +35,11 @@ def test_the_voice_is_the_users_assistant_never_chatgpt_even_with_no_brief():
             assert text.index(brief) < text.index("# Who you are")
 
 
-def test_personal_questions_go_to_hermes_and_a_slow_one_is_said_once():
+def test_identity_is_independent_of_greetings_and_waiting():
     block = P.identity_reminder(P.Names("Juniper", "Rae"))
     assert "Asked what you know about Rae" in block and "hand it off" in block
     assert "never say you have no memory or context" in block
-    assert "say at most once that you're on it" in block and "never repeat \"I'm still checking\"" in block
+    assert "Greet " not in block and "still checking" not in block
     assert "Give the result as soon as it arrives" in block
     # Unnamed users read naturally.
     plain = P.identity_reminder(P.Names())

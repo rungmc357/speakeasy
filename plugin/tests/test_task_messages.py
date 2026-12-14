@@ -223,7 +223,7 @@ def test_spoken_follow_up_is_announced_and_a_correction_moves_it(server, service
     say(worker, "call_f", "also add a FAQ section")
     wait_for(lambda: hermes.steers)
     assert hermes.steers[-1][0] == a["run_id"]
-    wait_for(lambda: any("Adding that to" in n for n in notes(worker)))
+    wait_for(lambda: any("Confirm only the changed constraint" in n for n in notes(worker)))
     say(worker, "call_no", "no, the dashboard one")
     wait_for(lambda: len(hermes.steers) >= 3)
     by_run = {}
@@ -233,7 +233,7 @@ def test_spoken_follow_up_is_announced_and_a_correction_moves_it(server, service
     assert any("meant for a different task" in s for s in by_run[a["run_id"]])  # the wrong one told
     assert len(hermes.calls) == calls                                          # no new job
     # The correction steers both tasks before its voice acknowledgement is emitted.
-    wait_for(lambda: any("Moved it to" in n for n in notes(worker)))
+    wait_for(lambda: any("the follow-up now belongs to" in n for n in notes(worker)))
 
 
 def added_notes(worker):
@@ -253,9 +253,9 @@ def test_more_for_the_same_task_is_announced_only_once(server, service, hermes):
     wait_for(lambda: len(added_notes(worker)) >= 2)
     say(worker, "call_f3", "also add a testimonials section")
     wait_for(lambda: len(added_notes(worker)) >= 3)
-    said = [n for n in added_notes(worker) if "Adding that to" in n]
+    said = [n for n in added_notes(worker) if "Confirm only the changed constraint" in n]
     assert len(said) == 1, added_notes(worker)          # named once, then quietly
-    assert "Adding that to" in added_notes(worker)[0]
+    assert "Confirm only the changed constraint" in added_notes(worker)[0]
 
 
 def test_follow_up_with_only_one_task_open_is_not_announced(server, service, hermes):
@@ -266,7 +266,7 @@ def test_follow_up_with_only_one_task_open_is_not_announced(server, service, her
     service.rt.route_call = lambda messages: route_to(ids[a["run_id"]], "more")
     say(worker, "call_f1", "also add a FAQ section")
     wait_for(lambda: added_notes(worker))
-    assert not any("Adding that to" in n for n in added_notes(worker))
+    assert not any("Confirm only the changed constraint" in n for n in added_notes(worker))
 
 
 def test_route_announcement_rules():
@@ -290,8 +290,8 @@ def test_route_announcement_rules():
     w.route_said["t1"] -= M.ROUTE_SAID_WINDOW_S + 1
     assert M.should_say_route(w, "t1") is True             # said again after a while
     assert M.should_say_route(Worker(["t1", "choice_x"]), "t1") is False  # nowhere else it could go
-    assert "Adding that to" in __import__("speakeasy.prompt.builder", fromlist=["x"]).adding_to_note("Pricing", say=True)
-    assert "Adding that to" not in __import__("speakeasy.prompt.builder", fromlist=["x"]).adding_to_note("Pricing", say=False)
+    assert "Confirm only the changed constraint" in __import__("speakeasy.prompt.builder", fromlist=["x"]).adding_to_note("Pricing", say=True)
+    assert "Confirm only the changed constraint" not in __import__("speakeasy.prompt.builder", fromlist=["x"]).adding_to_note("Pricing", say=False)
 
 
 def test_wrong_task_with_no_name_asks_which_one(server, service, hermes):

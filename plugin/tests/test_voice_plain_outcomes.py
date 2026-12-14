@@ -25,9 +25,21 @@ def test_the_voice_is_told_to_say_outcomes_not_machinery():
 
 def test_a_lined_up_addition_is_acknowledged_as_an_outcome():
     note = P.follow_up_queued_note("the dinner plan", "Reading the restaurant's menu", 70)
-    assert "not to read out" in note and "Never describe the machinery" in note
-    assert "catching up" in note and "never name the task's title" in note
-    assert "I'll work that in, about a minute" in note
+    assert "pending, not applied" in note and "reading the restaurant's menu" in note
+    assert "likely in about a minute" in note and "I'll work that in" not in note
+
+
+def test_spoken_copy_and_live_instructions():
+    assert P.GREETING_SPOKEN == "Hey."
+    assert P.STOPPED_SPOKEN == "Stopped."
+    assert P.NO_TRANSCRIPT_SPOKEN == "I missed that. Say it again?"
+    assert P.failed_because("I couldn't open the page.") == "I couldn't open the page."
+    assert P.approval_note(P.Names(), "Replace the file") == "I need your OK first: Replace the file. Go ahead?"
+    rules = P.build_live_instructions(P.Names())
+    for phrase in ("never the same wording", "once per call", "until it arrives say", "in about a second",
+                   "you could look it up", "pushes back", "start a sentence with punctuation"):
+        assert phrase not in rules
+    assert "only an explicit stop" in rules and "Never read secrets aloud" in rules
 
 
 def test_a_status_answer_with_a_wait_says_the_gist_not_the_plumbing():

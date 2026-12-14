@@ -111,7 +111,7 @@ def test_resume_openers_are_stripped_from_spoken_lines():
 
 def test_the_prompt_allows_a_resume_phrase_only_when_really_returning():
     rules = P.rules_text(P.Names.from_settings({}))
-    assert "once per call at most, never on a first update" in rules
+    assert "once per call" not in rules
     assert "picking up where you left off" not in P.continuing_in_note("your earlier chat")
     assert "left off" not in P.resume_block([], P.Names.from_settings({}))
 
@@ -131,10 +131,10 @@ def test_task_titles_become_a_few_words_about_the_subject():
 
 def test_adding_to_a_task_names_its_subject_not_its_title():
     note = P.adding_to_note("Plan remaining work for build sixty-seven", say=True)
-    assert "Adding that to build sixty-seven." in note and "Plan remaining work" not in note
-    assert "never the task's title" in note
+    assert "working on build sixty-seven." in note and "Plan remaining work" not in note
+    assert "Confirm only the changed constraint" in note
     moved = P.moved_note("Fix the dashboard chart colors")
-    assert "Moved it to the dashboard chart colors." in moved and "Fix the dashboard" not in moved
+    assert "now belongs to the dashboard chart colors." in moved and "Fix the dashboard" not in moved
 
 
 def test_the_prompt_never_reads_a_title():
