@@ -30,8 +30,12 @@ monday tuesday wednesday thursday friday saturday sunday january february march 
 july august september october november december gpt live jev typesafe openrouter wifi bluetooth email
 app apps jan feb mar apr jun jul aug sep sept oct nov dec mon tue tues wed thu thurs fri sat sun
 okay ok yeah yep nope hey hi hello thanks api url ssh usb pdf
-plugin plugins xcode testflight kanban
+plugin plugins xcode testflight kanban widget widgets
 """.split())
+
+# Numbers that identify no one: localhost (127.0.0.1) and Speakeasy's own local ports. A real call
+# that reads a server URL aloud otherwise flags every test and doc that mentions the default server.
+GENERIC_NUMBERS = {"127", "443", "8080", "8795", "8801", "8805"}
 
 
 def words(t):
@@ -111,7 +115,7 @@ def identifying(gram, terms, names):
         if re.search(rf"(?<![a-z0-9']){re.escape(t)}(?![a-z0-9'])", gram):
             return t
     for w in gram.split():
-        if w in names or re.fullmatch(r"\d{3,}", w):
+        if w in names or (re.fullmatch(r"\d{3,}", w) and w not in GENERIC_NUMBERS):
             return w
     return None
 
