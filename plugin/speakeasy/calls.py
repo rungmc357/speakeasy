@@ -6460,7 +6460,11 @@ class SidebandWorker:
         # summarized the rules away, or a state.db we can't read, sends the full brief again.
         follow_up = continuing and await asyncio.to_thread(
             history_mod.rules_in_session, self.rt.state_db, session_id, P.TASK_RULES_MARK)
+        from . import awareness, profiles
+        peers = awareness.context(self.store, idem, task_id, session_id, profiles.profile_name(self.rt.hermes_home))
         if follow_up:
+            if peers:
+                extras.append(peers)
             if room.strip():
                 extras.append(P.task_room_block(self.names, room))
             if skill and skill.strip():
@@ -6475,7 +6479,7 @@ class SidebandWorker:
             prompt = P.build_task_prompt(self.names, revision, context, focus, label, shared=shared_text, room=room,
                                          typed=self.VOICELESS, on_screen=on_screen,
                                          others=[] if self.VOICELESS else self.call_so_far(task_id), skill=skill,
-                                         names_hint=P.task_vocabulary_line(self.names, self.vocabulary()))
+                                         names_hint=' '.join(filter(None, [P.task_vocabulary_line(self.names, self.vocabulary()), peers])))
         if earlier:
             prompt = prompt.rstrip() + "\n\n" + P.earlier_reply_block(earlier)
         self.store.set_meta("turn_context:" + session_id, context[-MAX_TRANSCRIPT:])
@@ -6918,7 +6922,10 @@ class SidebandWorker:
         session_id = task_session_id(idem)
         if valid_delivery_target(conv.target):
             backend.deliver_to = conv.target
-        prompt = P.build_task_prompt(self.names, revision, context, focus, where)
+        from . import awareness, profiles
+        peers = awareness.context(self.store, idem, backend.delegation_id, conv.session_id,
+                                  profiles.profile_name(self.rt.hermes_home))
+        prompt = P.build_task_prompt(self.names, revision, context, focus, where, names_hint=peers)
         self.store.set_session(idem, session_id)
         self.store.progress(idem, "milestone", f"Working on it here; the answer goes to {where}")
         self.move(backend, "running")
