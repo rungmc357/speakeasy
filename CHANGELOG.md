@@ -4,12 +4,13 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
-## Build 114 · more natural Home replies and simpler live call wording
+## Build 114 · more natural Home replies, simpler call wording, and work awareness
 iPhone build 114, Mac app 0.3.35 and plugin 0.3.74. The iPhone internal build uploads first; the public plugin release follows on the public-push lane.
 
 ### You'll notice
 - **Home keeps your specific context in replies instead of swapping in rotating filler.** Short confirmations and follow-ups stay direct and relevant to what you asked, without canned enthusiasm or generic placeholders.
 - **Live calls ask questions and report outcomes in plain, concise phrasing.** Robotic status lines, repeated reminders, and stiff spoken transitions have been replaced with natural, brief responses.
+- **Home groups matching tasks and shares read-only awareness of running work.** A Send on Home joins an active job only when the folder or repo, topic, and profile all match — say "Make it something else" next to separate them — and each job sees a short read-only list of other running work in the same profile.
 
 ### Fixed
 - **Specific Home acknowledgements are no longer overwritten by generic filler** when they echo key details from your request, while guards against fabricated results and exposed plumbing remain in place.
@@ -17,6 +18,7 @@ iPhone build 114, Mac app 0.3.35 and plugin 0.3.74. The iPhone internal build up
 
 ### Under the hood
 - Trimmed and unified the live voice prompt from competing rules into one coherent tone instruction while preserving truthfulness, privacy, authority, consent, and interruption rules.
+- Added reversible Home task grouping and profile-local running-work context (`awareness.py`) with unit test coverage.
 - Added unit tests covering Home acknowledgement filtering, updated spoken copy, and concurrent project-edit wording.
 
 ### Removed
