@@ -18,7 +18,7 @@ iPhone build 114, Mac app 0.3.35 and plugin 0.3.74. The iPhone internal build up
 
 ### Under the hood
 - Trimmed and unified the live voice prompt from competing rules into one coherent tone instruction while preserving truthfulness, privacy, authority, consent, and interruption rules.
-- Added reversible Home task grouping and profile-local running-work context (`awareness.py`) with unit test coverage.
+- Added reversible Home task grouping and profile-local running-work context with unit test coverage.
 - Added unit tests covering Home acknowledgement filtering, updated spoken copy, and concurrent project-edit wording.
 
 ### Removed
