@@ -1777,6 +1777,15 @@ class HomeChat:
         if isinstance(body.get("focus"), str) and not self._visible({"run_id": body["focus"]}):
             body = {**body, "focus": None}
         quote = self._quote(body.get("reply_to"))
+        from . import awareness
+        if not (quote or ids or body.get('deeper')) and text.rstrip('.!').casefold() == awareness.UNDO.casefold():
+            previous = next((m['id'] for m in reversed(history) if m['role'] == 'user'), '')
+            if awareness.undo(self.store, previous, self._profile()):
+                mid = self._add('user', text, self.clock(), client_id=client_id, voice=voice)
+                rid = self._add('assistant', 'That request is now a separate job.', self.clock(), reply_to=mid)
+                self.svc._now_changed()
+                return self._reply(self._rows('WHERE id=?', (mid,), limit=1)[0],
+                                   self._rows('WHERE id=?', (rid,), limit=1)[0])
         music = self._music_turn(text, client_id, ids, voice, quote)
         if music is not None:
             return music
@@ -2121,8 +2130,12 @@ class HomeChat:
             if answering:
                 decided = {**decided, "action": "follow_up", "run_id": quote["run_id"],
                            "request": decided.get("request")}
+        from . import awareness
+        parent = None
+        if decided['action'] == 'start' and not (decided.get('extra') or quote or focus or deeper):
+            parent = awareness.match(self.store, self._profile(), text)
         reply_row = None
-        if decided["reply"]:
+        if decided["reply"] and not parent:
             turn.decided.set()
             reply_row = self._post_reply(turn, decided["reply"], decided["action"], model, user_id,
                                          lane=decided.get("lane"))
@@ -2155,6 +2168,15 @@ class HomeChat:
                                       named_by=None if decided.get("extra") else asked_words,
                                       earlier=earlier[:EARLIER_LINE_CHARS] or None)
                 run_id = started.get("run_id")
+                if parent:
+                    joined = run_id and awareness.join(self.store, parent, run_id, user_id, self._profile())
+                    said = ('Joined the running job. Say “Make it something else” to separate it.'
+                            if joined else decided['reply'] or ACK)
+                    turn.decided.set()
+                    with turn.lock:
+                        reply_row = self._add('assistant', said, self.clock(), reply_to=user_id,
+                                              part=ANSWER if turn.ack is not None else None)
+                        turn.visible = True
             elif action == "follow_up":
                 run_id = decided["run_id"]
                 msg = {"text": self._with_quote(job_text or decided.get("request") or text, quote),
