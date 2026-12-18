@@ -34,7 +34,8 @@ import re
 import sys
 
 SECTIONS = ("You'll notice", "Fixed", "Under the hood", "Removed")
-BUILD_HEAD = re.compile(r"^## Build (\d+)\b.*$")
+BUILD_NUMBER = r"[0-9]+(?:\.[0-9]+)?"
+BUILD_HEAD = re.compile(rf"^## Build ({BUILD_NUMBER})(?=\s|$)")
 ANY_H2 = re.compile(r"^## ")
 H3 = re.compile(r"^### (.+?)\s*$")
 
@@ -56,7 +57,7 @@ def find_entry(text, build):
     lines = text.splitlines()
     for i, line in enumerate(lines):
         m = BUILD_HEAD.match(line)
-        if m and int(m.group(1)) == build:
+        if m and m.group(1) == str(build):
             j = i + 1
             while j < len(lines) and not ANY_H2.match(lines[j]):
                 j += 1
@@ -65,8 +66,10 @@ def find_entry(text, build):
 
 
 def latest_build(text):
-    nums = [int(m.group(1)) for m in map(BUILD_HEAD.match, text.splitlines()) if m]
-    return max(nums) if nums else None
+    nums = (m.group(1) for line in text.splitlines() if (m := BUILD_HEAD.match(line)))
+    newest = max(nums, key=lambda n: tuple(map(int, n.split("."))), default=None)
+    # Preserve the integer return type for existing whole-build callers.
+    return int(newest) if newest and "." not in newest else newest
 
 
 def problems(text, build):
@@ -116,7 +119,7 @@ def main(argv=None):
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description="Check or print a build's plain-English release note.")
     ap.add_argument("cmd", choices=("check", "show", "latest"))
-    ap.add_argument("build", nargs="?", type=int)
+    ap.add_argument("build", nargs="?")
     ap.add_argument("--changelog", default=os.path.join(here, os.pardir, "CHANGELOG.md"))
     a = ap.parse_args(argv)
     try:
@@ -133,6 +136,8 @@ def main(argv=None):
         return 0
     if a.build is None:
         ap.error("a build number is required")
+    if not re.fullmatch(BUILD_NUMBER, a.build):
+        ap.error("expected a build number such as 114 or 114.1")
     bad = problems(text, a.build)
     if bad:
         print(f"Release note for build {a.build} is not ready, so this build can't be cut:", file=sys.stderr)

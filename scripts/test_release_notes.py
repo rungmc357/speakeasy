@@ -103,6 +103,19 @@ class Gate(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
+    def test_point_build_is_exact(self):
+        for heading, requested, expected in [('114.1', '114.1', 0), ('114.1', '114', 1),
+                                             ('114', '114.1', 1), ('114.10', '114.1', 1)]:
+            with self.subTest(heading=heading, requested=requested):
+                text = GOOD.replace('Build 12', 'Build ' + heading)
+                self.assertEqual(run_cli('check', requested, text=text)[0], expected)
+
+    def test_latest_point_build(self):
+        text = '## Build 114.10\n## Build 114.2\n## Build 114\n'
+        self.assertEqual(rn.latest_build(text), '114.10')
+        self.assertEqual(run_cli('latest', text=text)[:2], (0, '114.10\n'))
+        self.assertEqual(rn.latest_build(text + '## Build 115'), 115)
+
     def test_check_without_entry_fails(self):
         code, _, err = run_cli("check", "13", text=GOOD)
         self.assertEqual(code, 1)

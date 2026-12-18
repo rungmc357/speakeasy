@@ -4,6 +4,21 @@ Speakeasy has two parts that update separately: the **Mac app** (updates through
 
 From build 97 on, every build has one "Build NN" entry in four parts: **You'll notice** (what looks or works differently), **Fixed** (what used to go wrong), **Under the hood** (changes you can't see) and **Removed** (what's gone). A build can't be cut without it.
 
+## Build 114.1 · less work for your iPhone during calls
+iPhone build 114.1. No Mac app or plugin update.
+
+### You'll notice
+- The orb still follows your voice, but your iPhone should run cooler during longer calls.
+
+### Fixed
+- The call screen was redrawing up to ten times a second even when only the audio level changed.
+
+### Under the hood
+- Only the parts of the screen that follow the audio level now refresh with it.
+
+### Removed
+- Nothing.
+
 ## Build 114 · more natural Home replies, simpler call wording, and work awareness
 iPhone build 114, Mac app 0.3.35 and plugin 0.3.74. The iPhone internal build uploads first; the public plugin release follows on the public-push lane.
 
