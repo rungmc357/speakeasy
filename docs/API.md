@@ -1234,8 +1234,10 @@ Rec = {"id": "rec:…", "text", "prompt", "generic": false, "why",
   with no `entry_ids`. A reset never touches `stack`.
 - **Stack.** Only a question/approval (`decision`), a stopped job (`stopped`, one per job even when
   Home groups them) and a new unread answer (`result`); never working, waiting or canceled jobs, and
-  conversations Speakeasy didn't start only when they ask. Needs-you first, then results; newest
-  first in each. Kept in the plugin's store (survives a reload). A result stays until it is
+  conversations Speakeasy didn't start only when they ask. On Home, open questions and approvals come first.
+  Otherwise, new since the last look comes first, then needs-you before results, newest first
+  in each group. Work keeps that order without pinning decisions. The stack survives a plugin
+  reload. A result stays until it is
   dismissed, replied to, or 3 days old (not Home's 12-hour rule); a decision leaves when answered
   (`done`) or closed unanswered (`skipped`); a stopped job leaves when retried. `result_id` is the
   job's posted email result, else its SPK-314 answer line, else null (the card itself is the result).

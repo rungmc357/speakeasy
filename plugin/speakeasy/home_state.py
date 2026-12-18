@@ -528,16 +528,18 @@ class HomeState:
         return out
 
     def stack(self, current_runs: set[str] | None = None) -> dict[str, Any]:
-        """``{items, on_work}``: the stack (needs-you first, then results; newest first within each)
-        and what was dismissed on Home but is still open, for Work."""
+        """``{items, on_work}``: the Home stack (open decisions first, then what's new since the last
+        look, then needs-you before results; newest first within each) and what was dismissed on
+        Home but is still open, for Work."""
         current_runs = current_runs or set()
         rows = self._rows("WHERE state='open'")
-        # F1: what came in since you last looked first; then needs-you before results, newest first.
         through = self.seen_through()
         fresh = lambda r: float(r["added_at"] or 0) > through  # noqa: E731
         order = lambda r: (0 if fresh(r) else 1, 0 if r["kind"] in {DECISION, STOPPED} else 1,  # noqa: E731
                            -float(r["added_at"] or 0), r["id"])
-        on_home = sorted((r for r in rows if not r["home_dismissed_at"]), key=order)
+        # Home only expands two cards. Pin pending decisions there without reordering Work.
+        on_home = sorted((r for r in rows if not r["home_dismissed_at"]),
+                         key=lambda r: (r["kind"] != DECISION, order(r)))
         on_work = sorted((r for r in rows if r["home_dismissed_at"]), key=order)
         shaped = [self._shape(r, current_runs) for r in on_home[:STACK_MAX]]
         worked = [self._shape(r, current_runs) for r in on_work[:ON_WORK_MAX]]
