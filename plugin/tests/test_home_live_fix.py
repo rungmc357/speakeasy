@@ -98,6 +98,21 @@ def test_a_result_still_leaves_after_result_kept_s(service, frozen):
 
 
 def test_new_since_you_last_looked_comes_first(service, frozen):
+    task(service.store, "broke", "failed", session="s_broke", request="Book the plumber",
+         settled=NOON - 3600, created=NOON - 3660)
+    frozen(NOON - 3600)
+    assert [i["kind"] for i in _now(service)["stack"]["items"]] == ["stopped"]
+    frozen(NOON)                                    # away for an hour: a new look
+    _now(service)
+    _call_job(service, "widgets", result=VIEWS, settled=NOON + 30)
+    frozen(NOON + 60)
+    kinds = [i["kind"] for i in _now(service)["stack"]["items"]]
+    assert kinds == ["result", "stopped"]           # the new result ahead of the older stopped job
+
+
+def test_an_open_question_stays_first_when_newer_results_come_in(service, frozen):
+    """Issue #63: the apps show the first two stack items and tuck the rest, so a question left
+    unanswered must not sink under results that arrived after it."""
     task(service.store, "desk", "completed", session="s_desk", request="Order a desk",
          result={"spoken": "Two fit.", "question": {"kind": "question", "question": "Which desk?",
                                                     "options": [{"text": "Oakline"}, {"text": "Birch"}]}},
@@ -107,9 +122,33 @@ def test_new_since_you_last_looked_comes_first(service, frozen):
     frozen(NOON)                                    # away for an hour: a new look
     _now(service)
     _call_job(service, "widgets", result=VIEWS, settled=NOON + 30)
+    _call_job(service, "flights", result=VIEWS, settled=NOON + 40)
     frozen(NOON + 60)
-    kinds = [i["kind"] for i in _now(service)["stack"]["items"]]
-    assert kinds == ["result", "decision"]          # the new result ahead of the older decision
+    items = _now(service)["stack"]["items"]
+    assert [i["kind"] for i in items] == ["decision", "result", "result"]
+    assert items[0]["run_id"] == "run_desk"         # still the first card, not under "1 more"
+    # Dismissing a result on Home leaves the question where it was.
+    service.home_state.dismiss(items[1]["id"], "home")
+    assert [i["kind"] for i in _now(service)["stack"]["items"]] == ["decision", "result"]
+
+
+def test_dismissing_a_question_does_not_reorder_work(service, frozen):
+    task(service.store, "desk", "completed", session="s_desk", request="Order a desk",
+         result={"spoken": "Two fit.", "question": {"kind": "question", "question": "Which desk?",
+                                                    "options": [{"text": "Oakline"}, {"text": "Birch"}]}},
+         settled=NOON - 3600, created=NOON - 3660)
+    frozen(NOON - 3600)
+    assert [i["kind"] for i in _now(service)["stack"]["items"]] == ["decision"]
+    frozen(NOON)                                    # away for an hour: a new look
+    _now(service)
+    service.home_state.dismiss(_now(service)["stack"]["items"][0]["id"], "home")
+    task(service.store, "new", "failed", session="s_new", request="Book the plumber",
+         settled=NOON + 30, created=NOON + 10)
+    frozen(NOON + 60)
+    service.home_state.dismiss(_now(service)["stack"]["items"][0]["id"], "home")
+    stack = _now(service)["stack"]
+    assert not stack["items"]
+    assert [i["kind"] for i in stack["on_work"]] == ["stopped", "decision"]
 
 
 def test_the_job_prompt_never_lets_a_result_claim_where_its_cards_show():
