@@ -1,6 +1,15 @@
 import Combine
 import SwiftUI
 import SpeakeasyCore
+#if os(iOS)
+import Observation
+
+/// Only views that actually read the level should follow individual syllables.
+@MainActor @Observable
+private final class PhoneOrbMeter {
+    var level: Double = 0
+}
+#endif
 
 /// Observable model the SwiftUI panel renders. The controller owns all mutation.
 @MainActor
@@ -37,7 +46,17 @@ public final class VoicePanelModel: ObservableObject {
     /// e.g. "⌃⌥M: tap to mute/unmute, hold to talk". Empty when no shortcut.
     @Published public var muteShortcutHint = ""
     /// 0...1 audio level the orb follows (assistant voice while speaking, mic while listening).
+    #if os(iOS)
+    // CallStage samples this on its own timer. Publishing on the panel would
+    // invalidate the entire phone call screen up to ten times per second.
+    private let phoneMeter = PhoneOrbMeter()
+    public var orbLevel: Double {
+        get { phoneMeter.level }
+        set { phoneMeter.level = newValue }
+    }
+    #else
     @Published public var orbLevel: Double = 0
+    #endif
     /// the user's panel size: width, plus extra height given to the transcript and
     /// Work scroll areas. Set by dragging the panel's right/bottom edge.
     @Published public var panelWidth: CGFloat = VoicePanelModel.defaultWidth
