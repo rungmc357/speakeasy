@@ -150,6 +150,10 @@ final class MacNowModel: ObservableObject {
             }
         }
     }
+    func retry(_ item: NowItem) {
+        respond(item, line: "Trying again…") { try await $0.nowRetry(item) }
+    }
+
     func answer(_ item: NowItem, option: NowQuestion.Option) {
         respond(item, line: "You chose \u{201C}\(option.text)\u{201D}. Continuing…") { try await $0.nowAnswer(item.id, optionID: option.id) }
     }
@@ -477,6 +481,9 @@ struct MacNowCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let q = item.question { choices(q).padding(.top, 2) }
+            if item.kind == .stopped && item.nowRetry {
+                HomePill("Try again", prominent: true) { now.retry(item) }
+            }
         }
         .padding(look.padding)
         .frame(maxWidth: .infinity, alignment: .leading)

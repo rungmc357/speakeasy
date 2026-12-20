@@ -66,6 +66,11 @@ def boards(root: Path, state_db: Path | None = None) -> K.KanbanBoards:
 
 def test_columns_times_and_needs_you(root):
     state = root / "state.db"
+    from test_history import make_db, add_session, add_msg
+    root.mkdir(parents=True, exist_ok=True)
+    make_db(state, routed=True)
+    add_session(state, "local-run-1", "kanban", title="Garden", at=NOW)
+    add_msg(state, "local-run-1", "assistant", "Checking seedlings", at=NOW)
     c = make_board(root, "garden", "Garden club site")
     task(c, "t_ready", "Write the **sign-up** page", "ready", NOW - 600, priority=2)
     task(c, "t_todo", "Add a photo gallery", "todo", NOW - 300)
@@ -80,6 +85,10 @@ def test_columns_times_and_needs_you(root):
     task(c, "t_old", "Old work from last month", "done", NOW - 40 * 86400, completed=NOW - 30 * 86400)
     task(c, "t_gone", "Archived work", "archived", NOW - 100)
     event(c, "t_run", "owner_admitted", {"db": str(state), "session_id": "local-run-1"}, NOW - 900)
+    event(c, "t_run", "owner_admitted", {"db": str(state), "session_id": "not-saved"}, NOW - 800)
+    event(c, "t_block", "owner_admitted", {"db": str(state), "session_id": "lost"}, NOW - 600)
+    add_session(state, "empty", "kanban", title=None, at=NOW)
+    event(c, "t_review", "owner_admitted", {"db": str(state), "session_id": "empty"}, NOW - 300)
     event(c, "t_done", "owner_admitted", {"db": str(root / "profiles" / "work" / "state.db"),
                                          "session_id": "local-other-profile"}, NOW - 9000)
 
@@ -93,6 +102,7 @@ def test_columns_times_and_needs_you(root):
     run = cols["running"]["cards"][0]
     assert run["since"] == NOW - 900 and run["session_id"] == "local-run-1" and not run["needs_you"]
     blocked = {x["id"]: x for x in cols["blocked"]["cards"]}
+    assert not blocked['t_block'].get('session_id') and not blocked['t_review'].get('session_id')
     assert blocked["t_block"]["needs_you"] and blocked["t_block"]["since"] == NOW - 400
     assert blocked["t_block"]["reason"] == "Need a pick between green and blue"
     assert blocked["t_review"]["note"] == "Ready for review" and blocked["t_review"]["since"] == NOW - 200

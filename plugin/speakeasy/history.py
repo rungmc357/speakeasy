@@ -1591,6 +1591,29 @@ def rules_in_session(state_db: Path, session_id: str | None, mark: str) -> bool:
         db.close()
 
 
+def openable_sessions(state_db: Path | None, ids: set[str]) -> set[str]:
+    """Card destinations need a saved conversation, not just a reserved session id."""
+    if not state_db or not ids:
+        return set()
+    db = _open(state_db)
+    if db is None:
+        return set()
+    try:
+        keys = list(ids)
+        found = set()
+        for start in range(0, len(keys), 400):
+            batch = keys[start:start + 400]
+            marks = ','.join('?' * len(batch))
+            found.update(r[0] for r in db.execute(
+                f'SELECT id FROM sessions WHERE id IN ({marks}) AND EXISTS '
+                "(SELECT 1 FROM messages WHERE session_id=sessions.id AND role IN ('user','assistant'))", batch))
+        return found
+    except sqlite3.Error:
+        return set()
+    finally:
+        db.close()
+
+
 def session_meta(state_db: Path, session_id: str) -> dict[str, Any] | None:
     """{id, source, title, display_name, chat_type, model} of a session (its newest segment), or None."""
     db = _open(state_db)

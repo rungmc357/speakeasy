@@ -834,7 +834,29 @@ class NowModel:
                     edge, cleared, self._baseline - BASELINE_GRACE_S, now - ANSWER_KEPT_S):
                 items.append({**base, "kind": NEW_ANSWER, "line": _clip(s.get("preview"), 240), "unread": True,
                               "finished_at": s.get("last_activity")})
+        from .history import openable_sessions
+        stopped = [i for i in items if i['kind'] == STOPPED]
+        saved = openable_sessions(self.svc.rt.state_db, {i['session_id'] for i in stopped if i.get('session_id')})
+        for i in stopped:
+            if i.get('session_id') not in saved:
+                i['session_id'] = None
         items = group_stopped(items)
+        for i in items:
+            if i['kind'] != STOPPED or i['line'] == APPROVAL_EXPIRED_LINE:
+                continue
+            i['now_retry'] = True
+            if not i.get('session_id') or i.get('group') or i['fix']['kind'] == 'open':
+                i['fix'] = {'kind': 'retry'}
+                line = i['line'].replace('Open one to retry, or dismiss.', '').strip()
+                if not i.get('session_id'):
+                    for step in ('retry', 'open', 'setup'):
+                        line = line.removesuffix(NEXT_STEP[step]).strip()
+                    line = _clip(line, 160) + ' No conversation was saved.'
+                else:
+                    line = line.replace(NEXT_STEP['open'], NEXT_STEP['retry'])
+                if i.get('group'):
+                    line += ' Try again restarts all these jobs.'
+                i['line'] = line
         items = self._apply_later(items, now)
         items = self._apply_dismissed(items, now)
         items = mark_replaced(items, self._threads_by_id(items))
@@ -1433,6 +1455,7 @@ def group_stopped(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         key = hashlib.sha256(json.dumps(sorted(str(g.get("run_id") or g["id"]) for g in group)).encode()).hexdigest()[:12]
         merged = {**head, "id": f"g:stopped:{key}", "title": _clip(title, TITLE_CHARS),
                   "line": _clip(f"{n} jobs stopped: {why_and_step}", 240),
+                  "session_id": next((g['session_id'] for g in group if g.get('session_id')), None),
                   "fix": {"kind": "open"}, "stopped_count": n,
                   "group": [{"run_id": g.get("run_id"), "session_id": g.get("session_id"), "title": g.get("title")}
                             for g in group]}

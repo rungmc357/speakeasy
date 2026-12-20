@@ -68,6 +68,11 @@ extension ServerClient {
         _ = try await post("/voice/now/\(NowItemPath.segment(itemID))/dismiss", [:])
     }
 
+    public func nowRetry(_ item: NowItem) async throws {
+        guard item.nowRetry else { throw URLError(.unsupportedURL) }
+        _ = try await post("/voice/now/\(NowItemPath.segment(item.id))/retry", [:])
+    }
+
     public func nowDismissUndo(_ itemID: String) async throws {
         _ = try await json("/voice/now/\(NowItemPath.segment(itemID))/dismiss", method: "DELETE")
     }

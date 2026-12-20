@@ -195,7 +195,7 @@ struct MacHomeWidget: View {
 
     var body: some View {
         Group {
-            if let home = homeItem, home.question != nil {
+            if let home = homeItem, home.question != nil || home.nowRetry {
                 MacNowCard(item: home, now: now) { openJob() }
             } else {
                 widget

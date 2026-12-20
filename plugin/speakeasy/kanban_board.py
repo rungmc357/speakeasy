@@ -298,12 +298,19 @@ class KanbanBoards:
                 if row["kind"] == "owner_admitted":
                     sid = payload.get("session_id")
                     if isinstance(sid, str) and sid and self._here(payload.get("db")):
-                        info["session_id"] = sid
+                        info.setdefault('_candidates', []).append(sid)
                 elif row["kind"] == "blocked":
                     info["blocked_at"] = _int(row["created_at"])
                     info["reason"] = payload.get("reason")
                 else:
                     info["review_at"] = _int(row["created_at"])
+        from .history import openable_sessions
+        saved = openable_sessions(self.state_db, {s for v in out.values() for s in v.get('_candidates', [])})
+        for info in out.values():
+            for sid in reversed(info.pop('_candidates', [])):
+                if sid in saved:
+                    info['session_id'] = sid
+                    break
         return out
 
     def _here(self, db: Any) -> bool:

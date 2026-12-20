@@ -31,9 +31,43 @@ def _stopped(body):
 
 # -- what stopped and why ---------------------------------------------------------------------------
 
-def test_a_stopped_card_says_what_stopped_why_and_the_one_next_step(service):
+def test_missing_chat_retry(server, service):
+    from conftest import http
     _clock(service, NOON)
-    _fail(service.store, "f1", "content_refused", session="s_f1", request="Draft the patio quote")
+    _fail(service.store, 'lost', None, 'offline', session='lost_chat')
+    card, = _stopped(service.now({'tz': NY}))
+    assert not card.get('session_id') and 'no conversation' in card['line'].lower()
+    assert card['fix']['kind'] == 'retry' and card['now_retry']
+    path = '/voice/now/' + card['id'] + '/retry'
+    status, body = http(server.base_url, 'POST', path, {}, token=server.token)
+    assert status == 200, body
+    new, = body['started']
+    assert service.store.request_text(service.store.key_for_run(new['run_id'])) == 'Move the photo archive'
+    assert new['session_id'] != 'lost_chat'
+    assert not _stopped(service.now({'tz': NY}))
+    assert http(server.base_url, 'POST', path, {}, token=server.token)[0] in (404, 409)
+
+def test_mixed_group_retry(service, state, monkeypatch):
+    _clock(service, NOON)
+    for i, sid in enumerate(['d1', 't1', 'missing']):
+        _fail(service.store, f'x{i}', 'rate_limit', session=sid, request=f'Count row {i}', settled=NOON-80+i)
+    card, = _stopped(service.now({'tz': NY}))
+    assert card['session_id'] == 't1' and not card['group'][0].get('session_id')
+    calls = []
+    def start(text, session_id=None, **kwargs):
+        assert session_id is None
+        calls.append(text)
+        key = f'new{len(calls)}'
+        task(service.store, key, 'working', session=key, request=text, created=NOON-1)
+        return {'run_id': 'run_'+key, 'session_id': key}
+    monkeypatch.setattr(service, '_start_job', start)
+    service.now_retry(card['id'], {})
+    assert calls == ['Count row 2', 'Count row 1', 'Count row 0']
+    assert not _stopped(service.now({'tz': NY}))
+
+def test_a_stopped_card_says_what_stopped_why_and_the_one_next_step(service, state):
+    _clock(service, NOON)
+    _fail(service.store, "f1", "content_refused", session="d1", request="Draft the patio quote")
     (card,) = _stopped(service.now({"tz": NY}))
     assert card["line"].startswith(card["title"] + " stopped: ")
     assert card["line"].endswith("Retry or dismiss.") and card["fix"] == {"kind": "retry"}
@@ -43,11 +77,11 @@ def test_a_stopped_card_says_what_stopped_why_and_the_one_next_step(service):
 @pytest.mark.parametrize("kind,hint,step", [
     ("billing", None, "Add credits, then retry."),
     ("hermes_unreachable", None, "See how to fix it, or dismiss."),
-    (None, "offline", "Open it to retry, or dismiss."),
+    (None, "offline", "Retry or dismiss."),
 ])
-def test_every_known_reason_reads_as_one_plain_line(service, kind, hint, step):
+def test_every_known_reason_reads_as_one_plain_line(service, state, kind, hint, step):
     _clock(service, NOON)
-    _fail(service.store, "f1", kind, hint, session="s_f1")
+    _fail(service.store, "f1", kind, hint, session="d1")
     (card,) = _stopped(service.now({"tz": NY}))
     what, _, rest = card["line"].partition(" stopped: ")
     assert what == card["title"] and rest.endswith(step)
@@ -58,7 +92,7 @@ def test_with_no_reason_at_all_it_says_stopped_without_finishing_and_the_title(s
     _clock(service, NOON)
     _fail(service.store, "f1", "unknown", session="s_f1", request="Sort the receipts folder")
     (card,) = _stopped(service.now({"tz": NY}))
-    assert card["line"] == f"Stopped without finishing: {card['title']}. Open it to retry, or dismiss."
+    assert card["line"] == f"Stopped without finishing: {card['title']}. No conversation was saved."
 
 
 def test_stopped_line_never_bare():
@@ -124,7 +158,7 @@ def test_three_jobs_stopped_by_one_cause_are_one_card_and_it_can_be_dismissed(se
     assert len(cards) == 2
     grouped = next(c for c in cards if c.get("stopped_count"))
     assert grouped["stopped_count"] == 3 and grouped["line"].startswith("3 jobs stopped: ")
-    assert grouped["line"].endswith("or dismiss.") and grouped["fix"] == {"kind": "open"}
+    assert grouped["line"].endswith("Try again restarts all these jobs.") and grouped["fix"] == {"kind": "retry"}
     assert grouped["id"].startswith("g:stopped:") and len(grouped["group"]) == 3
     assert "Summarize the board deck" in grouped["title"] and "1 more" in grouped["title"]
     assert service.now_dismiss(grouped["id"], {})["dismissed"] is True

@@ -244,6 +244,7 @@ public struct NowItem: Equatable, Sendable, Identifiable {
     public var workModel: ReplyAttribution?
     public var provenance: Provenance?
     public var fix: Fix?
+    public var nowRetry = false
     public var question: NowQuestion?
     /// On a call: `asking` (the question the voice is asking now, first on Home) or `heard` (the voice
     /// read this answer out, so it's already read).
@@ -320,6 +321,7 @@ public struct NowItem: Equatable, Sendable, Identifiable {
         steps = kind == .working ? (o["steps"] as? [Any] ?? []).prefix(12).compactMap(NowStep.init(json:)) : []
         pictures = (o["thumbs"] as? [Any] ?? []).compactMap(NowPicture.init(json:))
         fullTitle = nonEmpty(o["full_title"])
+        nowRetry = kind == .stopped && o["now_retry"] as? Bool == true
         reply = nonEmpty(o["reply"]).map { String($0.prefix(400)) }
         workModel = ReplyAttribution(json: o["model"])
         canceled = o["canceled"] as? Bool ?? false

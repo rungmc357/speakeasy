@@ -236,6 +236,7 @@ CAPABILITIES["agent_model"] = True
 # approval, /voice/now/clear-seen, the ``now`` {rev} event on /voice/history/events, Earlier's
 # ``?kinds=`` filter menu with counts, and one read state (a read conversation's answers are seen).
 CAPABILITIES["now"] = True
+CAPABILITIES["now_retry"] = True
 CAPABILITIES["now_dismiss"] = True  # build 69: POST/DELETE /voice/now/{id}/dismiss, DELETE /voice/now/clear-seen (Undo)
 CAPABILITIES["saved_calls"] = True  # read-only call conversations, independent of provider sessions
 CAPABILITIES["home_stream"] = True  # SPK-208: `stream` on /voice/now (one thread, asks + cards) and GET /voice/now/recent
@@ -534,6 +535,7 @@ class VoiceService(SecureInputMixin):
         self.history_events = HistoryEvents(self._history_stamp)
         from .now import NowModel
         self.now_model = NowModel(self)
+        self._retry_lock = threading.Lock()
         # snappy: a call's accepted handoff shows as a Working card before routing (calls.handoff_card).
         self.rt.now_model = self.now_model
         from .home_chat import HomeChat
@@ -4489,6 +4491,36 @@ class VoiceService(SecureInputMixin):
         self.home_state.dismiss_for_item(item_id)   # b73: an older app's swipe is a Home dismiss of its stack item
         self._now_changed()
         return {"ok": True, "id": item_id, "dismissed": True}
+
+    def now_retry(self, item_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Restart a currently visible stopped card. Never send into the old conversation."""
+        if body:
+            raise ServiceError(400, 'Expected an empty request.')
+        with self._retry_lock:
+            item = self.now_model.find(item_id)
+            if not item or not item.get('now_retry'):
+                raise ServiceError(409, 'That stopped job is no longer available.')
+            jobs = []
+            for member in item.get('group') or [item]:
+                run = member.get('run_id')
+                key = self.store.key_for_run(run) if run else None
+                request = self.store.request_text(key) if key else None
+                if not request or not request.strip() or self.store.run_status(key) not in ('failed', 'interrupted'):
+                    raise ServiceError(409, 'This job no longer has a request I can retry.')
+                jobs.append((key, request))
+            started = []
+            for key, request in jobs:
+                if self.store.run_status(key) not in ('failed', 'interrupted'):
+                    raise ServiceError(409, 'The job changed. Check Work before retrying.')
+                result = self._start_job(request)
+                child = self.store.key_for_run(result['run_id']) if result.get('run_id') else None
+                if not child or child == key:
+                    raise ServiceError(502, 'Could not confirm the new job. Check Work before retrying.')
+                self.store.set_parent(child, key)
+                self.store.mark_seen(key)
+                self._now_changed()
+                started.append({'run_id': result['run_id'], 'session_id': result.get('session_id')})
+            return {'ok': True, 'id': item_id, 'started': started}
 
     def now_answer(self, item_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """``POST /voice/now/{id}/answer {option_id} | {text}``: one way to answer a question card,
