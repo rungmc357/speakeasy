@@ -179,7 +179,7 @@ public struct HomeStackItem: Equatable, Sendable, Identifiable {
                 resultID: String? = nil, title: String, line: String = "", source: Source, runID: String? = nil,
                 addedAt: Date? = nil, at: Date? = nil, follows: String? = nil, inCurrent: Bool = false,
                 dismissedOnHomeAt: Date? = nil, derived: Bool = false) {
-        self.id = id; self.kind = kind; self.needsYou = needsYou ?? (kind == .decision || kind == .stopped)
+        self.id = id; self.kind = kind; self.needsYou = kind != .stopped && (needsYou ?? (kind == .decision))
         self.itemID = itemID
         self.cardID = cardID; self.resultID = resultID; self.title = title; self.line = line; self.source = source
         self.runID = runID; self.addedAt = addedAt; self.at = at; self.follows = follows; self.inCurrent = inCurrent
@@ -274,7 +274,10 @@ public struct HomeStack: Equatable, Sendable {
                 inCurrent: item.runID.map(currentRunIDs.contains) ?? false, derived: true))
         }
         let ordered = out.enumerated().sorted { a, b in
-            if a.element.needsYou != b.element.needsYou { return a.element.needsYou }
+            // Keep the legacy card order independent of the decision badge.
+            let first = a.element.needsYou || a.element.kind == .stopped
+            let second = b.element.needsYou || b.element.kind == .stopped
+            if first != second { return first }
             let ta = a.element.at ?? .distantPast, tb = b.element.at ?? .distantPast
             return ta != tb ? ta > tb : a.offset < b.offset
         }.map(\.element)
@@ -407,10 +410,9 @@ public extension NowHome {
         return HomeStack.derive(from: items, stream: stream, currentRunIDs: Set(currentExchange(now: now).runIDs))
     }
 
-    /// What needs you: the `needs_you` items on the stack and on Work (a stopped job counts); with no
-    /// `stack` (an older plugin), `counts.needs_you + counts.stopped`.
+    /// Only pending decisions need you, even on an older plugin.
     var needsYouCount: Int {
-        guard let stack else { return counts.needsYou + counts.stopped }
+        guard let stack else { return counts.needsYou }
         return stack.items.filter(\.needsYou).count + stack.onWork.filter(\.needsYou).count
     }
 

@@ -159,8 +159,8 @@ def test_stack_holds_finished_results_and_decisions_never_running_work(service, 
     assert set(by_kind) == {"decision", "stopped", "result"}
     assert not any(i.get("run_id") == "run_live" for i in stack["items"])
     # needs-you first, then results
-    assert [i["needs_you"] for i in stack["items"]] == [True, True, False]
-    assert by_kind["stopped"]["needs_you"] and by_kind["stopped"]["run_id"] == "run_broke"
+    assert [i['kind'] for i in stack['items'] if i['needs_you']] == ['decision']
+    assert not by_kind["stopped"]["needs_you"] and by_kind["stopped"]["run_id"] == "run_broke"
     res = by_kind["result"]
     assert res["source"] == {"kind": "job", "run_id": "run_patio", "session_id": "s_patio"}
     assert res["card_id"] == "c:run_patio" and "result_id" in res

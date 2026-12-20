@@ -145,12 +145,13 @@ struct MacNowWorkList: View {
     @ObservedObject var store: HistoryStore
     var onClose: () -> Void
     @State private var category = "Needs you"
-    private var categories: [String] { ["Needs you", "Running", "Done today"].filter { !items($0).isEmpty || ($0 == "Running" && !(now.home?.background.isEmpty ?? true)) } }
+    private var categories: [String] { ["Needs you", "Running", "Stopped", "Done today"].filter { !items($0).isEmpty || ($0 == "Running" && !(now.home?.background.isEmpty ?? true)) } }
     private var current: String { categories.contains(category) ? category : categories.first ?? "Running" }
     private func items(_ section: String) -> [NowItem] {
         now.visible.filter {
             switch section {
-            case "Needs you": return $0.kind == .question || $0.kind == .stopped
+            case "Needs you": return $0.kind == .question
+            case "Stopped": return $0.kind == .stopped
             case "Running": return $0.kind == .working || $0.kind == .waiting
             default: return $0.kind == .newAnswer || $0.kind == .seenAnswer
             }

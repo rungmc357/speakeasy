@@ -512,7 +512,7 @@ class HomeState:
     # -- reading ---------------------------------------------------------------------------------
     @staticmethod
     def _shape(row: dict[str, Any], current_runs: set[str]) -> dict[str, Any]:
-        out = {"id": row["id"], "kind": row["kind"], "needs_you": row["kind"] in {DECISION, STOPPED},
+        out = {"id": row["id"], "kind": row["kind"], "needs_you": row["kind"] == DECISION,
                "item_id": row["item_id"], "card_id": row["card_id"], "result_id": row["result_id"],
                "title": row["title"], "line": row["line"], "source": {k: v for k, v in (row["source"] or {}).items()
                                                                       if k != "started_run"},

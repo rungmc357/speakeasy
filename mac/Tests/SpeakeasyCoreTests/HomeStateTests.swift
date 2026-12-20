@@ -44,8 +44,8 @@ final class HomeStateTests: XCTestCase {
         XCTAssertFalse(stack.derived)
         XCTAssertEqual(stack.count, 4)
         XCTAssertEqual(stack.items.map(\.kind), [.decision, .stopped, .result, .result])
-        XCTAssertEqual(stack.items.map(\.needsYou), [true, true, false, false])
-        XCTAssertEqual(stack.needsYou.count, 2)
+        XCTAssertEqual(stack.items.map(\.needsYou), [true, false, false, false])
+        XCTAssertEqual(stack.needsYou.count, 1)
         let decision = stack.items[0]
         XCTAssertTrue(decision.id.hasPrefix("w:q:run_desk:"))
         XCTAssertEqual(decision.source, .init(kind: .job, runID: "run_desk", sessionID: "s_desk"))
@@ -64,8 +64,7 @@ final class HomeStateTests: XCTestCase {
         XCTAssertEqual(parked.id, "w:r:run_patio")
         XCTAssertNotNil(parked.dismissedOnHomeAt)
         XCTAssertEqual(home.widgetStack(), stack, "the plugin's stack is used as is")
-        // Needs you: the decision and the stopped job on the stack (none waiting on Work here).
-        XCTAssertEqual(home.needsYouCount, 2)
+        XCTAssertEqual(home.needsYouCount, 1, "Only the decision needs you")
         XCTAssertEqual(home.counts.needsYou, 1, "the plugin's own count is questions only")
     }
 
@@ -110,7 +109,7 @@ final class HomeStateTests: XCTestCase {
         XCTAssertNil(HomeStackItem(json: ["id": "w:z:y", "title": "no kind"]))
         let stack = HomeStack(json: ["items": [["id": "w:s:run_c", "kind": "stopped", "title": "Plumber"]]])
         XCTAssertEqual(stack?.count, 1)
-        XCTAssertEqual(stack?.items.first?.needsYou, true)
+        XCTAssertEqual(stack?.items.first?.needsYou, false)
         XCTAssertEqual(stack?.items.first?.source.kind, .chat)
         let rec = HomeRecommendation(json: ["id": "rec:x", "text": "Try it", "source": ["kind": "brand_new", "label": "New"]])
         XCTAssertEqual(rec?.source.kind, .other)
@@ -163,7 +162,7 @@ final class HomeStateTests: XCTestCase {
         XCTAssertEqual(stack.items.map(\.cardID), ["c:run_c_q", "c:run_c_f", "c:run_c_a"])
         XCTAssertEqual(stack.onWork, [])
         XCTAssertEqual(stack.count, 3)
-        XCTAssertEqual(home.needsYouCount, 2, "counts.needs_you + counts.stopped: a stopped job needs you")
+        XCTAssertEqual(home.needsYouCount, 1, "Stopped jobs are not decisions")
         // Recommendations: the plugin's fixed generic ideas.
         let recs = home.recommendationsOrFallback
         XCTAssertTrue(recs.generic && recs.derived)
