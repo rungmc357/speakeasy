@@ -408,6 +408,8 @@ def make_home(api_port: int | None = None) -> Path:
     env = [f"API_SERVER_KEY={FAKE_API_KEY}", "SPEAKEASY_OPENAI_API_KEY=test-openai-key-not-real"]
     if api_port:
         env.append(f"API_SERVER_PORT={api_port}")
+        # Newer Hermes ignores process-global ports in a temporary profile's .env.
+        (home / "config.yaml").write_text(f"platforms:\n  api_server:\n    port: {api_port}\n")
     (home / ".env").write_text("\n".join(env) + "\n")
     return home
 
