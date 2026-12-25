@@ -17,29 +17,36 @@ enum PanelSmoke {
     private static var retained: NativeVoiceClient?
 
     static func run(config: AppConfig, snapshotDir: String?) {
+        // SPEAKEASY_PANEL_SMOKE_ONLY=drop-anytime (or a list: look-at-this,ended) runs just those cases. An
+        // unattended run leaves out `drag`: its press into selectable text can wait for a real mouse-up.
+        // A selection that can't run (empty, an unknown name, snapshots with no directory, a blank
+        // directory) fails here, before the panel opens, instead of falling through to the full run.
+        let selected: [PanelSmokeSelection.Case]
+        do {
+            selected = try PanelSmokeSelection.resolve(
+                only: ProcessInfo.processInfo.environment["SPEAKEASY_PANEL_SMOKE_ONLY"], snapshotDir: snapshotDir)
+        } catch {
+            print("panel-smoke FAILED: \(error)")
+            exit(1)
+        }
         let client = NativeVoiceClient(config: config)
         retained = client
         // A remembered orb-mode preference (from a preview run) would fold every check below.
         let savedOrb = client.model.slim
         client.model.slim = false
         Task { @MainActor in
-            // SPEAKEASY_PANEL_SMOKE_ONLY=drop-anytime runs just the no-call drop check (the full run's
-            // drag checks press into selectable text and can wait for a real mouse-up unattended).
-            if ProcessInfo.processInfo.environment["SPEAKEASY_PANEL_SMOKE_ONLY"] == "drop-anytime" {
-                await dropAnytime(client, dir: snapshotDir)
-                client.model.slim = savedOrb
-                print("panel-smoke " + (ok ? "ok" : "FAILED"))
-                log.forEach { print("  " + $0) }
-                exit(ok ? 0 : 1)
+            for smokeCase in selected {
+                switch smokeCase {
+                case .workScroll: await workScroll(client)
+                case .workStatus: await workStatusWraps(client)
+                case .transcriptScroll: await transcriptScroll(client)
+                case .drag: await drag(client)
+                case .ended: await endedPanel(client)
+                case .lookAtThis: await lookAtThis(client, dir: snapshotDir)
+                case .dropAnytime: await dropAnytime(client, dir: snapshotDir)
+                case .snapshots: if let dir = snapshotDir { await snapshots(client, dir: dir) }
+                }
             }
-            await workScroll(client)
-            await workStatusWraps(client)
-            await transcriptScroll(client)
-            await drag(client)
-            await endedPanel(client)
-            await lookAtThis(client, dir: snapshotDir)
-            await dropAnytime(client, dir: snapshotDir)
-            if let dir = snapshotDir { await snapshots(client, dir: dir) }
             client.model.slim = savedOrb
             print("panel-smoke " + (ok ? "ok" : "FAILED"))
             log.forEach { print("  " + $0) }
